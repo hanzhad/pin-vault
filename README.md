@@ -35,10 +35,10 @@ ln -s /path/to/pin-vault/pin-vault ~/.local/bin/pin-vault
 Store a token, inspect stored metadata without a PIN, and unlock entries after a reboot:
 
 ```sh
-# 1. Store a token with interactive PIN and hidden secret prompts
-pin-vault add ci-gate \
-  --receiver "/usr/local/bin/ci-gate-unlock" \
-  --note "GitHub runner gate token"
+# 1. Store a token (prompts hidden for PIN and secret)
+pin-vault add ci-runners \
+  --receiver "/usr/local/bin/ci-runners unlock --owner <owner> --stdin" \
+  --note "GitHub self-hosted runner PAT (rotate quarterly)"
 
 # 2. List entry names without a PIN
 pin-vault status
@@ -93,7 +93,7 @@ Populated vault:
 {
   "version": 1,
   "entries": [
-    {"name": "ci-gate", "receiver_present": true},
+    {"name": "ci-runners", "receiver_present": true},
     {"name": "deploy-key", "receiver_present": false},
     {"name": "legacy-entry", "receiver_present": null}
   ]
@@ -158,7 +158,7 @@ python3 scripts/scan.py --history
 | --- | --- |
 | [`agent-dev-slots`](https://github.com/hanzhad/agent-dev-slots) | Isolated, leased dev containers for parallel coding agents. |
 | [`pin-vault`](https://github.com/hanzhad/pin-vault) *(this repo)* | PIN-protected, machine-bound credential vault with `stdin` daemon unlock. |
-| [`docker-ci-gate`](https://github.com/hanzhad/docker-ci-gate) | Single-use GitHub Actions runners behind a tmpfs credential gate. |
+| [`self-hosted-ci-runners`](https://github.com/hanzhad/self-hosted-ci-runners) | Standalone single-use GitHub Actions runners with RAM-only credentials |
 | [`pr-auto-review`](https://github.com/hanzhad/pr-auto-review) | Sandboxed continuous PR auto-reviewer across repositories. |
 | [`delivery-gate`](https://github.com/hanzhad/delivery-gate) | Deterministic PR merge gate and guard policy engine. |
 | [`ops-console`](https://github.com/hanzhad/ops-console) | Read-only local operations console for slots, CI queue, and API quota. |
