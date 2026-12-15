@@ -103,8 +103,10 @@ list_names() {
   local f n
   for f in "$dir"/*.bin; do
     [ -f "$f" ] || continue
-    n=${f##*/}; echo "${n%.bin}"
-  done
+    n=${f##*/}; n=${n%.bin}
+    valid_name "$n" || continue
+    echo "$n"
+  done | LC_ALL=C sort
 }
 
 # exists <name>: the name is well formed and has a file.
@@ -253,12 +255,24 @@ seal() {
     | "$wrap" wrap > "$1"
 }
 
+# write_meta <path>: writes non-secret 0600 sidecar metadata for the current $recv.
+write_meta() {
+  local rp=0
+  [ -n "$recv" ] && rp=1
+  printf 'receiver_present=%s\nformat=pin-vault3\n' "$rp" > "$1" && chmod 0600 "$1"
+}
+
 # store <name>: seals to a temporary name and renames, so a failure leaves the old file.
 store() {
-  local t=$dir/.$1.new
+  local t=$dir/.$1.new tm=$dir/.$1.meta.new
   mkdir -p "$dir" && chmod 0700 "$dir"
-  if seal "$t" && [ -s "$t" ]; then mv -f "$t" "$dir/$1.bin"
-  else rm -f "$t"; err "could not write $1: nothing changed. Is the outer layer ($wrap) working?"; return 1; fi
+  if seal "$t" && [ -s "$t" ] && write_meta "$tm" \
+    && mv -f "$t" "$dir/$1.bin" && mv -f "$tm" "$dir/$1.meta"; then
+    return 0
+  fi
+  rm -f "$t" "$tm"
+  err "could not write $1: nothing changed. Is the outer layer ($wrap) working?"
+  return 1
 }
 
 # full_receiver: $recv with a full path to its program, because the logon
@@ -505,13 +519,48 @@ cmd_remove() {
   [ -n "$name" ] || { err "usage: pin-vault remove <name>"; return 64; }
   exists "$name" || return
   need_pin "$name" || return
-  rm -f "$dir/$name.bin" && echo "✓ removed $name"
+  rm -f "$dir/$name.bin" "$dir/$name.meta" && echo "✓ removed $name"
+}
+
+# read_meta_receiver <meta_file>: prints true, false, or null without decrypting.
+read_meta_receiver() {
+  local meta=$1 rp=null line
+  if [ -f "$meta" ] && [ -r "$meta" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case $line in
+        receiver_present=1)
+          if [ "$rp" = null ]; then rp=true; else rp=null; break; fi ;;
+        receiver_present=0)
+          if [ "$rp" = null ]; then rp=false; else rp=null; break; fi ;;
+        format=*) ;;
+        *) rp=null; break ;;
+      esac
+    done < "$meta"
+  fi
+  printf '%s' "$rp"
 }
 
 cmd_status() {
-  local names
+  local json=0 names n first=1 rp
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --json) json=1 ;;
+      *) err "usage: pin-vault status [--json]"; return 64 ;;
+    esac
+    shift
+  done
   names=$(list_names)
-  if [ -n "$names" ]; then echo "$names"; else echo "nothing stored yet: pin-vault add <name>"; fi
+  if [ $json -eq 0 ]; then
+    if [ -n "$names" ]; then echo "$names"; else echo "nothing stored yet: pin-vault add <name>"; fi
+    return 0
+  fi
+  printf '{"version":1,"entries":['
+  for n in $names; do
+    rp=$(read_meta_receiver "$dir/$n.meta")
+    if [ $first -eq 1 ]; then first=0; else printf ','; fi
+    printf '{"name":"%s","receiver_present":%s}' "$n" "$rp"
+  done
+  printf ']}\n'
 }
 
 cmd_unlock() {
@@ -533,7 +582,7 @@ cmd_unlock() {
 }
 
 cmd_repin() {
-  local names n old new t made=""
+  local names n m old new t tm made_names=""
   names=$(list_names)
   [ -n "$names" ] || { err "nothing stored yet: pin-vault add <name>"; return 66; }
   need_pin $names || return
@@ -546,12 +595,18 @@ cmd_repin() {
   # Every file to a temporary name first, each opened again under the new PIN;
   # only then the renames, so a failure leaves no mix of PINs.
   for n in $names; do
-    t=$dir/.$n.new; made="$made $t"
-    if ! { pin=$old; load_rec "$n" && pin=$new && seal "$t"; } || ! check "$t" >/dev/null; then
-      rm -f $made; err "could not re-encrypt $n: nothing changed"; return 1
+    t=$dir/.$n.new
+    tm=$dir/.$n.meta.new
+    made_names="$made_names $n"
+    if ! { pin=$old; load_rec "$n" && pin=$new && seal "$t" && write_meta "$tm"; } || ! check "$t" >/dev/null; then
+      for m in $made_names; do rm -f "$dir/.$m.new" "$dir/.$m.meta.new"; done
+      err "could not re-encrypt $n: nothing changed"; return 1
     fi
   done
-  for n in $names; do mv -f "$dir/.$n.new" "$dir/$n.bin"; done
+  for n in $names; do
+    mv -f "$dir/.$n.new" "$dir/$n.bin"
+    mv -f "$dir/.$n.meta.new" "$dir/$n.meta"
+  done
   echo "✓ new PIN for $(echo $names | wc -w | tr -d ' ') file(s)"
 }
 
@@ -565,7 +620,7 @@ usage: pin-vault <command>
   update [name]   change one part of an entry and keep the others: the arrow keys ask which, or
                   --receiver <command>, --note <text> (empty removes it), --token [--stdin]
   remove <name>   delete one
-  status          the names stored
+  status [--json] the names stored, or JSON metadata without a PIN
   unlock [name]   hand every token (or one) to its receiver
   repin           change the PIN of every file at once
 U
@@ -584,7 +639,7 @@ main() {
   command -v openssl >/dev/null || { err "openssl is missing"; return 69; }
   [ $# -gt 0 ] && shift
   case $cmd in
-    status) cmd_status ;;
+    status) cmd_status "$@" ;;
     edit) err "pin-vault edit is gone: pin-vault update <name> changes the token, the receiver or the note"; return 64 ;;
     add|get|update|remove|unlock|repin) pick_wrap || return; "cmd_$cmd" "$@" ;;
     *) usage ;;
