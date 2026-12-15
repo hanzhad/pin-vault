@@ -195,7 +195,7 @@ assert "add: creates <name>.bin" test -f "$home/gate.bin"
 assert "add: folder is mode 0700" test "$(stat -c %a "$home" 2>/dev/null)" = 700
 assert "add: the file does not hold the token in the clear" test "$(grep -c -a -- "$T1" "$home/gate.bin" 2>/dev/null)" = 0
 assert "add: the file does not hold the receiver path in the clear" test "$(grep -c -a -- "$(recv gate)" "$home/gate.bin" 2>/dev/null)" = 0
-assert "add: nothing but <name>.bin files in the folder (no list, no config)" test -z "$(ls "$home" 2>/dev/null | grep -v '\.bin$')"
+assert "add: nothing but <name>.bin and <name>.meta files in the folder (no list, no config)" test -z "$(ls "$home" 2>/dev/null | grep -vE '\.(bin|meta)$')"
 
 fresh
 pv "abc12\nabc12\nrecv\n$T1\n" add gate
@@ -385,7 +385,7 @@ enroll $PIN gate "$(recv gate)" $T1
 enroll $PIN engine "$(recv engine)" $T2
 pv "$PIN\n$NEW\n$NEW\n" repin
 assert "repin: exits 0 (old PIN, new PIN, and again if asked)" test "$rc" -eq 0
-assert "repin: leaves no temporary file behind" test "$(ls "$home" 2>/dev/null | grep -vc '\.bin$')" -eq 0
+assert "repin: leaves no temporary file behind" test "$(ls "$home" 2>/dev/null | grep -vcE '\.(bin|meta)$')" -eq 0
 pv "$PIN\n" get gate
 assert "repin: the old PIN no longer opens a file" test "$rc" -ne 0 -a -z "$(out)"
 pv "$NEW\n" get gate
@@ -408,7 +408,7 @@ before=$(sum)
 pv "$PIN\n$NEW\n$NEW\n" repin
 assert "repin with one damaged file: fails" test "$rc" -ne 0
 assert "repin with one damaged file: no file is rewritten" test "$(sum)" = "$before"
-assert "repin with one damaged file: no temporary file is left" test "$(ls "$home" 2>/dev/null | grep -vc '\.bin$')" -eq 0
+assert "repin with one damaged file: no temporary file is left" test "$(ls "$home" 2>/dev/null | grep -vcE '\.(bin|meta)$')" -eq 0
 pv "$PIN\n" get gate
 assert "repin with one damaged file: the old PIN still opens the intact one" test "$(out)" = "$T1"
 
@@ -1206,6 +1206,160 @@ assert "--help prints nothing to stderr" test ! -s "$tmp/err"
 pv "" -h
 assert "-h exits 0" test "$rc" -eq 0
 assert "-h prints usage to stdout" grep -q "^usage: pin-vault" "$tmp/out"
+
+echo "== status --json and metadata sidecars =="
+cat >"$tmp/fail_wrap" <<'W'
+#!/bin/sh
+echo "wrap:$*" >> "$WRAP_LOG"
+exit 99
+W
+chmod +x "$tmp/fail_wrap"
+
+pv_nopin() {
+  : >"$tmp/wrap.called"
+  WRAP_LOG="$tmp/wrap.called" PIN_VAULT_HOME=$home PIN_VAULT_WRAP=$tmp/fail_wrap \
+    PIN_VAULT_INPUT_FD=7 timeout 120 "$PV" "$@" 7</dev/null >"$tmp/out" 2>"$tmp/err" </dev/null
+  rc=$?
+}
+
+file_mode() {
+  [ -e "$1" ] || return 1
+  python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$1" 2>/dev/null
+}
+
+check_status_json() {
+  python3 - "$tmp/out" "$1" <<'PY'
+import json, sys
+
+raw = open(sys.argv[1], "rb").read()
+assert not raw.startswith(b"\xef\xbb\xbf"), "BOM present"
+assert b"\r" not in raw, "CR present"
+assert raw.endswith(b"\n"), "missing LF terminator"
+text = raw.decode("utf-8")
+data = json.loads(text)
+assert isinstance(data, dict) and set(data.keys()) == {"version", "entries"}, data
+assert data["version"] == 1, data
+entries = data["entries"]
+assert isinstance(entries, list), data
+
+expected = []
+for token in sys.argv[2].split():
+    name, val = token.split("=", 1)
+    expected.append((name, {"true": True, "false": False, "null": None}[val]))
+
+actual = []
+for item in entries:
+    assert isinstance(item, dict) and set(item.keys()) == {"name", "receiver_present"}, item
+    rp = item["receiver_present"]
+    assert rp is None or type(rp) is bool, item
+    actual.append((item["name"], rp))
+
+names = [n for n, _ in actual]
+assert names == sorted(names), f"unsorted entries: {names}"
+assert actual == expected, f"expected {expected}, got {actual}"
+PY
+}
+
+# Empty vault: missing folder and existing empty folder.
+fresh
+pv_nopin status
+assert "status, empty missing vault: exits 0" test "$rc" -eq 0
+assert "status, empty missing vault: plain message unchanged" test "$(out)" = "nothing stored yet: pin-vault add <name>"
+assert "status, empty missing vault: no stderr, no folder created, no wrap call" test ! -s "$tmp/err" -a ! -e "$home" -a ! -s "$tmp/wrap.called"
+
+pv_nopin status --json
+assert "status --json, empty missing vault: exits 0 without PIN" test "$rc" -eq 0
+assert "status --json, empty missing vault: valid empty JSON" check_status_json ""
+assert "status --json, empty missing vault: no stderr, no folder created, no wrap call" test ! -s "$tmp/err" -a ! -e "$home" -a ! -s "$tmp/wrap.called"
+
+mkdir -p "$home"
+pv_nopin status --json
+assert "status --json, empty existing dir: exits 0" test "$rc" -eq 0
+assert "status --json, empty existing dir: returns empty entries" check_status_json ""
+
+# Add entries out of alphabetical order, with and without receivers.
+recv_ok zeta
+recv_ok alpha
+recv_ok legacy2
+pv "$PIN\n$PIN\n$(recv zeta)\nzeta-secret-note\ntok-zeta-9001\n" add zeta
+assert "add zeta with receiver: exits 0 and writes 0600 .meta" test "$rc" -eq 0 -a -f "$home/zeta.meta" -a "$(file_mode "$home/zeta.meta")" = "600"
+pv "$PIN\n\nalpha-secret-note\ntok-alpha-9002\n" add alpha
+assert "add alpha without receiver: exits 0 and writes 0600 .meta" test "$rc" -eq 0 -a -f "$home/alpha.meta" -a "$(file_mode "$home/alpha.meta")" = "600"
+printf "multi\nline\nsecret\n" >"$tmp/prod.val"
+pvs "$PIN\n\nprod-secret-note\n" "$tmp/prod.val" add ci.gate-1_prod --stdin
+assert "add --stdin without receiver: exits 0 and writes 0600 .meta" test "$rc" -eq 0 -a -f "$home/ci.gate-1_prod.meta" -a "$(file_mode "$home/ci.gate-1_prod.meta")" = "600"
+
+assert "sidecars never contain tokens, notes, or receiver commands" \
+  bash -c '[ -f "$1/zeta.meta" ] && [ -f "$1/alpha.meta" ] && [ -f "$1/ci.gate-1_prod.meta" ] && [ "$(grep -r -c -a -F -e tok-zeta-9001 -e tok-alpha-9002 -e multi -e zeta-secret-note -e alpha-secret-note -e prod-secret-note -e "$2" "$1"/*.meta 2>/dev/null | grep -vc ":0$")" = 0 ]' _ "$home" "$tmp/bin"
+
+pv_nopin status
+assert "status, populated: plain output unchanged and sorted" test "$rc" -eq 0 -a "$(out)" = "$(printf 'alpha\nci.gate-1_prod\nzeta')"
+
+pv_nopin status --json
+assert "status --json, populated: exits 0 without PIN" test "$rc" -eq 0
+assert "status --json, populated: sorted entries with receiver_present" check_status_json "alpha=false ci.gate-1_prod=false zeta=true"
+assert "status --json, populated: no stderr and no wrap call" test ! -s "$tmp/err" -a ! -s "$tmp/wrap.called"
+assert "status --json, populated: leaks no tokens, notes, or receiver paths" \
+  test "$( (out; errs) | grep -c -F -e 'tok-zeta-9001' -e 'tok-alpha-9002' -e 'zeta-secret-note' -e 'alpha-secret-note' -e 'prod-secret-note' -e "$tmp/bin" )" -eq 0
+
+: >"$tmp/wrap.called"
+WRAP_LOG="$tmp/wrap.called" PIN_VAULT_HOME=$home PIN_VAULT_WRAP=$tmp/fail_wrap \
+  timeout 120 "$PV" status --json >"$tmp/out" 2>"$tmp/err" </dev/null
+rc=$?
+assert "status --json without PIN_VAULT_INPUT_FD and closed stdin: exits 0" test "$rc" -eq 0
+assert "status --json without PIN_VAULT_INPUT_FD: valid JSON" check_status_json "alpha=false ci.gate-1_prod=false zeta=true"
+assert "status --json without PIN_VAULT_INPUT_FD: no wrap call" test ! -s "$tmp/wrap.called"
+
+# update --receiver sets and clears receiver_present; update --note / --token preserve it; wrong PIN changes nothing.
+pv "$PIN\n" update alpha --receiver "$(recv alpha)"
+assert "update --receiver set: exits 0 and keeps 0600 .meta" test "$rc" -eq 0 -a "$(file_mode "$home/alpha.meta")" = "600"
+pv "$PIN\n" update zeta --receiver ""
+assert "update --receiver clear: exits 0 and keeps 0600 .meta" test "$rc" -eq 0 -a "$(file_mode "$home/zeta.meta")" = "600"
+pv "$PIN\n" update alpha --note "updated-note"
+assert "update --note: keeps 0600 .meta" test "$rc" -eq 0 -a "$(file_mode "$home/alpha.meta")" = "600"
+pv "$PIN\ntok-alpha-9003\n" update alpha --token
+assert "update --token: keeps 0600 .meta" test "$rc" -eq 0 -a "$(file_mode "$home/alpha.meta")" = "600"
+pv "wrongpin\n" update zeta --receiver "$(recv zeta)"
+assert "update --receiver wrong PIN: refused" test "$rc" -ne 0
+pv_nopin status --json
+assert "status --json after updates: reflects receiver changes" check_status_json "alpha=true ci.gate-1_prod=false zeta=false"
+
+# Legacy .bin without .meta reports null, and non-.bin/.meta files are ignored.
+mk_v2 legacy2 "$PIN" "$(recv legacy2)" "$ML"
+rm -f "$home/ci.gate-1_prod.meta"
+printf 'not an entry\n' >"$home/notes.txt"
+printf 'receiver_present=1\nformat=pin-vault3\n' >"$home/orphan.meta"
+printf 'tmp\n' >"$home/.scratch.new"
+printf 'bak\n' >"$home/extra.bak"
+mkdir -p "$home/subdir"
+
+pv_nopin status
+assert "status ignores non-.bin and orphan .meta files" test "$rc" -eq 0 -a "$(out)" = "$(printf 'alpha\nci.gate-1_prod\nlegacy2\nzeta')"
+
+pv_nopin status --json
+assert "status --json with legacy and non-entry files: exits 0 without PIN" test "$rc" -eq 0
+assert "status --json with legacy entries: reports null without wrap" check_status_json "alpha=true ci.gate-1_prod=null legacy2=null zeta=false"
+assert "status --json with legacy entries: no wrap call and no stderr" test ! -s "$tmp/wrap.called" -a ! -s "$tmp/err"
+
+# repin creates/updates .meta with 0600 permissions for all entries (including legacy).
+rm -rf "$home/notes.txt" "$home/orphan.meta" "$home/.scratch.new" "$home/extra.bak" "$home/subdir"
+NEW_META_PIN=correct-horse-9
+pv "$PIN\n$NEW_META_PIN\n$NEW_META_PIN\n" repin
+assert "repin with legacy and v3 entries: exits 0" test "$rc" -eq 0
+assert "repin: writes 0600 .meta for every entry including legacy" \
+  test "$(file_mode "$home/alpha.meta")" = "600" -a "$(file_mode "$home/ci.gate-1_prod.meta")" = "600" -a "$(file_mode "$home/legacy2.meta")" = "600" -a "$(file_mode "$home/zeta.meta")" = "600"
+pv_nopin status --json
+assert "status --json after repin: legacy entries now report boolean receiver_present" check_status_json "alpha=true ci.gate-1_prod=false legacy2=true zeta=false"
+
+# remove deletes both .bin and .meta (and failed remove keeps both).
+pv "wrongpin\n" remove alpha
+assert "remove wrong PIN: keeps both .bin and .meta" test "$rc" -ne 0 -a -f "$home/alpha.bin" -a -f "$home/alpha.meta"
+pv "$NEW_META_PIN\n" remove alpha
+assert "remove right PIN: deletes both .bin and .meta" test "$rc" -eq 0 -a ! -e "$home/alpha.bin" -a ! -e "$home/alpha.meta"
+pv_nopin status --json
+assert "status --json after remove: removed entry is gone and others remain" check_status_json "ci.gate-1_prod=false legacy2=true zeta=false"
+pv_nopin status
+assert "status after remove: plain output drops removed entry" test "$rc" -eq 0 -a "$(out)" = "$(printf 'ci.gate-1_prod\nlegacy2\nzeta')"
 
 [ "$fail" = 0 ] && echo "all pin-vault checks passed" || echo "pin-vault checks FAILED"
 exit "$fail"
