@@ -554,7 +554,7 @@ assert "update menu: Down twice picks note" is_v4 gate $PIN "$ML" "menu note"
 pk '\033' "$PIN\n" update gate
 assert "update menu: Esc leaves entry unchanged" test "$rc" -ne 0 && is_v4 gate $PIN "$ML" "menu note"
 
-echo "== legacy pin-vault1/2/3 read, tamper rejection, and migrate =="
+echo "== legacy pin-vault1/2/3 read, tamper rejection, and removed migrate =="
 fresh; recv_ok gate; recv_ok engine; recv_ok third
 mk_v1 gate $PIN "$(recv gate)" $T1
 mk_v2 engine $PIN "$(recv engine)" "$ML"
@@ -572,14 +572,10 @@ rm -f "$tmp"/got.*; pv "$PIN\n" unlock
 assert "legacy v1/v2/v3: unlock serves all three without rewriting" test "$rc" -eq 0 -a "$(tok gate)" = "$T1" && cmp -s "$tmp/got.engine" "$ML" && cmp -s "$tmp/got.third" "$ML"
 assert "legacy v1/v2/v3: reading left files untouched" test "$(fsum "$home/gate.bin")" = "$v1sum" -a "$(fsum "$home/engine.bin")" = "$v2sum" -a "$(fsum "$home/third.bin")" = "$v3sum"
 
-# Targeted migrate on gate, then bulk migrate for engine & third (skipping already-migrated gate).
-pv "$PIN\n" migrate gate
-assert "migrate gate: exits 0 and upgrades gate to pin-vault4" test "$rc" -eq 0 && is_v4 gate $PIN "$T1F" ""
-assert "migrate gate: leaves engine legacy" is_legacy_salted engine
-pv "$PIN\n" migrate
-assert "migrate all: converts remaining legacy entries to pin-vault4" test "$rc" -eq 0 && is_v4 engine $PIN "$ML" "" && is_v4 third $PIN "$ML" "$NOTE"
-rm -f "$tmp"/got.*; pv "$PIN\n" unlock
-assert "migrate: all receivers preserved after migration" test "$rc" -eq 0 -a "$(tok gate)" = "$T1" && cmp -s "$tmp/got.engine" "$ML" && cmp -s "$tmp/got.third" "$ML"
+pv "" migrate
+assert "migrate: exits 64 with gone message" test "$rc" -eq 64 && errs | grep -qF "pin-vault migrate is gone: only pin-vault4 is supported"
+pv "" migrate gate
+assert "migrate gate: exits 64 with gone message" test "$rc" -eq 64 && errs | grep -qF "pin-vault migrate is gone: only pin-vault4 is supported"
 
 # Tampered pin-vault3 digest/line count rejected before any receiver runs.
 fresh; recv_ok gate; : >"$tmp/ran.log"

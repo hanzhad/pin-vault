@@ -132,7 +132,6 @@ fn json_contracts_and_cross_platform_exit_codes() {
 #[cfg(all(unix, feature = "test-seams"))]
 mod unix_acceptance {
     use super::*;
-    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
     fn write_exec(path: &Path, content: &str) {
@@ -147,33 +146,6 @@ mod unix_acceptance {
             path,
             "#!/bin/sh\ncase \"$1\" in\nwrap) LC_ALL=C tr '\\000-\\377' '\\001-\\377\\000' ;;\nunwrap) LC_ALL=C tr '\\001-\\377\\000' '\\000-\\377' ;;\n*) exit 64 ;;\nesac\n",
         );
-    }
-
-    fn unwrap_file(wrap: &Path, bin_file: &Path) -> Vec<u8> {
-        let bytes = fs::read(bin_file).unwrap();
-        let mut child = Command::new(wrap)
-            .arg("unwrap")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(&bytes).unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(out.status.success());
-        out.stdout
-    }
-
-    fn wrap_bytes(wrap: &Path, data: &[u8]) -> Vec<u8> {
-        let mut child = Command::new(wrap)
-            .arg("wrap")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(data).unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(out.status.success());
-        out.stdout
     }
 
     fn run_sh_fds(
@@ -237,7 +209,7 @@ mod unix_acceptance {
     }
 
     #[test]
-    fn simulated_fault_atomicity_mid_store_repin_and_migrate() {
+    fn simulated_fault_atomicity_mid_store_and_repin() {
         let root = temp_dir("faults");
         let vault = root.join("vault");
         let wrap = root.join("wrap.sh");
@@ -370,118 +342,6 @@ mod unix_acceptance {
             &[],
         );
         assert_eq!(rep_ok.status.code(), Some(0));
-
-        // 4. Mid-migrate faults rollback completely on two legacy pin-vault3 entries.
-        let mig_vault = root.join("mig_vault");
-        fs::create_dir_all(&mig_vault).unwrap();
-        let pin_buf = pin_vault_core::PinBuffer::from_string(pin1.to_string());
-        let leg_a_raw = pin_vault_core::legacy::encode_legacy_v3(
-            &pin_buf,
-            &recv_str,
-            b"legacy-a\nline2",
-            "note-a",
-            1000,
-        )
-        .unwrap();
-        let leg_b_raw = pin_vault_core::legacy::encode_legacy_v3(
-            &pin_buf,
-            &recv_str,
-            b"legacy-b\nline2",
-            "note-b",
-            1000,
-        )
-        .unwrap();
-        let leg_a_wrapped = wrap_bytes(&wrap, &leg_a_raw);
-        let leg_b_wrapped = wrap_bytes(&wrap, &leg_b_raw);
-        fs::write(mig_vault.join("leg-a.bin"), &leg_a_wrapped).unwrap();
-        fs::write(
-            mig_vault.join("leg-a.meta"),
-            b"receiver_present=1\nformat=pin-vault3\n",
-        )
-        .unwrap();
-        fs::write(mig_vault.join("leg-b.bin"), &leg_b_wrapped).unwrap();
-        fs::write(
-            mig_vault.join("leg-b.meta"),
-            b"receiver_present=1\nformat=pin-vault3\n",
-        )
-        .unwrap();
-
-        for fault in ["migrate_during_stage:0", "migrate_mid_rename:0"] {
-            let mig_fail = run_sh_fds(
-                &mig_vault,
-                &wrap,
-                &["migrate"],
-                &format!("{pin1}\n"),
-                None,
-                &[("PIN_VAULT_TEST_FAULT", fault)],
-            );
-            assert_eq!(mig_fail.status.code(), Some(1), "fault={fault}");
-            assert!(list_non_entry_files(&mig_vault).is_empty());
-            assert_eq!(
-                fs::read(mig_vault.join("leg-a.bin")).unwrap(),
-                leg_a_wrapped
-            );
-            assert_eq!(
-                fs::read(mig_vault.join("leg-b.bin")).unwrap(),
-                leg_b_wrapped
-            );
-
-            let st: Value = serde_json::from_slice(
-                &run_cli(&mig_vault, &["list", "--detailed", "--json"]).stdout,
-            )
-            .unwrap();
-            let legacy_count = st["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|e| e["format"].as_str() != Some("pin-vault4"))
-                .count();
-            assert_eq!(legacy_count, 2);
-        }
-
-        // Clean migrate converts both to pin-vault4 without losing secrets, receivers, or notes.
-        let mig_ok = run_sh_fds(
-            &mig_vault,
-            &wrap,
-            &["migrate"],
-            &format!("{pin1}\n"),
-            None,
-            &[],
-        );
-        assert_eq!(mig_ok.status.code(), Some(0));
-        let st_after: Value = serde_json::from_slice(
-            &run_cli(&mig_vault, &["list", "--detailed", "--json"]).stdout,
-        )
-        .unwrap();
-        assert_eq!(st_after["entries"][0]["format"], "pin-vault4");
-        assert_eq!(st_after["entries"][1]["format"], "pin-vault4");
-
-        let unwrapped_a = unwrap_file(&wrap, &mig_vault.join("leg-a.bin"));
-        assert!(unwrapped_a.starts_with(b"PVLT\x04\x01"));
-
-        let get_a = run_sh_fds(
-            &mig_vault,
-            &wrap,
-            &["get", "leg-a"],
-            &format!("{pin1}\n"),
-            None,
-            &[],
-        );
-        assert_eq!(get_a.status.code(), Some(0));
-        assert_eq!(get_a.stdout, b"legacy-a\nline2");
-        assert_eq!(get_a.stderr, b"note-a\n");
-
-        let _ = fs::remove_file(&got);
-        let unl_b = run_sh_fds(
-            &mig_vault,
-            &wrap,
-            &["unlock", "leg-b"],
-            &format!("{pin1}\n"),
-            None,
-            &[],
-        );
-        assert_eq!(unl_b.status.code(), Some(0));
-        assert_eq!(fs::read(&got).unwrap(), b"legacy-b\nline2");
 
         let _ = fs::remove_dir_all(root);
     }

@@ -1612,108 +1612,6 @@ fn render_repin_dialog(
     }
 }
 
-fn render_migrate_dialog(
-    ctx: &egui::Context,
-    state: &mut VaultUiState,
-    palette: &ThemePalette,
-    outer: &dyn OuterLayer,
-    take_focus: bool,
-    dialog_focus_armed: &mut bool,
-    report: &mut FrameLayoutReport,
-) {
-    let (max_w, max_h, scroll_max_h, screen, top_pos) = modal_bounds(ctx);
-    let legacy_count = state.legacy_count();
-    let mut submit = false;
-    let mut close = false;
-
-    let win_resp = egui::Window::new("Migrate Legacy Entries")
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(top_pos)
-        .constrain_to(screen.shrink(8.0))
-        .default_width(max_w)
-        .min_width(max_w)
-        .max_size(egui::vec2(max_w, max_h))
-        .show(ctx, |ui| {
-            ui.set_max_width((max_w - 32.0).max(200.0));
-            if let ActiveDialog::Migrate {
-                ref mut pin,
-                ref error,
-            } = state.active_dialog
-            {
-                let mut enter_pressed = false;
-                let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("migrate_modal_scroll")
-                    .max_height(scroll_max_h)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(scroll_w));
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "Upgrade {legacy_count} legacy pin-vault1/2/3 entry(s) to pin-vault4."
-                                ))
-                                .size(BODY_SIZE)
-                                .color(palette.text_primary),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(SPACE_SM);
-                        field_label(ui, palette, "Vault PIN *");
-                        let pin_resp = render_pin_row(
-                            ui,
-                            egui::Id::new("migrate_pin_input"),
-                            &mut *pin,
-                            "Vault PIN",
-                            take_focus,
-                            &mut state.dialog_pin_revealed,
-                            report,
-                            "modal:migrate:pin",
-                            true,
-                        );
-                        if pin_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            enter_pressed = true;
-                        }
-                        if let Some(ref err) = error {
-                            ui.add_space(SPACE_XS);
-                            error_alert(ui, palette, err);
-                        }
-                    });
-
-                ui.add_space(SPACE_SM);
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    let mig_resp = primary_button(ui, palette, "Migrate");
-                    report.record_control(ui, "modal:migrate:Migrate", mig_resp.rect, false);
-                    if mig_resp.clicked() || enter_pressed {
-                        submit = true;
-                    }
-                    let cancel_resp = ui.button("Cancel");
-                    report.record_control(ui, "modal:migrate:Cancel", cancel_resp.rect, false);
-                    if cancel_resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        close = true;
-                    }
-                });
-            }
-        });
-
-    if let Some(resp) = win_resp {
-        report.record_modal("modal:Migrate", resp.response.rect);
-    }
-
-    if submit {
-        if state.submit_migrate(outer).is_err() {
-            *dialog_focus_armed = true;
-        }
-        clear_egui_sensitive_memory(ctx);
-    } else if close {
-        state.close_dialog();
-        clear_egui_sensitive_memory(ctx);
-    }
-}
-
 /// Render the active modal dialog for Mode 1 and record layout telemetry.
 #[allow(clippy::too_many_arguments)]
 pub fn render_active_dialog(
@@ -1783,15 +1681,6 @@ pub fn render_active_dialog(
             report,
         ),
         ActiveDialog::Repin { .. } => render_repin_dialog(
-            ctx,
-            state,
-            palette,
-            outer,
-            take_focus,
-            dialog_focus_armed,
-            report,
-        ),
-        ActiveDialog::Migrate { .. } => render_migrate_dialog(
             ctx,
             state,
             palette,

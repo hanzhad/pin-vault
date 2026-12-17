@@ -47,7 +47,6 @@ pub enum CommandKind {
     Remove(RemoveArgs),
     Unlock(UnlockArgs),
     Repin(RepinArgs),
-    Migrate(MigrateArgs),
     Gui(GuiArgs),
 }
 
@@ -140,12 +139,6 @@ pub struct RepinArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MigrateArgs {
-    pub names: Vec<String>,
-    pub wsl_distro: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuiArgs {
     pub wsl_distro: Option<String>,
 }
@@ -166,7 +159,6 @@ usage: pin-vault <command>
   unlock [names...] [--tag <t>]... [--group <t>]... [--gui]
                                               deliver secrets to receivers via stdin
   repin                                       re-encrypt all entries under a new PIN
-  migrate [names...]                          convert legacy entries to pin-vault4
   gui                                         launch the desktop vault application
 "
 }
@@ -205,6 +197,11 @@ pub fn parse_args(args: &[String]) -> Result<CommandKind, CliError> {
                 "pin-vault status is gone: use pin-vault list",
             ));
         }
+        "migrate" => {
+            return Err(CliError::usage(
+                "pin-vault migrate is gone: only pin-vault4 is supported",
+            ));
+        }
         _ => {}
     }
 
@@ -225,7 +222,6 @@ pub fn parse_args(args: &[String]) -> Result<CommandKind, CliError> {
         "remove" => parse_remove(rest).map(CommandKind::Remove),
         "unlock" => parse_unlock(rest).map(CommandKind::Unlock),
         "repin" => parse_repin(rest).map(CommandKind::Repin),
-        "migrate" => parse_migrate(rest).map(CommandKind::Migrate),
         "gui" => parse_gui(rest).map(CommandKind::Gui),
         _ => Err(CliError {
             code: ExitCode::Usage,
@@ -758,34 +754,6 @@ fn parse_repin(args: &[String]) -> Result<RepinArgs, CliError> {
         i += 1;
     }
     Ok(RepinArgs { wsl_distro })
-}
-
-fn parse_migrate(args: &[String]) -> Result<MigrateArgs, CliError> {
-    let mut names = Vec::new();
-    let mut wsl_distro = None;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--wsl-distro" => {
-                let val = take_flag_value(args, &mut i, "--wsl-distro")?;
-                if val.trim().is_empty() {
-                    return Err(CliError::usage("--wsl-distro must not be empty"));
-                }
-                wsl_distro = Some(val.to_string());
-            }
-            other if other.starts_with('-') => {
-                return Err(CliError::usage(format!(
-                    "unknown option for migrate: {other}"
-                )));
-            }
-            positional => {
-                validate_entry_name(positional)?;
-                names.push(positional.to_string());
-            }
-        }
-        i += 1;
-    }
-    Ok(MigrateArgs { names, wsl_distro })
 }
 
 fn parse_gui(args: &[String]) -> Result<GuiArgs, CliError> {
