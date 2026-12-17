@@ -78,7 +78,7 @@ All text and surface pairs meet WCAG AA contrast (`>= 4.5:1`).
 1. Type in the sidebar search box to filter entries by name, description, kind, tags, expects, or receiver target.
 2. Select a tag or kind from the dropdown filters to narrow the list.
 3. Click the clear (`×`) button or `Reset Filters` to clear all active filters.
-4. Inspect each entry card for its name, format badge (`v4` or amber `Legacy`), and receiver chip (`Receiver` or `Secret only`).
+4. Inspect each entry card for its name, format badge (`v4`), and receiver chip (`Receiver` or `Secret only`).
 5. Check the optional kind chip and wrapped tag chips on each card.
 6. Select an entry card to display its non-secret metadata in the detail workspace.
 

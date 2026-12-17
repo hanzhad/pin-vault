@@ -1,7 +1,6 @@
 pub mod crypto;
 pub mod delivery;
 pub mod error;
-pub mod legacy;
 pub mod memory;
 pub mod meta;
 pub mod outer;

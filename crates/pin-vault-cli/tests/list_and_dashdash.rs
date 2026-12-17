@@ -114,7 +114,7 @@ fn list_compact_vs_detailed_and_filters_without_outer_unwrap() {
     )
     .unwrap();
 
-    fs::write(vault.join("legacy.bin"), b"opaque-legacy").unwrap();
+    fs::write(vault.join("no-meta.bin"), b"opaque-entry").unwrap();
 
     let run_no_wrap = |args: &[&str]| -> Output {
         Command::new(bin_path())
@@ -140,7 +140,7 @@ fn list_compact_vs_detailed_and_filters_without_outer_unwrap() {
     assert!(!first_line.contains("TARGET"));
     assert!(!compact_text.contains("receiver:"));
     assert!(compact_text.contains("alpha"));
-    assert!(compact_text.contains("legacy"));
+    assert!(compact_text.contains("no-meta"));
     assert!(compact_text.contains("zeta"));
     assert!(compact_text.contains("Runner PAT"));
 
@@ -157,7 +157,7 @@ fn list_compact_vs_detailed_and_filters_without_outer_unwrap() {
             "entry_count": 3,
             "entries": [
                 {"name": "alpha", "description": null},
-                {"name": "legacy", "description": null},
+                {"name": "no-meta", "description": null},
                 {"name": "zeta", "description": "Runner PAT"}
             ]
         })

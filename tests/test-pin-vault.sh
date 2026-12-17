@@ -26,10 +26,6 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "python3 is required to run tests/test-pin-vault.sh" >&2
   exit 2
 fi
-if ! command -v openssl >/dev/null 2>&1; then
-  echo "openssl is required to construct legacy pin-vault1/2/3 fixtures" >&2
-  exit 2
-fi
 
 if command -v timeout >/dev/null 2>&1; then
   run_timed() { timeout 120 "$@"; }
@@ -215,36 +211,6 @@ PY
   fi
 }
 
-# Legacy v1/v2/v3 record helpers using openssl.
-dgst3() { printf '%s\n%s\n%s\n' "$1" "$2" "$3" | openssl dgst -sha256 | awk '{print $NF}'; }
-dgst4() { printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4" | openssl dgst -sha256 | awk '{print $NF}'; }
-seal_raw() {
-  mkdir -p "$home"; chmod 0700 "$home"
-  openssl enc -e -aes-256-cbc -pbkdf2 -iter "${PIN_VAULT_TEST_ITER:-600000}" -md sha256 -salt -pass fd:3 3< <(printf '%s' "$2") 2>/dev/null \
-    | "$tmp/wrap" wrap >"$home/$1.bin"
-}
-mk_v1() {
-  local d; mkdir -p "$home"; chmod 0700 "$home"
-  d=$(dgst3 pin-vault1 "$3" "$4")
-  printf 'pin-vault1\n%s\n%s\n%s\n' "$3" "$4" "$d" | seal_raw "$1" "$2"
-}
-mk_v2() {
-  local b; b=$(b64_file "$4")
-  printf 'pin-vault2\n%s\n%s\n%s\n' "$3" "$b" "$(dgst3 pin-vault2 "$3" "$b")" | seal_raw "$1" "$2"
-}
-mk_v3() {
-  local b n; b=$(b64_file "$4"); n=$(b64_str "$5")
-  printf 'pin-vault3\n%s\n%s\n%s\n%s\n' "$3" "$b" "$n" "$(dgst4 pin-vault3 "$3" "$b" "$(b64_str "${6-$5}")")" | seal_raw "$1" "$2"
-}
-is_legacy_salted() {
-  "$tmp/wrap" unwrap <"$home/$1.bin" >"$tmp/leg.bin" || return 1
-  python3 - "$tmp/leg.bin" <<'PY'
-import sys
-d = open(sys.argv[1], "rb").read()
-assert d.startswith(b"Salted__")
-PY
-}
-
 PIN=hunter22
 T1=tok-alpha-1111
 T2=tok-bravo-2222
@@ -267,9 +233,6 @@ pv "$PIN\n" get gate
 assert "prod default: get returns token" test "$rc" -eq 0 -a "$(out)" = "$T1"
 pv "$PIN\n" unlock gate
 assert "prod default: unlock delivers token" test "$rc" -eq 0 -a "$(tok gate)" = "$T1"
-mk_v3 legprod $PIN "$(recv gate)" "$T1F" "prod-note"
-pv "$PIN\n" get legprod
-assert "prod default: legacy pin-vault3 encrypted at iter=600000 opens" test "$rc" -eq 0 -a "$(out)" = "$T1"
 
 for bad_iter in "" "abc" "0" "-5" "999"; do
   fresh; recv_ok gate
@@ -282,12 +245,6 @@ fresh; recv_ok gate
 enroll $PIN gate "$(recv gate)" $T1
 assert "PIN_VAULT_TEST_ITER=1000: add exits 0" test "$rc" -eq 0 -a -f "$home/gate.bin"
 assert "PIN_VAULT_TEST_ITER=1000: v4 header uses fast KDF (1024,1,1)" check_v4_kdf gate 1024 1 1
-mk_v3 legfast $PIN "$(recv gate)" "$T1F" "fast-note"
-pv "$PIN\n" get legfast
-assert "PIN_VAULT_TEST_ITER=1000: legacy pin-vault3 encrypted at iter=1000 opens" test "$rc" -eq 0 -a "$(out)" = "$T1"
-PIN_VAULT_TEST_ITER=600000 mk_v3 leg600k $PIN "$(recv gate)" "$T1F" ""
-pv "$PIN\n" get leg600k
-assert "PIN_VAULT_TEST_ITER=1000: legacy iter=600000 does not open under iter=1000" test "$rc" -ne 0 -a -z "$(out)"
 
 echo "== add =="
 fresh; recv_ok gate
@@ -554,46 +511,27 @@ assert "update menu: Down twice picks note" is_v4 gate $PIN "$ML" "menu note"
 pk '\033' "$PIN\n" update gate
 assert "update menu: Esc leaves entry unchanged" test "$rc" -ne 0 && is_v4 gate $PIN "$ML" "menu note"
 
-echo "== legacy pin-vault1/2/3 read, tamper rejection, and removed migrate =="
-fresh; recv_ok gate; recv_ok engine; recv_ok third
-mk_v1 gate $PIN "$(recv gate)" $T1
-mk_v2 engine $PIN "$(recv engine)" "$ML"
-mk_v3 third $PIN "$(recv third)" "$ML" "$NOTE"
-printf 'receiver_present=1\nformat=pin-vault3\n' >"$home/third.meta"
-v1sum=$(fsum "$home/gate.bin"); v2sum=$(fsum "$home/engine.bin"); v3sum=$(fsum "$home/third.bin")
-
+echo "== non-v4 blob rejection and removed migrate =="
+fresh; recv_ok gate; : >"$tmp/ran.log"
+mkdir -p "$home"; chmod 0700 "$home"
+printf 'Salted__123456780123456789abcdef0123456789abcdef' | "$tmp/wrap" wrap >"$home/gate.bin"
 pv "$PIN\n" get gate
-assert "legacy v1: get returns exact token" test "$rc" -eq 0 -a "$(out)" = "$T1"
-pv "$PIN\n" get engine
-assert "legacy v2: get returns exact multiline value" test "$rc" -eq 0 && cmp -s "$tmp/out" "$ML"
-pv "$PIN\n" get third
-assert "legacy v3: get returns value + note" test "$rc" -eq 0 && cmp -s "$tmp/out" "$ML" && test "$(errs | grep -c -F -- "$NOTE")" -ge 1
-rm -f "$tmp"/got.*; pv "$PIN\n" unlock
-assert "legacy v1/v2/v3: unlock serves all three without rewriting" test "$rc" -eq 0 -a "$(tok gate)" = "$T1" && cmp -s "$tmp/got.engine" "$ML" && cmp -s "$tmp/got.third" "$ML"
-assert "legacy v1/v2/v3: reading left files untouched" test "$(fsum "$home/gate.bin")" = "$v1sum" -a "$(fsum "$home/engine.bin")" = "$v2sum" -a "$(fsum "$home/third.bin")" = "$v3sum"
+assert "non-v4 Salted__ blob: get rejects cleanly" test "$rc" -ne 0 -a -z "$(out)"
+pv "$PIN\n" unlock gate
+assert "non-v4 Salted__ blob: unlock rejects without running receiver" test "$rc" -ne 0 -a "$(ranlog | wc -l)" -eq 0
 
 pv "" migrate
 assert "migrate: exits 64 with gone message" test "$rc" -eq 64 && errs | grep -qF "pin-vault migrate is gone: only pin-vault4 is supported"
 pv "" migrate gate
 assert "migrate gate: exits 64 with gone message" test "$rc" -eq 64 && errs | grep -qF "pin-vault migrate is gone: only pin-vault4 is supported"
 
-# Tampered pin-vault3 digest/line count rejected before any receiver runs.
-fresh; recv_ok gate; : >"$tmp/ran.log"
-mk_v3 gate $PIN "$(recv gate)" "$ML" "the note as stored" "the note as signed"
-pv "$PIN\n" unlock gate
-assert "legacy v3 tampered digest: refused, no receiver run" test "$rc" -ne 0 -a "$(ranlog | wc -l)" -eq 0
-b=$(b64_file "$ML"); n=$(b64_str "a note")
-printf 'pin-vault3\n%s\n%s\n%s\nextra\n' "$(recv gate)" "$b" "$n" "$(dgst4 pin-vault3 "$(recv gate)" "$b" "$n")" | seal_raw gate $PIN
-pv "$PIN\n" unlock gate
-assert "legacy v3 extra trailing line: refused, no receiver run" test "$rc" -ne 0 -a "$(ranlog | wc -l)" -eq 0
-
 echo "== repin =="
 fresh; recv_ok gate; recv_ok engine
 NEW=correct-horse
 enroll $PIN gate "$(recv gate)" $T1
-mk_v3 engine $PIN "$(recv engine)" "$ML" "$NOTE"
+addn $PIN engine "$(recv engine)" "$NOTE" "$ML"
 pv "$PIN\n$NEW\n$NEW\n" repin
-assert "repin: exits 0 across v4 and legacy v3" test "$rc" -eq 0
+assert "repin: exits 0 across multiple pin-vault4 entries" test "$rc" -eq 0
 assert "repin: leaves no temporary file behind" test "$(ls "$home" 2>/dev/null | grep -vcE '\.(bin|meta)$')" -eq 0
 pv "$PIN\n" get gate
 assert "repin: old PIN fails" test "$rc" -ne 0 -a -z "$(out)"
@@ -676,9 +614,9 @@ PY
 recv_ok zeta; recv_ok alpha
 pv "$PIN\n$PIN\n$T1\n" add zeta --receiver "$(recv zeta)" --note "zeta-secret-note" --kind token --description "Zeta PAT" --tag ci --tag github --expects "PAT on stdin" --receiver-target ci-runners
 pv "$PIN\n$T2\n" add alpha --receiver "" --note "alpha-secret-note" --kind password --description "Alpha secret" --tag local
-mk_v2 legacy2 "$PIN" "$(recv zeta)" "$ML"
+printf 'opaque-no-meta' >"$home/bare.bin"
 printf 'ignored\n' >"$home/notes.txt"
-printf 'receiver_present=1\nformat=pin-vault3\n' >"$home/orphan.meta"
+printf '{"schema":2,"format":"pin-vault4","receiver_present":true}\n' >"$home/orphan.meta"
 
 pv_nopin list --json
 assert "list --json compact populated: exits 0 with no stderr or wrap call" test "$rc" -eq 0 -a ! -s "$tmp/err" -a ! -s "$tmp/wrap.called"
@@ -693,7 +631,7 @@ assert d == {
     "entry_count": 3,
     "entries": [
         {"name": "alpha", "description": "Alpha secret"},
-        {"name": "legacy2", "description": None},
+        {"name": "bare", "description": None},
         {"name": "zeta", "description": "Zeta PAT"},
     ],
 }, d
@@ -713,7 +651,7 @@ d = json.loads(raw.decode("utf-8"))
 assert d["version"] == 2 and d["vault_exists"] is True
 assert d["entry_count"] == 3
 names = [e["name"] for e in d["entries"]]
-assert names == ["alpha", "legacy2", "zeta"], names
+assert names == ["alpha", "bare", "zeta"], names
 assert d["entries"][0]["receiver_present"] is False and d["entries"][0]["receiver_command"] is None and d["entries"][0]["kind"] == "password"
 assert d["entries"][1]["receiver_present"] is None and d["entries"][1]["receiver_command"] is None and d["entries"][1]["format"] is None
 assert d["entries"][2]["receiver_present"] is True and d["entries"][2]["receiver_command"] == zeta_recv and d["entries"][2]["tags"] == ["ci", "github"]
