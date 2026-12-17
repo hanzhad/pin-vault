@@ -60,16 +60,6 @@ fn render_header_left(
     let count_resp = badge_pill(ui, &count_text, palette.bg_elevated, palette.text_secondary);
     count_resp.on_hover_text(format!("Vault path: {}", state.vault_dir.display()));
 
-    let legacy_count = state.legacy_count();
-    if legacy_count > 0 {
-        badge_pill(
-            ui,
-            &format!("{legacy_count} legacy"),
-            palette.warning_bg,
-            palette.warning_fg,
-        );
-    }
-
     let (outer_label, outer_bg, outer_fg) = if outer_status.ready {
         (
             format!("Outer: {}", outer_status.layer_name),
@@ -1293,22 +1283,6 @@ fn render_vault_settings_view(
                             palette.bg_elevated,
                             palette.text_primary,
                         );
-                        let legacy = state.legacy_count();
-                        if legacy > 0 {
-                            badge_pill(
-                                ui,
-                                &format!("Legacy: {legacy}"),
-                                palette.warning_bg,
-                                palette.warning_fg,
-                            );
-                        } else {
-                            badge_pill(
-                                ui,
-                                "Legacy: 0",
-                                palette.bg_elevated,
-                                palette.text_secondary,
-                            );
-                        }
                         badge_pill(
                             ui,
                             &format!("Outer layer: {}", outer_status.layer_name),
@@ -1416,7 +1390,6 @@ fn render_vault_settings_view(
                     );
                     ui.add_space(SPACE_SM);
 
-                    let legacy = state.legacy_count();
                     ui.horizontal_wrapped(|ui| {
                         let repin_resp = ui.add_enabled(
                             !state.entries.is_empty(),
@@ -1425,35 +1398,6 @@ fn render_vault_settings_view(
                         report.record_control(ui, "settings:Repin Vault", repin_resp.rect, true);
                         if repin_resp.clicked() {
                             state.open_repin_dialog();
-                            *dialog_focus_armed = true;
-                        }
-
-                        let migrate_label = if legacy > 0 {
-                            format!("Migrate Legacy ({legacy})")
-                        } else {
-                            "Migrate Legacy".to_string()
-                        };
-                        let migrate_resp = if legacy > 0 {
-                            ui.add(
-                                egui::Button::new(
-                                    egui::RichText::new(migrate_label)
-                                        .color(palette.warning_fg)
-                                        .strong(),
-                                )
-                                .fill(palette.warning_bg)
-                                .stroke(Stroke::new(1.0_f32, palette.warning)),
-                            )
-                        } else {
-                            ui.add_enabled(false, egui::Button::new(migrate_label))
-                        };
-                        report.record_control(
-                            ui,
-                            "settings:Migrate Legacy",
-                            migrate_resp.rect,
-                            true,
-                        );
-                        if migrate_resp.clicked() && legacy > 0 {
-                            state.open_migrate_dialog();
                             *dialog_focus_armed = true;
                         }
 

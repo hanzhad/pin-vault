@@ -134,7 +134,6 @@ fn pre_kdf_malicious_headers_fail_fast_via_cli() {
 #[cfg(all(unix, feature = "test-seams"))]
 mod unix_seams_probes {
     use super::*;
-    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::{Output, Stdio};
@@ -248,7 +247,7 @@ mod unix_seams_probes {
         assert_eq!(corrupt_unlock.status.code(), Some(0));
         assert_eq!(fs::read(&got).unwrap(), b"secret\x00value\n");
 
-        // Stale .*.bak file aborts repin and migrate with exit 1.
+        // Stale .*.bak file aborts repin with exit 1.
         fs::write(vault.join(".orig.999.bin.bak"), b"stale").unwrap();
         let rep = run_fds(
             &vault,
@@ -258,8 +257,6 @@ mod unix_seams_probes {
             None,
         );
         assert_eq!(rep.status.code(), Some(1));
-        let mig = run_fds(&vault, &wrap, &["migrate"], &format!("{pin}\n"), None);
-        assert_eq!(mig.status.code(), Some(1));
         assert_eq!(
             run_cli(&vault, &["list", "--detailed", "--json"]).status.code(),
             Some(0)
@@ -319,117 +316,6 @@ mod unix_seams_probes {
         assert!(!sentinel.exists());
         assert_eq!(fs::read_to_string(&got_arg).unwrap(), tricky_arg);
         assert_eq!(fs::read(&got_bin).unwrap(), payload);
-
-        // Also verify legacy v3 empty-note and non-ASCII note roundtrip via migrate.
-        let pin_buf = pin_vault_core::PinBuffer::from_string(pin.to_string());
-        let leg = pin_vault_core::legacy::encode_legacy_v3(
-            &pin_buf,
-            &recv_str,
-            b"\x00bin\nline2\n",
-            "note utf8",
-            1000,
-        )
-        .unwrap();
-        let wrapped_leg = {
-            let mut c = Command::new(&wrap)
-                .arg("wrap")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            c.stdin.take().unwrap().write_all(&leg).unwrap();
-            c.wait_with_output().unwrap().stdout
-        };
-        fs::write(vault.join("leg3.bin"), wrapped_leg).unwrap();
-        let mig = run_fds(&vault, &wrap, &["migrate", "leg3"], &format!("{pin}\n"), None);
-        assert_eq!(mig.status.code(), Some(0));
-        let got_leg = run_fds(&vault, &wrap, &["get", "leg3"], &format!("{pin}\n"), None);
-        assert_eq!(got_leg.status.code(), Some(0));
-        assert_eq!(got_leg.stdout, b"\x00bin\nline2\n");
-        assert_eq!(got_leg.stderr, b"note utf8\n");
-
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn migrate_duplicate_positional_names_deduplicates_cleanly() {
-        let root = temp_dir("migdup");
-        let vault = root.join("vault");
-        let wrap = root.join("wrap.sh");
-        let recv = root.join("recv.sh");
-        let got_bin = root.join("got.bin");
-        write_mock_wrap(&wrap);
-        write_exec(
-            &recv,
-            &format!("#!/bin/sh\ncat > \"{}\"\n", got_bin.display()),
-        );
-        fs::create_dir_all(&vault).unwrap();
-
-        let pin = "dup-mig-pin";
-        let recv_str = recv.to_string_lossy().into_owned();
-        let secret_bytes = b"\x00legacy-dup\nline2\n";
-        let note_text = "dup note utf8";
-
-        let pin_buf = pin_vault_core::PinBuffer::from_string(pin.to_string());
-        let leg = pin_vault_core::legacy::encode_legacy_v3(
-            &pin_buf,
-            &recv_str,
-            secret_bytes,
-            note_text,
-            1000,
-        )
-        .unwrap();
-        let wrapped_leg = {
-            let mut c = Command::new(&wrap)
-                .arg("wrap")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            c.stdin.take().unwrap().write_all(&leg).unwrap();
-            c.wait_with_output().unwrap().stdout
-        };
-        fs::write(vault.join("leg-mig.bin"), wrapped_leg).unwrap();
-        fs::write(
-            vault.join("leg-mig.meta"),
-            b"receiver_present=1\nformat=pin-vault3\n",
-        )
-        .unwrap();
-
-        let mig = run_fds(
-            &vault,
-            &wrap,
-            &["migrate", "leg-mig", "leg-mig"],
-            &format!("{pin}\n"),
-            None,
-        );
-        assert_eq!(
-            mig.status.code(),
-            Some(0),
-            "stderr={}",
-            String::from_utf8_lossy(&mig.stderr)
-        );
-        assert!(String::from_utf8_lossy(&mig.stdout).contains("migrated 1 entry/entries"));
-
-        let st = run_cli(&vault, &["list", "--detailed", "--json"]);
-        assert_eq!(st.status.code(), Some(0));
-        let st_json: serde_json::Value = serde_json::from_slice(&st.stdout).unwrap();
-        assert_eq!(st_json["entries"][0]["format"], "pin-vault4");
-
-        let got_get = run_fds(&vault, &wrap, &["get", "leg-mig"], &format!("{pin}\n"), None);
-        assert_eq!(got_get.status.code(), Some(0));
-        assert_eq!(got_get.stdout, secret_bytes);
-        assert_eq!(got_get.stderr, format!("{note_text}\n").as_bytes());
-
-        let unl = run_fds(
-            &vault,
-            &wrap,
-            &["unlock", "leg-mig"],
-            &format!("{pin}\n"),
-            None,
-        );
-        assert_eq!(unl.status.code(), Some(0));
-        assert_eq!(fs::read(&got_bin).unwrap(), secret_bytes);
 
         let _ = fs::remove_dir_all(root);
     }

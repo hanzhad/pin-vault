@@ -175,7 +175,6 @@ fn list_reads_metadata_without_outer_unwrap() {
 #[cfg(all(unix, feature = "test-seams"))]
 mod unix_e2e {
     use super::*;
-    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     fn write_exec(path: &Path, content: &str) {
         fs::write(path, content).unwrap();
@@ -243,7 +242,7 @@ mod unix_e2e {
     }
 
     #[test]
-    fn full_cli_lifecycle_v4_metadata_unlock_gui_migrate_repin() {
+    fn full_cli_lifecycle_v4_metadata_unlock_gui_repin() {
         let root = temp_dir("e2e");
         let vault = root.join("vault");
         let wrap = root.join("wrap.sh");
@@ -555,54 +554,7 @@ mod unix_e2e {
         assert_eq!(fs::read(&got_alpha).unwrap(), b"tok-alpha-1");
         assert!(String::from_utf8_lossy(&unlock_all.stderr).contains("delta"));
 
-        // 11. Write a legacy pin-vault3 entry via core, verify migrate upgrades it and skips v4
-        let legacy_blob = pin_vault_core::legacy::encode_legacy_v3(
-            &pin_vault_core::PinBuffer::from_string(pin1.to_string()),
-            &recv_ok_str,
-            b"legacy-val",
-            "legacy-note",
-            1000,
-        )
-        .unwrap();
-        let wrapped_legacy = {
-            let mut child = Command::new(&wrap)
-                .arg("wrap")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child.stdin.take().unwrap().write_all(&legacy_blob).unwrap();
-            child.wait_with_output().unwrap().stdout
-        };
-        fs::write(vault.join("legacy3.bin"), wrapped_legacy).unwrap();
-        fs::write(
-            vault.join("legacy3.meta"),
-            b"receiver_present=1\nformat=pin-vault3\n",
-        )
-        .unwrap();
-
-        let mig = run_via_sh_fds(
-            &vault,
-            &wrap,
-            &["migrate", "legacy3", "legacy3"],
-            &format!("{pin1}\n"),
-            None,
-            None,
-            &[],
-        );
-        assert_eq!(mig.status.code(), Some(0));
-        assert!(String::from_utf8_lossy(&mig.stdout).contains("1 entry/entries (0 skipped)"));
-        let st_mig: Value = serde_json::from_slice(
-            &run_cli(&vault, &["list", "--name", "legacy3", "--json"]).stdout,
-        )
-        .unwrap();
-        assert_eq!(st_mig["entries"][0]["format"], "pin-vault4");
-
-        let mig_all = run_via_sh_fds(&vault, &wrap, &["migrate"], &format!("{pin1}\n"), None, None, &[]);
-        assert_eq!(mig_all.status.code(), Some(0));
-        assert!(String::from_utf8_lossy(&mig_all.stdout).contains("0 entry/entries (5 skipped)"));
-
-        // 12. repin transitions all entries to pin2
+        // 11. repin transitions all entries to pin2
         let rep = run_via_sh_fds(
             &vault,
             &wrap,
@@ -613,12 +565,11 @@ mod unix_e2e {
             &[],
         );
         assert_eq!(rep.status.code(), Some(0));
-        let get_old = run_via_sh_fds(&vault, &wrap, &["get", "legacy3"], &format!("{pin1}\n"), None, None, &[]);
+        let get_old = run_via_sh_fds(&vault, &wrap, &["get", "alpha"], &format!("{pin1}\n"), None, None, &[]);
         assert_eq!(get_old.status.code(), Some(77));
-        let get_new = run_via_sh_fds(&vault, &wrap, &["get", "legacy3"], &format!("{pin2}\n"), None, None, &[]);
+        let get_new = run_via_sh_fds(&vault, &wrap, &["get", "alpha"], &format!("{pin2}\n"), None, None, &[]);
         assert_eq!(get_new.status.code(), Some(0));
-        assert_eq!(get_new.stdout, b"legacy-val");
-        assert_eq!(get_new.stderr, b"legacy-note\n");
+        assert_eq!(get_new.stdout, b"tok-alpha-1");
 
         // 13. remove deletes both .bin and .meta
         let rm = run_via_sh_fds(&vault, &wrap, &["remove", "delta"], &format!("{pin2}\n"), None, None, &[]);

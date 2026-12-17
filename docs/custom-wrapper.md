@@ -6,10 +6,10 @@ On native Linux or headless servers without Windows DPAPI or macOS Keychain, set
 
 `pin-vault` spawns `"$PIN_VAULT_WRAP"` directly without a shell:
 
-- **Write (`add`, `update`, `repin`, `migrate`):** Calls `"$PIN_VAULT_WRAP" wrap`.
+- **Write (`add`, `update`, `repin`):** Calls `"$PIN_VAULT_WRAP" wrap`.
   - `stdin`: `pin-vault4` binary envelope bytes (`PVLT...`).
   - `stdout`: wrapped bytes written atomically to `$PIN_VAULT_HOME/<name>.bin`.
-- **Read (`get`, `unlock`, `remove`, `repin`, `migrate`):** Calls `"$PIN_VAULT_WRAP" unwrap`.
+- **Read (`get`, `unlock`, `remove`, `repin`):** Calls `"$PIN_VAULT_WRAP" unwrap`.
   - `stdin`: contents of `$PIN_VAULT_HOME/<name>.bin`.
   - `stdout`: unwrapped inner envelope bytes (`pin-vault4` or legacy `Salted__`).
 - Any non-zero exit status aborts the operation with exit code `69` before any secret is exposed or delivered.
@@ -70,6 +70,6 @@ Automated tests compile with `--features test-seams` to enable deterministic spe
 
 - `PIN_VAULT_TEST_ITER`: Valid base-10 integer in `1000..600000` lowers legacy PBKDF2 iterations and selects fast Argon2id (`1024 KiB`, `t=1`, `p=1`).
 - `PIN_VAULT_TEST_KDF=fast`: Selects fast Argon2id (`1024 KiB`, `t=1`, `p=1`) for test vaults.
-- `PIN_VAULT_TEST_FAULT`: Injects simulated I/O failures mid-`store`, mid-`repin`, and mid-`migrate` to verify atomic rollback.
+- `PIN_VAULT_TEST_FAULT`: Injects simulated I/O failures mid-`store` and mid-`repin` to verify atomic rollback.
 
 Release binaries omit `test-seams` at compile time and ignore `PIN_VAULT_TEST_ITER`, `PIN_VAULT_TEST_KDF`, and `PIN_VAULT_TEST_FAULT`.

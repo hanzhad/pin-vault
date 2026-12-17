@@ -25,7 +25,7 @@ Mode 1 (`ManagerApp`) uses two top-level views defined by `ManagerView`:
 ### 2.1 Top Header Bar
 
 The top header bar remains visible across both views in Mode 1.
-The left side displays the application title, an entry-count pill, a legacy-count badge when `legacy_count > 0`, and an outer-layer status pill.
+The left side displays the application title, an entry-count pill, and an outer-layer status pill.
 Hovering over the vault path badge shows the full vault directory path.
 The right side provides three primary controls:
 
@@ -129,15 +129,14 @@ All text and surface pairs meet WCAG AA contrast (`>= 4.5:1`).
 2. For `UnlockScope::ByTag`, click an existing tag chip or type a tag name and verify the live `N matching entries` count.
 3. Enter the Vault PIN and submit to decrypt and deliver matching entries in ASCII order.
 
-### Scenario 8: Vault Settings, Diagnostics, Repin, and Migrate (`VaultSettings`)
+### Scenario 8: Vault Settings, Diagnostics, and Repin (`VaultSettings`)
 
 1. Click `Vault & Settings` in the header to open `ManagerView::VaultSettings`.
-2. Inspect the Vault Diagnostics card for the vault path, entry count, legacy count, active outer layer, and offline posture.
+2. Inspect the Vault Diagnostics card for the vault path, entry count, active outer layer, and offline posture.
 3. Monitor active secret and clipboard countdowns, or click `Wipe Clipboard & Clear Secret` (`wipe_clipboard_now`).
 4. Click `Repin Vault` to open the three-field `Repin` modal and atomically re-encrypt all entries under a new PIN.
-5. Click `Migrate Legacy` (highlighted when `legacy_count > 0`) to upgrade `pin-vault1`, `pin-vault2`, or `pin-vault3` entries to `pin-vault4`.
-6. Click `Refresh Metadata` to reload `.meta` files from disk without a PIN.
-7. Switch the theme selector between `System`, `Light`, and `Dark`.
+5. Click `Refresh Metadata` to reload `.meta` files from disk without a PIN.
+6. Switch the theme selector between `System`, `Light`, and `Dark`.
 
 ### Scenario 9: CLI Subprocess Prompts (`--prompt-pin` and `--unlock-on-logon`)
 

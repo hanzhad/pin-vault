@@ -95,7 +95,7 @@ If macOS raises `errSecInteractionNotAllowed` (`-25308`), run `security unlock-k
 
 - **Single-entry write (`add`, `update`):** Writes `.<name>.<pid>.<rand>.bin.tmp` and `.meta.tmp` (`0600`) and calls `sync_all()`. It verifies `.bin.tmp` is non-empty, renames `.bin.tmp` then `.meta.tmp`, and `fsync`s the vault directory on Unix. Any earlier failure deletes temporary files without touching existing targets.
 - **Removal (`remove`):** Verifies the PIN and decrypts `<name>.bin` first, then removes `<name>.bin`, removes `<name>.meta`, and `fsync`s the vault directory.
-- **Batch rewrite (`repin`, `migrate`):**
+- **Batch rewrite (`repin`):**
   1. Aborts immediately if stale `.*.bak` files exist in `$PIN_VAULT_HOME`.
   2. Decrypts and verifies all target entries in memory before writing anything.
   3. Stages all `.bin.tmp` and `.meta.tmp` files and calls `sync_all()` on each.
@@ -103,7 +103,7 @@ If macOS raises `errSecInteractionNotAllowed` (`-25308`), run `security unlock-k
   5. Moves originals to `.<name>.<pid>.bak`, renames staged `.tmp` files into place, and rolls back all backups on failure.
   6. Deletes `.bak` files and `fsync`s the vault directory.
 
-When compiled with Cargo feature `test-seams`, `FaultHook` and `PIN_VAULT_TEST_FAULT` allow automated tests to inject failures mid-`store`, mid-`repin`, and mid-`migrate`.
+When compiled with Cargo feature `test-seams`, `FaultHook` and `PIN_VAULT_TEST_FAULT` allow automated tests to inject failures mid-`store` and mid-`repin`.
 Production release builds omit `test-seams` and ignore all test environment variables.
 
 ## 6. Legacy `pin-vault1`, `pin-vault2`, and `pin-vault3` Support
@@ -116,7 +116,6 @@ Production release builds omit `test-seams` and ignore all test environment vari
 
 Legacy `receiver` strings split on ASCII whitespace (`split_ascii_whitespace`).
 `get` and `unlock` read legacy files without rewriting `.bin`.
-`migrate [names...]` converts legacy entries to `pin-vault4` and schema-2 `.meta` atomically while skipping entries already on `pin-vault4`.
 `update` and `repin` upgrade legacy entries automatically when rewriting them.
 
 ## 7. Metadata Sidecars, JSON Contracts, and Delivery
@@ -194,7 +193,7 @@ See [docs/gui-design.md](gui-design.md) for the complete UX specification, user 
 | `theme` | Defines Dark and Light `ThemePalette` tokens and applies `ThemePreference` via `apply_theme`. |
 | `widgets` | Provides hardened `TextEdit` helpers, badges, cards, error alerts, countdown bars, and receiver builders. |
 | `manager_ui` | Renders the top header bar, empty-vault onboarding, filterable sidebar, detail workspace, and `VaultSettings` view. |
-| `dialogs_ui` | Renders viewport-clamped modal flows (`Unlock`, `AddEntry`, `UpdateEntry`, `RemoveEntry`, `Repin`, `Migrate`). |
+| `dialogs_ui` | Renders viewport-clamped modal flows (`Unlock`, `AddEntry`, `UpdateEntry`, `RemoveEntry`, `Repin`). |
 | `prompts_ui` | Renders Mode 2 (`--prompt-pin`) and Mode 3 (`--unlock-on-logon`) prompt views. |
 | `app` | Wraps `ManagerApp`, `PromptPinApp`, and `LogonUnlockApp` with `new_headless` constructors and `FrameLayoutReport` frame runners. |
 | `main` | Configures native viewport dimensions and dispatches the selected CLI mode. |
