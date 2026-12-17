@@ -85,7 +85,7 @@ Modifying `<name>.meta` never alters receiver execution.
 1. **`PIN_VAULT_WRAP`:** Spawns `"$PIN_VAULT_WRAP" wrap` or `unwrap` directly without a shell and streams bytes via `stdin`/`stdout`.
 2. **Windows (`cfg(target_os = "windows")`):** Calls Win32 `CryptProtectData` and `CryptUnprotectData` (`CRYPTPROTECT_UI_FORBIDDEN`, `CurrentUser` scope, zero optional entropy) via `windows-sys`.
 3. **WSL on Linux (`WSL_INTEROP` or `microsoft` in `/proc/version`):** Invokes `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass` with base64 DPAPI `Protect`/`Unprotect` (`CurrentUser`).
-4. **macOS (`cfg(target_os = "macos")`):** Resolves the account name via `getpwuid(geteuid())`, accesses `(service = PIN_VAULT_KEYCHAIN_SERVICE || "pin-vault", account)` via `security-framework`, and wraps with `AES-256-CBC` + `PBKDF2-HMAC-SHA256` (`1000` iterations, `Salted__`).
+4. **macOS (`cfg(target_os = "macos")`):** Resolves the account name via `getpwuid(geteuid())` and accesses `(service = PIN_VAULT_KEYCHAIN_SERVICE || "pin-vault", account)` via `security-framework`. It wraps blobs with `AES-256-CBC` and `PBKDF2-HMAC-SHA256` (`1000` iterations, `Salted__`).
 5. **Native headless Linux (no `PIN_VAULT_WRAP`, not WSL):** Exits `69` with instructions to configure `PIN_VAULT_WRAP`.
 
 Note for macOS upgrades from v1: items created by `/usr/bin/security` trust `/usr/bin/security` rather than the Rust binary.
@@ -93,7 +93,7 @@ If macOS raises `errSecInteractionNotAllowed` (`-25308`), run `security unlock-k
 
 ## 5. Atomic Storage, Rollback, and Fault Injection
 
-- **Single-entry write (`add`, `update`):** Writes `.<name>.<pid>.<rand>.bin.tmp` and `.meta.tmp` with mode `0600` and `sync_all()`, verifies `.bin.tmp` is non-empty, renames `.bin.tmp` then `.meta.tmp`, and `fsync`s the vault directory on Unix. Any earlier failure deletes temporary files without touching existing targets.
+- **Single-entry write (`add`, `update`):** Writes `.<name>.<pid>.<rand>.bin.tmp` and `.meta.tmp` (`0600`) and calls `sync_all()`. It verifies `.bin.tmp` is non-empty, renames `.bin.tmp` then `.meta.tmp`, and `fsync`s the vault directory on Unix. Any earlier failure deletes temporary files without touching existing targets.
 - **Removal (`remove`):** Verifies the PIN and decrypts `<name>.bin` first, then removes `<name>.bin`, removes `<name>.meta`, and `fsync`s the vault directory.
 - **Batch rewrite (`repin`, `migrate`):**
   1. Aborts immediately if stale `.*.bak` files exist in `$PIN_VAULT_HOME`.
@@ -174,14 +174,37 @@ Pre-PIN checks verify `argv[0]` exists as an executable (`PATH` on Unix, `PATH` 
 
 ## 9. Optional Desktop GUI (`pin-vault-gui`)
 
-`pin-vault-gui` uses `eframe` / `egui` (`windows_subsystem = "windows"` in release builds) and supports three modes:
+`pin-vault-gui` uses native Rust `eframe` and `egui` (`windows_subsystem = "windows"` in release builds) with zero WebView, Tauri, or browser engine dependencies.
+See [docs/gui-design.md](gui-design.md) for the complete UX specification, user scenarios, visual tokens, and responsive layout rules.
 
-- **Mode 1 (`pin-vault-gui [--vault <path>]`):** Loads `MetaStore::list_entries` without a PIN, supports search/tag/kind filters, and prompts per action (`Unlock All`, `Unlock Selected`, `Unlock by Tag`, `View Secret`, `Add`, `Update`, `Remove`, `Repin`, `Migrate`).
-- **Mode 2 (`pin-vault-gui --prompt-pin [--title <text>] [--entries <n>]`):** Prompts for one masked PIN, writes `PIN\n` to `stdout` pipe, exits `0` (or `77` on Cancel/Esc), and clears buffers immediately.
-- **Mode 3 (`pin-vault-gui --unlock-on-logon [--vault <path>]`):** Invoked by `windows/install-logon-task.ps1`; closes automatically on empty vault notice or full unlock success, and retains error dialogs until dismissed.
+### 9.1 Execution Modes
 
-Memory and clipboard controls in `pin-vault-gui`:
+- **Mode 1 (`pin-vault-gui [--vault <path>]`):** Loads `MetaStore::list_entries` without a PIN, renders onboarding or the master-detail workspace, and prompts per action.
+- **Mode 2 (`pin-vault-gui --prompt-pin [--title <text>] [--entries <n>]`):** Prompts for one masked PIN, writes `PIN\n` to `stdout`, exits `0` or `77`, and zeroizes buffers.
+- **Mode 3 (`pin-vault-gui --unlock-on-logon [--vault <path>]`):** Serves `windows/install-logon-task.ps1`; closes after empty-vault notice or unlock success, and retains errors until dismissed.
 
-- Every sensitive `TextEdit` disables undo history (`clear_undoer()`) and removes `TextEditState` from `egui` memory on submit, cancel, and exit.
-- `View Secret` masks secrets by default, starts a 30-second auto-clear timer (`SECRET_AUTO_CLEAR_DURATION`), and clears clipboard contents both after 30 seconds and on window close.
-- `VaultUiState`, `PinPromptState`, and `LogonState` isolate all business and timer logic for headless unit testing without a GPU or display server.
+### 9.2 Module Architecture
+
+| Module | Responsibility |
+| --- | --- |
+| `cli` | Parses CLI flags and enforces mode exit contracts. |
+| `errors` | Maps `CoreError` to non-secret messages and inspects outer-layer readiness via `probe_outer_layer_status`. |
+| `icon` | Generates the procedural RGBA window icon, multi-size `.ico` bytes, and vector header emblem. |
+| `state` | Implements `VaultUiState`, `PinPromptState`, `LogonState`, `ReceiverProbeCache`, `FieldErrors`, timers, and zeroization. |
+| `theme` | Defines Dark and Light `ThemePalette` tokens and applies `ThemePreference` via `apply_theme`. |
+| `widgets` | Provides hardened `TextEdit` helpers, badges, cards, error alerts, countdown bars, and receiver builders. |
+| `manager_ui` | Renders the top header bar, empty-vault onboarding, filterable sidebar, detail workspace, and `VaultSettings` view. |
+| `dialogs_ui` | Renders viewport-clamped modal flows (`Unlock`, `AddEntry`, `UpdateEntry`, `RemoveEntry`, `Repin`, `Migrate`). |
+| `prompts_ui` | Renders Mode 2 (`--prompt-pin`) and Mode 3 (`--unlock-on-logon`) prompt views. |
+| `app` | Wraps `ManagerApp`, `PromptPinApp`, and `LogonUnlockApp` with `new_headless` constructors and `FrameLayoutReport` frame runners. |
+| `main` | Configures native viewport dimensions and dispatches the selected CLI mode. |
+
+Desktop integration assets live in `assets/pin-vault.svg` (scalable application icon) and `assets/pin-vault.desktop` (Linux desktop entry).
+
+### 9.3 Memory Hygiene and Headless Geometry Testing
+
+- Every sensitive `TextEdit` calls `clear_undoer()` on every frame.
+- `clear_egui_sensitive_memory` purges `TextEditState` and stops text input on submit, step change, back, cancel, and exit.
+- `View Secret` masks secrets by default, starts a `30s` timer (`SECRET_AUTO_CLEAR_DURATION`), and wipes the clipboard on timeout or close (`closing_after_wipe`).
+- `render_manager_frame`, `render_prompt_frame`, and `render_logon_frame` run under `egui::Context::run` without a GPU or display server.
+- Each headless frame returns a `FrameLayoutReport` verifying panel bounds, modal containment, non-overlapping regions, and zero clipped controls.
