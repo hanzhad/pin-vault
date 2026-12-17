@@ -1,32 +1,187 @@
-# Architecture & Record Format
+# Architecture and Threat Model
 
-## Record Format (`pin-vault3`)
+`pin-vault` v2 is a Rust workspace with zero network listeners, zero background daemons, and zero MCP surfaces.
 
-Each entry is stored at `~/.local/share/pin-vault/<name>.bin` (directory mode `0700`, file mode `0600`).
+## 1. Workspace and Crate Split
 
-Inside the outer machine-bound wrapper and `AES-256-CBC` encryption, a `pin-vault3` payload contains 5 newline-delimited fields:
+| Crate | Path | Output | GUI Dependencies | Responsibility |
+| --- | --- | --- | --- | --- |
+| `pin-vault-core` | `crates/pin-vault-core` | Library | None | Cryptography, zeroizing memory, outer layers, atomic storage, legacy migration, and `stdin` delivery. |
+| `pin-vault-cli` | `crates/pin-vault-cli` | `pin-vault` | None | CLI parser, JSON metadata commands, terminal menus, test FD seams, and `--gui` delegation. |
+| `pin-vault-gui` | `crates/pin-vault-gui` | `pin-vault-gui` | `eframe` / `egui` | Optional desktop vault manager, `--prompt-pin` dialog, and `--unlock-on-logon` runner. |
 
-1. `pin-vault3` (format header)
-2. `receiver` (optional command line executed on `unlock`)
-3. `base64(value)` (single-line base64 of up to 64 KiB raw secret bytes, preserving newlines)
-4. `base64(note)` (optional one-line note)
-5. `sha256` (hex digest of lines 1–4)
+`pin-vault-cli` uses pure-Rust cryptographic crates (`argon2`, `chacha20poly1305`, `aes`, `cbc`, `pbkdf2`, `sha2`, `hmac`, `rand`, `zeroize`, `base64`, `serde`, `serde_json`).
+Platform FFI crates are target-gated so Linux `musl` builds pull zero Windows or macOS crates and zero GUI crates.
+Headless `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries link statically with zero `NEEDED` shared libraries.
 
-### Backward Compatibility
+## 2. Entry Layout and `pin-vault4` Binary Format
 
-Earlier `pin-vault2` (no note field; digest over 3 lines) and `pin-vault1` (plain one-line secret) files remain readable and upgrade automatically to `pin-vault3` on `update` or `repin`.
+Each entry `<name>` must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
+Inside `$PIN_VAULT_HOME` (`0700` on Unix, user ACL on Windows), each entry stores two `0600` files:
 
-## Cryptographic & Process Hygiene
+1. `<name>.bin`: `OuterLayer::wrap(inner_envelope)`
+2. `<name>.meta`: non-secret UTF-8 JSON sidecar
 
-- **Key derivation:** `PBKDF2` with `600,000` iterations (`openssl enc -aes-256-cbc -pbkdf2 -iter 600000`).
-- **Integrity before execution:** Because `openssl enc` has no authenticated mode and passing an HMAC key on the CLI would expose it in `ps`, integrity is verified via an inside-encryption `SHA-256` digest. `unlock` and `get` run a verification decrypt first and reject wrong PINs or tampered ciphertext before invoking any receiver.
-- **No PIN stored on disk:** Not even a hash of the PIN is saved; successful decryption + digest verification is the proof.
-- **No secrets in argv or env:** The PIN and secret pass into `openssl` over a dedicated file descriptor (`fd:3`), and `unlock` pipes the decrypted value to the receiver via `stdin`. The receiver command string is split and invoked directly (`"${argv[@]}"`) without `sh -c`.
+### 2.1 `pin-vault4` Envelope Header and AEAD
 
-## Outer Machine-Bound Layers
+Before outer wrapping, `inner_envelope` starts with a fixed 59-byte header followed by ciphertext and a 16-byte Poly1305 tag:
 
-| Platform | Implementation | Mechanism |
-| --- | --- | --- |
-| macOS | `macos/keychain.sh` | Wraps blobs using a 256-bit random key in the login Keychain (`PIN_VAULT_KEYCHAIN_SERVICE`, default `pin-vault`). |
-| Windows / WSL | `windows/dpapi.sh` | Wraps blobs with Windows DPAPI (`CurrentUser` scope) via `powershell.exe`. |
-| Custom / Linux | `PIN_VAULT_WRAP` | Any executable implementing `wrap` and `unwrap` over `stdin`/`stdout`. |
+| Offset | Size | Field | Encoding / Value |
+| --- | --- | --- | --- |
+| `0` | `4` | `magic` | `b"PVLT"` |
+| `4` | `1` | `version` | `4` (`pin-vault4`) |
+| `5` | `1` | `kdf_id` | `1` (Argon2id v0x13) |
+| `6` | `4` | `m_cost_kib` | `u32` little-endian (`65536` production default = 64 MiB) |
+| `10` | `4` | `t_cost` | `u32` little-endian (`3` production default) |
+| `14` | `4` | `p_cost` | `u32` little-endian (`1` production default) |
+| `18` | `16` | `salt` | 16 bytes from `OsRng` |
+| `34` | `1` | `aead_id` | `1` (XChaCha20-Poly1305) |
+| `35` | `24` | `nonce` | 24 bytes from `OsRng` |
+| `59` | `N+16` | `ciphertext` | XChaCha20-Poly1305 ciphertext and 16-byte Poly1305 tag |
+
+Pre-KDF validation checks run before Argon2id executes:
+
+- Envelope length must stay within `75..=131072` bytes (`128 KiB`).
+- `magic`, `version`, `kdf_id`, and `aead_id` must match `pin-vault4` constants.
+- `t_cost` must stay within `1..=64`, and `p_cost` must stay within `1..=16`.
+- `m_cost_kib` must stay within `65536..=1048576` in production builds (or `1024..=1048576` when compiled with Cargo feature `test-seams`).
+
+Key derivation computes a 32-byte key with `Argon2id(pin_bytes, salt, m_cost_kib, t_cost, p_cost)`.
+Associated authenticated data (`AAD`) binds the header and entry name:
+
+```text
+AAD = header[0..59] || u16_le(entry_name.len()) || entry_name.as_bytes()
+```
+
+Any wrong PIN, modified header field, renamed `.bin` file, or tampered ciphertext fails AEAD verification with exit code `77`.
+No PIN or PIN hash ever touches disk.
+
+### 2.2 Canonical Inner Payload
+
+AEAD decryption produces a `Zeroizing<Vec<u8>>` payload frame:
+
+1. `payload_version`: `u8 = 1`
+2. `receiver_argv`: `u16_le(count)` followed by `count` items of `(u32_le(len), utf8_bytes)`
+3. `secret_value`: `u32_le(len)` + raw secret bytes (`1..=65536` bytes)
+4. `note`: `u32_le(len)` + single-line UTF-8 bytes without `\n` (`0` bytes when absent)
+
+`parse_inner_payload` validates each length prefix against remaining slice bounds before allocating memory.
+It rejects any trailing bytes after `note` with exit code `77`.
+During `unlock`, `pin-vault` reads `receiver_argv` exclusively from this AEAD-verified payload.
+Modifying `<name>.meta` never alters receiver execution.
+
+## 3. Memory and Terminal Hygiene
+
+- `PinBuffer`, `DerivedKey`, `SecretBytes`, and `DecryptedRecord` wrap sensitive fields in `Zeroizing` or `ZeroizeOnDrop`.
+- Every secret-bearing type implements `Debug` to return `"[REDACTED]"`.
+- Bounded stream readers pre-allocate `Zeroizing<Vec<u8>>` (`65537` bytes for `--stdin`, exact pre-computed size for base64 decoding).
+- Pipe PIN readers (`--gui` and `PIN_VAULT_INPUT_FD`) read byte-by-byte without `BufReader` so unzeroized copies never linger in read buffers.
+- `TerminalEchoGuard`, `TerminalRawGuard`, and `ConsoleVtGuard` disable echo or enable raw VT mode via `termios` on Unix and `SetConsoleMode` on Windows, then restore modes in `Drop`.
+
+## 4. Platform Outer Layers (`OuterLayer`)
+
+`DefaultOuterLayer` selects the machine-bound outer wrapper in this priority order:
+
+1. **`PIN_VAULT_WRAP`:** Spawns `"$PIN_VAULT_WRAP" wrap` or `unwrap` directly without a shell and streams bytes via `stdin`/`stdout`.
+2. **Windows (`cfg(target_os = "windows")`):** Calls Win32 `CryptProtectData` and `CryptUnprotectData` (`CRYPTPROTECT_UI_FORBIDDEN`, `CurrentUser` scope, zero optional entropy) via `windows-sys`.
+3. **WSL on Linux (`WSL_INTEROP` or `microsoft` in `/proc/version`):** Invokes `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass` with base64 DPAPI `Protect`/`Unprotect` (`CurrentUser`).
+4. **macOS (`cfg(target_os = "macos")`):** Resolves the account name via `getpwuid(geteuid())`, accesses `(service = PIN_VAULT_KEYCHAIN_SERVICE || "pin-vault", account)` via `security-framework`, and wraps with `AES-256-CBC` + `PBKDF2-HMAC-SHA256` (`1000` iterations, `Salted__`).
+5. **Native headless Linux (no `PIN_VAULT_WRAP`, not WSL):** Exits `69` with instructions to configure `PIN_VAULT_WRAP`.
+
+Note for macOS upgrades from v1: items created by `/usr/bin/security` trust `/usr/bin/security` rather than the Rust binary.
+If macOS raises `errSecInteractionNotAllowed` (`-25308`), run `security unlock-keychain`, grant ACL access in Keychain Access, or set `PIN_VAULT_WRAP`.
+
+## 5. Atomic Storage, Rollback, and Fault Injection
+
+- **Single-entry write (`add`, `update`):** Writes `.<name>.<pid>.<rand>.bin.tmp` and `.meta.tmp` with mode `0600` and `sync_all()`, verifies `.bin.tmp` is non-empty, renames `.bin.tmp` then `.meta.tmp`, and `fsync`s the vault directory on Unix. Any earlier failure deletes temporary files without touching existing targets.
+- **Removal (`remove`):** Verifies the PIN and decrypts `<name>.bin` first, then removes `<name>.bin`, removes `<name>.meta`, and `fsync`s the vault directory.
+- **Batch rewrite (`repin`, `migrate`):**
+  1. Aborts immediately if stale `.*.bak` files exist in `$PIN_VAULT_HOME`.
+  2. Decrypts and verifies all target entries in memory before writing anything.
+  3. Stages all `.bin.tmp` and `.meta.tmp` files and calls `sync_all()` on each.
+  4. Re-reads and decrypts every staged `.bin.tmp` file under the target PIN.
+  5. Moves originals to `.<name>.<pid>.bak`, renames staged `.tmp` files into place, and rolls back all backups on failure.
+  6. Deletes `.bak` files and `fsync`s the vault directory.
+
+When compiled with Cargo feature `test-seams`, `FaultHook` and `PIN_VAULT_TEST_FAULT` allow automated tests to inject failures mid-`store`, mid-`repin`, and mid-`migrate`.
+Production release builds omit `test-seams` and ignore all test environment variables.
+
+## 6. Legacy `pin-vault1`, `pin-vault2`, and `pin-vault3` Support
+
+`pin-vault` v2 decrypts OpenSSL `Salted__` blobs (`AES-256-CBC` + `PBKDF2-HMAC-SHA256`, `600,000` iterations, strict PKCS#7 padding) and parses:
+
+- `pin-vault1`: 4 lines (`pin-vault1`, `receiver`, `raw_token`, `sha256_hex` over lines 1–3)
+- `pin-vault2`: 4 lines (`pin-vault2`, `receiver`, `base64(value)`, `sha256_hex` over lines 1–3)
+- `pin-vault3`: 5 lines (`pin-vault3`, `receiver`, `base64(value)`, `base64(note)`, `sha256_hex` over lines 1–4 including empty line 4)
+
+Legacy `receiver` strings split on ASCII whitespace (`split_ascii_whitespace`).
+`get` and `unlock` read legacy files without rewriting `.bin`.
+`migrate [names...]` converts legacy entries to `pin-vault4` and schema-2 `.meta` atomically while skipping entries already on `pin-vault4`.
+`update` and `repin` upgrade legacy entries automatically when rewriting them.
+
+## 7. Metadata Sidecars, JSON Contracts, and Delivery
+
+### 7.1 Sidecar `<name>.meta` (Schema 2)
+
+```json
+{
+  "schema": 2,
+  "format": "pin-vault4",
+  "receiver_present": true,
+  "kind": "token",
+  "description": "GitHub self-hosted runner PAT",
+  "tags": ["ci", "github"],
+  "expects": "PAT token on stdin",
+  "receiver_target": "ci-runners"
+}
+```
+
+`MetaStore` also parses v1 INI `.meta` files (`receiver_present=0|1`, `format=pin-vault3`).
+Missing or malformed `.meta` files report `receiver_present: null` and `format: null` without failing `list` or `status`.
+
+### 7.2 `status --json` and `list --json`
+
+Both commands exit `0` without calling `OuterLayer::unwrap`, prompting for a PIN, or creating a missing vault directory.
+Entries sort by `name` in ASCII byte order, and output is compact UTF-8 JSON ending with LF (`\n`).
+
+- `status --json` (default `--schema 2`): returns `version`, `vault_exists`, `entry_count`, `legacy_count`, and `entries[]`.
+- `status --json --schema 1`: returns `{"version":1,"entries":[{"name":...,"receiver_present":...}]}`.
+- `list --json [--tag <t>]... [--kind <k>]`: returns `{"version":2,"entries":[...]}` filtered by any requested tag and optional kind.
+
+### 7.3 Receiver Execution and Exit Codes
+
+`--receiver` tokenizes commands with POSIX rules on Unix and `CommandLineToArgvW` rules on Windows; `--receiver-arg` passes exact arguments without parsing.
+Pre-PIN checks verify `argv[0]` exists as an executable (`PATH` on Unix, `PATH` + `PATHEXT` on Windows).
+`unlock` spawns `argv[0]` directly without a shell and writes secret bytes solely to `stdin`.
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success. |
+| `1` | Receiver failure or unexpected I/O error. |
+| `64` | Usage error, invalid name or flag, PIN policy failure, empty or oversized secret, or duplicate entry. |
+| `66` | Missing entry, empty vault, or empty filter match. |
+| `69` | Outer layer missing, locked, or failed (or GUI binary/display unavailable). |
+| `77` | Wrong PIN, 3-attempt limit reached, AEAD/SHA-256 verification failure, or cancelled PIN prompt. |
+
+## 8. Windows and WSL Vault Path Resolution
+
+`resolve_vault_dir` selects the vault directory in this order:
+
+1. `PIN_VAULT_HOME` when set and non-empty.
+2. On Windows, `--wsl-distro <name>` or `PIN_VAULT_WSL_DISTRO`: queries `wsl.exe -d <distro> -- sh -c 'printf %s "$HOME"'` and maps to `\\wsl.localhost\<distro>\<home_rel>\.local\share\pin-vault`.
+3. On Windows without WSL targeting: `%LOCALAPPDATA%\pin-vault`.
+4. On Unix: `$HOME/.local/share/pin-vault`. Inside WSL, if that directory does not exist, `pin-vault` resolves `%LOCALAPPDATA%\pin-vault` via `cmd.exe` + `wslpath -u` and uses it when present.
+
+## 9. Optional Desktop GUI (`pin-vault-gui`)
+
+`pin-vault-gui` uses `eframe` / `egui` (`windows_subsystem = "windows"` in release builds) and supports three modes:
+
+- **Mode 1 (`pin-vault-gui [--vault <path>]`):** Loads `MetaStore::list_entries` without a PIN, supports search/tag/kind filters, and prompts per action (`Unlock All`, `Unlock Selected`, `Unlock by Tag`, `View Secret`, `Add`, `Update`, `Remove`, `Repin`, `Migrate`).
+- **Mode 2 (`pin-vault-gui --prompt-pin [--title <text>] [--entries <n>]`):** Prompts for one masked PIN, writes `PIN\n` to `stdout` pipe, exits `0` (or `77` on Cancel/Esc), and clears buffers immediately.
+- **Mode 3 (`pin-vault-gui --unlock-on-logon [--vault <path>]`):** Invoked by `windows/install-logon-task.ps1`; closes automatically on empty vault notice or full unlock success, and retains error dialogs until dismissed.
+
+Memory and clipboard controls in `pin-vault-gui`:
+
+- Every sensitive `TextEdit` disables undo history (`clear_undoer()`) and removes `TextEditState` from `egui` memory on submit, cancel, and exit.
+- `View Secret` masks secrets by default, starts a 30-second auto-clear timer (`SECRET_AUTO_CLEAR_DURATION`), and clears clipboard contents both after 30 seconds and on window close.
+- `VaultUiState`, `PinPromptState`, and `LogonState` isolate all business and timer logic for headless unit testing without a GPU or display server.

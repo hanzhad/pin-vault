@@ -3,151 +3,219 @@
 [![CI](https://github.com/hanzhad/pin-vault/actions/workflows/ci.yml/badge.svg)](https://github.com/hanzhad/pin-vault/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-`pin-vault` protects local machine tokens behind one PIN and one machine-bound outer layer.
-It delivers each decrypted secret to its receiver on `stdin` after a reboot.
+`pin-vault` is a native Rust CLI tool with an optional desktop companion (`pin-vault-gui`).
+It protects local secrets behind one user PIN and one machine-bound outer layer.
+It delivers each decrypted secret to its receiver on `stdin` without a shell.
 
 ## Security Boundaries
 
-- **Owner-TTY CLI only:** `pin-vault` is strictly an owner-TTY CLI tool.
-- **No MCP server:** `pin-vault` never exposes an MCP server, `mcp/` directory, `plugin/` bundle, or MCP installer.
-- **Zero plaintext secrets on disk:** Entries store encrypted `pin-vault3` payloads in `$PIN_VAULT_HOME/<name>.bin` (`0700` directory, `0600` files).
-- **No secrets in arguments or environment:** `pin-vault unlock` pipes each secret to its receiver command on `stdin`.
-- **Two-layer encryption:** Each entry uses `AES-256-CBC` (`PBKDF2`, `600,000` iterations, inside-encryption `SHA-256`) and a machine-bound outer layer.
+- **Local CLI and optional GUI only:** `pin-vault` runs only on the local machine.
+- **Zero network surface:** `pin-vault` opens zero network ports and starts zero background servers.
+- **Zero MCP surface:** `pin-vault` never provides an MCP server, `mcp/` directory, `plugin/` bundle, or MCP installer.
+- **Zero plaintext secrets on disk:** Entries use the `pin-vault4` binary format inside `$PIN_VAULT_HOME/<name>.bin` (`0700` directory, `0600` files).
+- **Zero PIN storage:** Disk files never store the PIN or a PIN hash.
+- **Authenticated encryption:** `pin-vault4` uses `Argon2id` (`64 MiB`, `t=3`, `p=1`) and `XChaCha20-Poly1305` with AAD bound to the header and entry name.
+- **Verified receivers:** `pin-vault unlock` reads `receiver_argv` only from the AEAD-verified payload, never from `.meta`.
+- **Zeroized memory:** `Zeroizing` buffers clear PINs, keys, notes, and secrets before return or panic.
+- **Direct `stdin` delivery:** `pin-vault unlock` passes each secret to `argv[0]` over `stdin` without a shell.
 
 ## Platform Matrix
 
-| Platform | Outer Layer | Notes |
-| --- | --- | --- |
-| `Linux / VPS` | `PIN_VAULT_WRAP` | Set `PIN_VAULT_WRAP` to a custom wrapper executable. |
-| `macOS` | `macos/keychain.sh` | Stores a 256-bit wrapping key in the login Keychain (`PIN_VAULT_KEYCHAIN_SERVICE`). |
-| `Windows/WSL` | `windows/dpapi.sh` | Wraps payloads with Windows DPAPI (`CurrentUser`) via `powershell.exe` over WSL interop. |
+| Platform | Outer Layer | GUI Support | Notes |
+| --- | --- | --- | --- |
+| `Linux / VPS` | `PIN_VAULT_WRAP` | Optional on desktop | Static `musl` CLI binary has zero GUI or shared-library dependencies. |
+| `macOS` | Login Keychain (`security-framework`) | `pin-vault-gui` | Uses `getpwuid(geteuid())` and `PIN_VAULT_KEYCHAIN_SERVICE`. |
+| `Windows` | Win32 DPAPI (`CryptProtectData`) | `pin-vault-gui.exe` | Supports native vaults and `--wsl-distro` WSL vaults. |
+| `WSL` | Windows DPAPI via `powershell.exe` | `pin-vault-gui` or `.exe` | Falls back to `%LOCALAPPDATA%\pin-vault` when the Linux vault is absent. |
 
-All platforms require `bash` (`>= 3.2`), `openssl`, `awk`, and `base64`.
+## Build and Install
+
+Build the CLI binary or both workspace binaries from source (`rustc >= 1.78`):
+
+```sh
+# Build the headless CLI binary (`pin-vault`)
+cargo build -p pin-vault-cli --locked --release
+
+# Build the optional desktop GUI (`pin-vault-gui`)
+cargo build -p pin-vault-gui --locked --release
+```
+
+On Ubuntu desktop, install the GUI system packages before building `pin-vault-gui`:
+
+```sh
+sudo apt-get install -y \
+  pkg-config libgl1-mesa-dev libxkbcommon-dev libwayland-dev \
+  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+```
+
+For headless Linux servers, build the static `musl` CLI binary:
+
+```sh
+cargo build -p pin-vault-cli --locked --release --target x86_64-unknown-linux-musl
+```
 
 ## Quick Start
 
-Symlink `pin-vault` into a directory on your `PATH`:
+1. Export `PIN_VAULT_WRAP` on native Linux hosts before you write or unlock entries.
+2. Add a secret with non-secret metadata:
 
 ```sh
-ln -s /path/to/pin-vault/pin-vault ~/.local/bin/pin-vault
-```
-
-Store a token, inspect stored metadata without a PIN, and unlock entries after a reboot:
-
-```sh
-# 1. Store a token (prompts hidden for PIN and secret)
 pin-vault add ci-runners \
   --receiver "/usr/local/bin/ci-runners unlock --owner <owner> --stdin" \
-  --note "GitHub self-hosted runner PAT (rotate quarterly)"
+  --note "GitHub self-hosted runner PAT" \
+  --kind token \
+  --tag ci --tag github \
+  --expects "PAT token on stdin" \
+  --receiver-target ci-runners
+```
 
-# 2. List entry names without a PIN
-pin-vault status
+3. Inspect metadata without a PIN:
 
-# 3. Print read-only JSON metadata without a PIN
+```sh
+pin-vault list --json
 pin-vault status --json
+```
 
-# 4. Prompt for the PIN once and pipe each secret to its receiver stdin
+4. Unlock entries after a reboot with one PIN prompt:
+
+```sh
+# Unlock all entries in ASCII order
 pin-vault unlock
+
+# Unlock specific entries or tags
+pin-vault unlock ci-runners
+pin-vault unlock --tag ci
+
+# Prompt for the PIN with the graphical dialog
+pin-vault unlock --gui
 ```
 
 ## Headless `--stdin` Usage
 
-Warning: On headless `Linux / VPS` hosts, export `PIN_VAULT_WRAP` before you run `add`, `update`, or `unlock`.
+Warning: On headless `Linux / VPS` hosts, export `PIN_VAULT_WRAP` before you run `add`, `update`, `remove`, `repin`, or `migrate`.
 
-Use `--stdin` to pipe raw secret bytes or multi-line keys without terminal paste interaction:
+Pipe raw secret bytes via `--stdin` to preserve newlines and binary bytes:
 
 ```sh
-# Store a new multi-line key or token from stdin
 pin-vault add deploy-key --stdin --receiver "/usr/local/bin/load-key" < ~/.ssh/deploy_key
-
-# Replace an existing secret from stdin while keeping its receiver and note
 pin-vault update deploy-key --token --stdin < ~/.ssh/deploy_key_next
 ```
 
-Provide `--receiver ""` when an entry has no receiver command.
+Pass `--receiver ""` when an entry has no receiver command.
+Use repeatable `--receiver-arg <a>` flags when receiver arguments contain spaces or special characters.
 
-## `pin-vault status --json` Contract
+## Metadata Commands (`list` and `status`)
 
-`pin-vault status --json` inspects `$PIN_VAULT_HOME` (`~/.local/share/pin-vault` by default) in read-only mode.
+Both `list` and `status` read only `<name>.meta` sidecars and directory entries.
 
-- It never prompts for a PIN.
-- It never invokes `$PIN_VAULT_WRAP` (`unwrap`).
-- It never reads or prints secret values, notes, or receiver command strings.
-- It ignores non-`.bin` files, invalid names, and orphan `.meta` files.
-- It outputs sorted UTF-8 JSON terminated by a single LF (`\n`).
+- They never prompt for a PIN.
+- They never call `OuterLayer::unwrap`.
+- They never expose secrets, notes, PINs, or executable receiver arguments.
+- They output compact UTF-8 JSON ending with LF (`\n`) sorted by `name` in ASCII order.
 
-Each `store()` (`add` or `update`) and `repin` call writes a `0600` sidecar `$PIN_VAULT_HOME/<name>.meta` containing only:
-
-```ini
-receiver_present=1
-format=pin-vault3
-```
-
-`pin-vault remove <name>` deletes both `<name>.bin` and `<name>.meta` after PIN verification.
-
-### JSON Schema
-
-Populated vault:
+### `pin-vault status --json` (Schema v2)
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "vault_exists": true,
+  "entry_count": 2,
+  "legacy_count": 1,
   "entries": [
-    {"name": "ci-runners", "receiver_present": true},
-    {"name": "deploy-key", "receiver_present": false},
-    {"name": "legacy-entry", "receiver_present": null}
+    {
+      "name": "ci-runners",
+      "format": "pin-vault4",
+      "receiver_present": true,
+      "kind": "token",
+      "description": "GitHub runner PAT",
+      "tags": ["ci", "github"],
+      "expects": "PAT on stdin",
+      "receiver_target": "ci-runners"
+    },
+    {
+      "name": "legacy-entry",
+      "format": null,
+      "receiver_present": null,
+      "kind": null,
+      "description": null,
+      "tags": [],
+      "expects": null,
+      "receiver_target": null
+    }
   ]
 }
 ```
 
-Empty or missing vault:
+Pass `--schema 1` to `pin-vault status --json` for v1 output:
 
 ```json
-{"version":1,"entries":[]}
+{"version":1,"entries":[{"name":"ci-runners","receiver_present":true}]}
 ```
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `version` | `integer` | Fixed schema version `1`. |
-| `entries` | `array` | Entries sorted by `name` in ASCII byte order. |
-| `entries[].name` | `string` | Valid entry name matching `[A-Za-z0-9._-]+`. |
-| `entries[].receiver_present` | `boolean \| null` | `true` or `false` from `.meta`, or `null` if `.meta` is absent or unparseable. |
+### `pin-vault list --json`
 
-Unknown options passed to `pin-vault status` fail with exit code `64` and a usage message on `stderr`.
+```sh
+pin-vault list --json --tag ci --kind token
+```
+
+`list --json` prints `{"version":2,"entries":[...]}` and exits `0` even on an empty or missing vault.
+
+## Legacy `pin-vault3` Compatibility and Migration
+
+`pin-vault` reads existing `pin-vault1`, `pin-vault2`, and `pin-vault3` entries non-destructively during `get` and `unlock`.
+Run `pin-vault migrate` to upgrade legacy entries atomically to `pin-vault4` and schema-2 `.meta` files:
+
+```sh
+pin-vault migrate
+```
+
+`update` and `repin` also upgrade touched or all legacy entries to `pin-vault4`.
 
 ## Commands
 
 | Command | Action |
 | --- | --- |
-| `add <name> [--stdin] [--receiver <cmd>] [--note <text>]` | Store a new entry with hidden prompts or `--stdin` secret bytes. |
-| `get [name]` | Decrypt and print one secret (note on `stderr` when piped, or alternate screen on a TTY). |
-| `update [name] [--receiver <cmd> \| --note <text> \| --token [--stdin]]` | Update one field of an entry and preserve the other two fields. |
+| `list [--json] [--tag <t>]... [--kind <k>]` | List non-secret entry metadata without a PIN. |
+| `status [--json] [--schema <1\|2>]` | Show vault summary or JSON metadata without a PIN. |
+| `add <name> [--stdin] [--receiver <cmd> \| --receiver-arg <a>...] [--note <text>] [metadata flags]` | Encrypt and store a new `pin-vault4` entry. |
+| `get [name]` | Decrypt and display one secret (alternate screen on TTY, raw bytes on pipe). |
+| `update [name] [--token [--stdin] \| --receiver <cmd> \| --receiver-arg <a>... \| --note <text>] [metadata flags]` | Update one secret payload part or metadata fields. |
 | `remove <name>` | Verify the PIN and delete `<name>.bin` and `<name>.meta`. |
-| `status [--json]` | Print stored entry names or JSON metadata without a PIN. |
-| `unlock [name]` | Prompt for the PIN once and pipe each matching secret to its receiver on `stdin`. |
-| `repin` | Re-encrypt all entries atomically under a new PIN and update `.meta` sidecars. |
+| `unlock [names...] [--tag <t>]... [--group <t>]... [--gui]` | Decrypt matching entries and pipe secrets to receivers on `stdin`. |
+| `repin` | Re-encrypt all entries atomically under a new PIN. |
+| `migrate [names...]` | Upgrade legacy `pin-vault1`/`2`/`3` entries atomically to `pin-vault4`. |
+| `gui` | Launch the optional `pin-vault-gui` desktop manager. |
 
-## Windows/WSL Logon Task
+All commands accept `--wsl-distro <name>` on Windows (or `PIN_VAULT_WSL_DISTRO`) to target a WSL vault.
 
-Register the logon unlock window from PowerShell:
+## Windows and WSL Logon Task
+
+Register the logon unlock task from PowerShell without elevation:
 
 ```powershell
+# Native Windows GUI logon unlock (pin-vault-gui.exe --unlock-on-logon)
 .\windows\install-logon-task.ps1
-# Pass an explicit Linux directory and WSL distro without tilde (~):
-.\windows\install-logon-task.ps1 -InstallDir /home/user/Projects/pin-vault -Distro Ubuntu-24.04
+
+# WSL mode calling pin-vault unlock --gui inside a distro
+.\windows\install-logon-task.ps1 -Distro Ubuntu-24.04 -InstallDir /home/user/.local/bin
 ```
+
+Pass `-Remove` to unregister the scheduled task.
 
 ## Documentation and Tests
 
-- [Architecture and Threat Model](docs/architecture.md) — `pin-vault3` record format, cryptography, and outer wrappers.
-- [Custom Wrapper Guide](docs/custom-wrapper.md) — `PIN_VAULT_WRAP` contract and Linux wrapper recipe.
+- [Architecture and Threat Model](docs/architecture.md) — crate layout, `pin-vault4` cryptography, memory hygiene, JSON contracts, and desktop UI model.
+- [Custom Wrapper Guide](docs/custom-wrapper.md) — `PIN_VAULT_WRAP` contract, Linux recipes, and test environment seams.
 - [Security Policy](SECURITY.md) and [Contributing](CONTRIBUTING.md).
 
-Run the test and safety checks:
+Run the full test and safety suite before committing:
 
 ```sh
+cargo test --workspace --features test-seams --locked
+cargo clippy --workspace --all-targets --features test-seams --locked -- -D warnings
+cargo build -p pin-vault-cli --features test-seams --locked
+PIN_VAULT_BIN="$PWD/target/debug/pin-vault" bash tests/test-pin-vault.sh
 python3 -m unittest discover -s tests -v
-bash tests/test-pin-vault.sh
 python3 scripts/scan.py --tree .
 python3 scripts/scan.py --history
 ```
@@ -158,7 +226,7 @@ python3 scripts/scan.py --history
 | --- | --- |
 | [`agent-dev-slots`](https://github.com/hanzhad/agent-dev-slots) | Isolated, leased dev containers for parallel coding agents. |
 | [`pin-vault`](https://github.com/hanzhad/pin-vault) *(this repo)* | PIN-protected, machine-bound credential vault with `stdin` daemon unlock. |
-| [`self-hosted-ci-runners`](https://github.com/hanzhad/self-hosted-ci-runners) | Standalone single-use GitHub Actions runners with RAM-only credentials |
+| [`self-hosted-ci-runners`](https://github.com/hanzhad/self-hosted-ci-runners) | Standalone single-use GitHub Actions runners with RAM-only credentials. |
 | [`pr-auto-review`](https://github.com/hanzhad/pr-auto-review) | Sandboxed continuous PR auto-reviewer across repositories. |
 | [`delivery-gate`](https://github.com/hanzhad/delivery-gate) | Deterministic PR merge gate and guard policy engine. |
 | [`ops-console`](https://github.com/hanzhad/ops-console) | Read-only local operations console for slots, CI queue, and API quota. |
