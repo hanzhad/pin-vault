@@ -15,7 +15,7 @@ It delivers each decrypted secret to its receiver on `stdin` without a shell.
 - **Zero plaintext secrets on disk:** Entries use the `pin-vault4` binary format inside `$PIN_VAULT_HOME/<name>.bin` (`0700` directory, `0600` files).
 - **Zero PIN storage:** Disk files never store the PIN or a PIN hash.
 - **Authenticated encryption:** `pin-vault4` uses `Argon2id` (`64 MiB`, `t=3`, `p=1`) and `XChaCha20-Poly1305` with AAD bound to the header and entry name.
-- **Verified receivers:** `pin-vault unlock` reads `receiver_argv` only from the AEAD-verified payload, never from `.meta`.
+- **Verified receivers:** `pin-vault unlock` reads `receiver_argv` only from the AEAD-verified payload, never from `.meta` (where `receiver_command` is a read-only display copy).
 - **Zeroized memory:** `Zeroizing` buffers clear PINs, keys, notes, and secrets before return or panic.
 - **Direct `stdin` delivery:** `pin-vault unlock` passes each secret to `argv[0]` over `stdin` without a shell.
 
@@ -136,7 +136,7 @@ Both `list` and `status` read only `<name>.meta` sidecars and directory entries.
 
 - They never prompt for a PIN.
 - They never call `OuterLayer::unwrap`.
-- They never expose secrets, notes, PINs, or executable receiver arguments.
+- They never expose secrets, notes, or PINs (`receiver_command` is a read-only display copy; `unlock` executes only the AEAD-verified `receiver_argv` from `.bin`).
 - They output compact UTF-8 JSON ending with LF (`\n`) sorted by `name` in ASCII order.
 
 ### `pin-vault status --json` (Schema v2)
@@ -152,6 +152,7 @@ Both `list` and `status` read only `<name>.meta` sidecars and directory entries.
       "name": "ci-runners",
       "format": "pin-vault4",
       "receiver_present": true,
+      "receiver_command": "/usr/local/bin/ci-runners unlock --owner <owner> --stdin",
       "kind": "token",
       "description": "GitHub runner PAT",
       "tags": ["ci", "github"],
@@ -162,6 +163,7 @@ Both `list` and `status` read only `<name>.meta` sidecars and directory entries.
       "name": "legacy-entry",
       "format": null,
       "receiver_present": null,
+      "receiver_command": null,
       "kind": null,
       "description": null,
       "tags": [],

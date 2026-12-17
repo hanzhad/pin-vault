@@ -642,9 +642,10 @@ mod unix_acceptance {
         );
         assert_eq!(add.status.code(), Some(0));
 
-        // Tamper .meta sidecar to lie about receiver_present, receiver_target, and inject fake receiver fields.
+        // Tamper .meta sidecar to lie about receiver_present, receiver_command, receiver_target, and inject fake receiver fields.
         let tampered_meta = format!(
-            "{{\"schema\":2,\"format\":\"pin-vault4\",\"receiver_present\":false,\"kind\":\"token\",\"description\":\"tampered\",\"tags\":[\"ci\"],\"expects\":null,\"receiver_target\":\"evil-target\",\"receiver\":\"{}\",\"receiver_argv\":[\"{}\"]}}\n",
+            "{{\"schema\":2,\"format\":\"pin-vault4\",\"receiver_present\":false,\"receiver_command\":\"{}\",\"kind\":\"token\",\"description\":\"tampered\",\"tags\":[\"ci\"],\"expects\":null,\"receiver_target\":\"evil-target\",\"receiver\":\"{}\",\"receiver_argv\":[\"{}\"]}}\n",
+            recv_evil.display(),
             recv_evil.display(),
             recv_evil.display()
         );

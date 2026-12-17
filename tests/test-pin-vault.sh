@@ -418,6 +418,7 @@ import json, sys
 p, evil = sys.argv[1], sys.argv[2]
 data = json.loads(open(p, "r", encoding="utf-8").read())
 data["receiver_present"] = False
+data["receiver_command"] = evil
 data["receiver_target"] = "evil-target"
 data["receiver"] = evil
 data["receiver_argv"] = [evil]
@@ -684,18 +685,19 @@ printf 'receiver_present=1\nformat=pin-vault3\n' >"$home/orphan.meta"
 
 pv_nopin status --json
 assert "status --json v2 populated: exits 0 with no stderr or wrap call" test "$rc" -eq 0 -a ! -s "$tmp/err" -a ! -s "$tmp/wrap.called"
-python3 - "$tmp/out" <<'PY' && ok "status --json v2 populated: schema, sorting, legacy_count, no secrets" || bad "status --json v2 populated: schema, sorting, legacy_count, no secrets"
+python3 - "$tmp/out" "$(recv zeta)" <<'PY' && ok "status --json v2 populated: schema, sorting, legacy_count, no secrets" || bad "status --json v2 populated: schema, sorting, legacy_count, no secrets"
 import json, sys
 raw = open(sys.argv[1], "rb").read()
+zeta_recv = sys.argv[2]
 assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and raw.endswith(b"\n")
 d = json.loads(raw.decode("utf-8"))
 assert d["version"] == 2 and d["vault_exists"] is True
 assert d["entry_count"] == 3 and d["legacy_count"] == 1
 names = [e["name"] for e in d["entries"]]
 assert names == ["alpha", "legacy2", "zeta"], names
-assert d["entries"][0]["receiver_present"] is False and d["entries"][0]["kind"] == "password"
-assert d["entries"][1]["receiver_present"] is None and d["entries"][1]["format"] is None
-assert d["entries"][2]["receiver_present"] is True and d["entries"][2]["tags"] == ["ci", "github"]
+assert d["entries"][0]["receiver_present"] is False and d["entries"][0]["receiver_command"] is None and d["entries"][0]["kind"] == "password"
+assert d["entries"][1]["receiver_present"] is None and d["entries"][1]["receiver_command"] is None and d["entries"][1]["format"] is None
+assert d["entries"][2]["receiver_present"] is True and d["entries"][2]["receiver_command"] == zeta_recv and d["entries"][2]["tags"] == ["ci", "github"]
 text = raw.decode("utf-8")
 for secret in ("tok-alpha-1111", "tok-bravo-2222", "zeta-secret-note", "alpha-secret-note"):
     assert secret not in text
@@ -718,11 +720,12 @@ PY
 
 pv_nopin list --json --tag ci --kind token
 assert "list --json --tag --kind: exits 0 without wrap" test "$rc" -eq 0 -a ! -s "$tmp/wrap.called"
-python3 - "$tmp/out" <<'PY' && ok "list --json --tag --kind: filters cleanly without secret leak" || bad "list --json --tag --kind: filters cleanly without secret leak"
+python3 - "$tmp/out" "$(recv zeta)" <<'PY' && ok "list --json --tag --kind: filters cleanly without secret leak" || bad "list --json --tag --kind: filters cleanly without secret leak"
 import json, sys
 d = json.loads(open(sys.argv[1], "rb").read().decode("utf-8"))
 assert d["version"] == 2 and len(d["entries"]) == 1
 assert d["entries"][0]["name"] == "zeta"
+assert d["entries"][0]["receiver_command"] == sys.argv[2]
 assert d["entries"][0]["receiver_target"] == "ci-runners"
 assert d["entries"][0]["expects"] == "PAT on stdin"
 PY
