@@ -139,3 +139,20 @@ jobs:
           else
             python3 scripts/scan.py --history
           fi
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    needs: [rust-test, musl-static, e2e]
+    if: always()
+    steps:
+      - name: Verify required test jobs succeeded
+        env:
+          RUST_TEST_RESULT: ${{ needs.rust-test.result }}
+          MUSL_STATIC_RESULT: ${{ needs.musl-static.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+        run: |
+          if [ "$RUST_TEST_RESULT" != "success" ] || [ "$MUSL_STATIC_RESULT" != "success" ] || [ "$E2E_RESULT" != "success" ]; then
+            echo "Required test jobs did not all succeed: rust-test=${RUST_TEST_RESULT}, musl-static=${MUSL_STATIC_RESULT}, e2e=${E2E_RESULT}" >&2
+            exit 1
+          fi
