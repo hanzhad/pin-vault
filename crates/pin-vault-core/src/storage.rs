@@ -6,6 +6,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 
 use crate::crypto::{decrypt_v4, encrypt_v4};
+use crate::delivery::format_receiver_argv;
 use crate::error::CoreError;
 use crate::legacy::decrypt_legacy;
 use crate::memory::{DecryptedRecord, PinBuffer, SecretBytes};
@@ -264,7 +265,11 @@ pub fn encrypt_and_store_entry(
 ) -> Result<(), CoreError> {
     let envelope = encrypt_v4(name, pin, receiver_argv, secret, note)?;
     let wrapped = outer.wrap(&envelope)?;
-    store_entry(vault_dir, name, &wrapped, meta)
+    let mut stored_meta = meta.clone();
+    let has_receiver = !receiver_argv.is_empty();
+    stored_meta.receiver_present = Some(has_receiver);
+    stored_meta.receiver_command = has_receiver.then(|| format_receiver_argv(receiver_argv));
+    store_entry(vault_dir, name, &wrapped, &stored_meta)
 }
 
 /// Decrypt and verify `<name>.bin` (supporting `pin-vault4` and `pin-vault1`/`2`/`3`).
@@ -354,12 +359,15 @@ struct StagedEntry {
     renamed: bool,
 }
 
-fn preserved_v2_meta(vault_dir: &Path, name: &str, receiver_present: bool) -> EntryMetadata {
+fn preserved_v2_meta(vault_dir: &Path, name: &str, receiver_argv: &[String]) -> EntryMetadata {
+    let receiver_present = !receiver_argv.is_empty();
+    let receiver_command = receiver_present.then(|| format_receiver_argv(receiver_argv));
     if let Some(existing) = MetaStore::read_entry_meta(vault_dir, name) {
         EntryMetadata {
             schema: 2,
             format: Some(EntryFormat::PinVault4.as_str().to_string()),
             receiver_present: Some(receiver_present),
+            receiver_command,
             kind: existing.kind,
             description: existing.description,
             tags: existing.tags,
@@ -371,6 +379,7 @@ fn preserved_v2_meta(vault_dir: &Path, name: &str, receiver_present: bool) -> En
             schema: 2,
             format: Some(EntryFormat::PinVault4.as_str().to_string()),
             receiver_present: Some(receiver_present),
+            receiver_command,
             kind: None,
             description: None,
             tags: Vec::new(),
@@ -435,7 +444,7 @@ fn atomic_batch_rewrite(
             rec.note.as_str(),
         )?;
         let wrapped = outer.wrap(&envelope)?;
-        let meta = preserved_v2_meta(vault_dir, name, !rec.receiver_argv.is_empty());
+        let meta = preserved_v2_meta(vault_dir, name, &rec.receiver_argv);
         let meta_bytes = meta.to_json_bytes()?;
 
         let rnd = random_suffix();
@@ -816,6 +825,14 @@ mod tests {
         )
         .unwrap();
 
+        assert_eq!(
+            MetaStore::read_entry_meta(&dir, "first")
+                .unwrap()
+                .receiver_command
+                .as_deref(),
+            Some("/bin/cat")
+        );
+
         // Permissions check on Unix.
         #[cfg(unix)]
         {
@@ -897,6 +914,13 @@ mod tests {
         assert_eq!(second_v4.secret.as_bytes(), b"legacy-secret");
         assert_eq!(second_v4.note.as_str(), "legacy note");
         assert_eq!(second_v4.receiver_argv, vec!["/usr/bin/env", "cat"]);
+        assert_eq!(
+            MetaStore::read_entry_meta(&dir, "second")
+                .unwrap()
+                .receiver_command
+                .as_deref(),
+            Some("/usr/bin/env cat")
+        );
 
         // Fault during repin staging leaves entries on pin1 and removes temps.
         let repin_stage_hook = FailAt(FaultPoint::RepinDuringStage, 0);
@@ -947,6 +971,20 @@ mod tests {
             b"legacy-secret"
         );
         assert!(decrypt_entry(&dir, "first", &pin1, &outer).is_err());
+        assert_eq!(
+            MetaStore::read_entry_meta(&dir, "first")
+                .unwrap()
+                .receiver_command
+                .as_deref(),
+            Some("/bin/cat")
+        );
+        assert_eq!(
+            MetaStore::read_entry_meta(&dir, "second")
+                .unwrap()
+                .receiver_command
+                .as_deref(),
+            Some("/usr/bin/env cat")
+        );
 
         // Remove fails with wrong PIN without deleting files.
         assert_eq!(

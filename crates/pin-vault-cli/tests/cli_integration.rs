@@ -97,7 +97,7 @@ fn list_and_status_read_metadata_without_outer_unwrap() {
     fs::write(vault.join("zeta.bin"), b"opaque-zeta").unwrap();
     fs::write(
         vault.join("zeta.meta"),
-        br#"{"schema":2,"format":"pin-vault4","receiver_present":true,"kind":"token","description":"Runner PAT","tags":["prod","ci"],"expects":"PAT on stdin","receiver_target":"ci-runners"}"#,
+        br#"{"schema":2,"format":"pin-vault4","receiver_present":true,"receiver_command":"/usr/local/bin/ci-runners unlock","kind":"token","description":"Runner PAT","tags":["prod","ci"],"expects":"PAT on stdin","receiver_target":"ci-runners"}"#,
     )
     .unwrap();
 
@@ -151,6 +151,7 @@ fn list_and_status_read_metadata_without_outer_unwrap() {
     assert!(st1_json["entries"][1]["receiver_present"].is_null());
     assert_eq!(st1_json["entries"][2]["name"], "zeta");
     assert_eq!(st1_json["entries"][2]["receiver_present"], true);
+    assert!(st1_json["entries"][2].get("receiver_command").is_none());
 
     // list filters
     let list_tag = Command::new(bin_path())
@@ -164,7 +165,23 @@ fn list_and_status_read_metadata_without_outer_unwrap() {
     let list_json: Value = serde_json::from_slice(&list_tag.stdout).unwrap();
     assert_eq!(list_json["entries"].as_array().unwrap().len(), 1);
     assert_eq!(list_json["entries"][0]["name"], "zeta");
+    assert_eq!(
+        list_json["entries"][0]["receiver_command"],
+        "/usr/local/bin/ci-runners unlock"
+    );
     assert_eq!(list_json["entries"][0]["tags"], serde_json::json!(["ci", "prod"]));
+
+    // Human-readable list shows receiver_command when present.
+    let list_human = Command::new(bin_path())
+        .args(["list", "--tag", "ci"])
+        .env("PIN_VAULT_HOME", &vault)
+        .env("PIN_VAULT_WRAP", "/nonexistent/wrap-must-not-run")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(list_human.status.code(), Some(0));
+    let human_text = String::from_utf8(list_human.stdout).unwrap();
+    assert!(human_text.contains("receiver: /usr/local/bin/ci-runners unlock"));
 
     // Pre-PIN unlock missing / empty intersection checks
     let missing_unlock = run_cli(&vault, &["unlock", "no-such-entry"]);

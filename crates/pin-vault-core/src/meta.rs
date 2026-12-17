@@ -133,6 +133,8 @@ pub struct EntryMetadata {
     pub schema: u32,
     pub format: Option<String>,
     pub receiver_present: Option<bool>,
+    #[serde(default)]
+    pub receiver_command: Option<String>,
     pub kind: Option<String>,
     pub description: Option<String>,
     #[serde(default)]
@@ -168,6 +170,7 @@ impl EntryMetadata {
             schema: 2,
             format: Some(EntryFormat::PinVault4.as_str().to_string()),
             receiver_present: Some(receiver_present),
+            receiver_command: None,
             kind,
             description,
             tags,
@@ -241,6 +244,7 @@ fn parse_v1_ini_meta(text: &str) -> Option<EntryMetadata> {
         schema: 1,
         format,
         receiver_present,
+        receiver_command: None,
         kind: None,
         description: None,
         tags: Vec::new(),
@@ -255,6 +259,7 @@ pub struct VaultEntryInfo {
     pub name: String,
     pub format: Option<String>,
     pub receiver_present: Option<bool>,
+    pub receiver_command: Option<String>,
     pub kind: Option<String>,
     pub description: Option<String>,
     pub tags: Vec<String>,
@@ -270,6 +275,7 @@ impl VaultEntryInfo {
                 name,
                 format: m.format,
                 receiver_present: m.receiver_present,
+                receiver_command: m.receiver_command,
                 kind: m.kind,
                 description: m.description,
                 tags: m.tags,
@@ -280,6 +286,7 @@ impl VaultEntryInfo {
                 name,
                 format: None,
                 receiver_present: None,
+                receiver_command: None,
                 kind: None,
                 description: None,
                 tags: Vec::new(),
@@ -377,7 +384,7 @@ mod tests {
 
     #[test]
     fn metadata_validation_and_normalization() {
-        let meta = EntryMetadata::new_v2(
+        let mut meta = EntryMetadata::new_v2(
             true,
             Some("api-key".into()),
             Some("Runner PAT".into()),
@@ -386,11 +393,17 @@ mod tests {
             Some("ci-runners".into()),
         )
         .unwrap();
+        meta.receiver_command = Some("/usr/local/bin/ci-runners unlock".into());
         assert_eq!(meta.tags, vec!["ci", "prod"]);
 
         let json = meta.to_json_bytes().unwrap();
         let parsed = EntryMetadata::parse_bytes(&json).unwrap();
         assert_eq!(parsed, meta);
+
+        // Existing v2 .meta without receiver_command remains valid.
+        let legacy_v2 = br#"{"schema":2,"format":"pin-vault4","receiver_present":true,"kind":"token","description":null,"tags":[],"expects":null,"receiver_target":null}"#;
+        let parsed_legacy_v2 = EntryMetadata::parse_bytes(legacy_v2).unwrap();
+        assert_eq!(parsed_legacy_v2.receiver_command, None);
 
         assert!(validate_kind("BadKind").is_err());
         assert!(validate_description(&"x".repeat(257)).is_err());
