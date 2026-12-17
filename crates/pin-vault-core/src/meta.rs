@@ -346,9 +346,9 @@ mod tests {
         assert_eq!(parsed, meta);
 
         // Existing v2 .meta without receiver_command remains valid.
-        let legacy_v2 = br#"{"schema":2,"format":"pin-vault4","receiver_present":true,"kind":"token","description":null,"tags":[],"expects":null,"receiver_target":null}"#;
-        let parsed_legacy_v2 = EntryMetadata::parse_bytes(legacy_v2).unwrap();
-        assert_eq!(parsed_legacy_v2.receiver_command, None);
+        let minimal_v2 = br#"{"schema":2,"format":"pin-vault4","receiver_present":true,"kind":"token","description":null,"tags":[],"expects":null,"receiver_target":null}"#;
+        let parsed_minimal_v2 = EntryMetadata::parse_bytes(minimal_v2).unwrap();
+        assert_eq!(parsed_minimal_v2.receiver_command, None);
 
         assert!(validate_kind("BadKind").is_err());
         assert!(validate_description(&"x".repeat(257)).is_err());

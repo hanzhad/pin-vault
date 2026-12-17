@@ -335,20 +335,78 @@ fn platform_unwrap(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, CoreError> {
 mod macos_keychain {
     use std::ffi::CStr;
 
+    use aes::Aes256;
+    use cbc::cipher::block_padding::Pkcs7;
+    use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+    use pbkdf2::pbkdf2_hmac;
     use rand::rngs::OsRng;
     use rand::RngCore;
     use security_framework::os::macos::keychain::SecKeychain;
+    use sha2::Sha256;
     use zeroize::Zeroizing;
 
     use crate::error::CoreError;
-    use crate::legacy::{
-        decrypt_openssl_aes256_cbc_pbkdf2, encrypt_openssl_aes256_cbc_pbkdf2,
-    };
 
+    const OPENSSL_SALTED_MAGIC: &[u8; 8] = b"Salted__";
     const KEYCHAIN_PBKDF2_ITER: u32 = 1000;
     const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
     const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
     const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
+
+    type Aes256CbcDec = cbc::Decryptor<Aes256>;
+    type Aes256CbcEnc = cbc::Encryptor<Aes256>;
+
+    fn encrypt_openssl_aes256_cbc_pbkdf2(
+        plaintext: &[u8],
+        password: &[u8],
+        iterations: u32,
+    ) -> Result<Vec<u8>, CoreError> {
+        let mut salt = [0u8; 8];
+        OsRng.fill_bytes(&mut salt);
+        let mut key_iv = Zeroizing::new([0u8; 48]);
+        pbkdf2_hmac::<Sha256>(password, &salt, iterations, key_iv.as_mut());
+        let enc = Aes256CbcEnc::new_from_slices(&key_iv[0..32], &key_iv[32..48])
+            .map_err(|_| CoreError::OuterLayer("invalid AES-256-CBC key/IV".into()))?;
+        let padded_len = plaintext.len() + (16 - (plaintext.len() % 16));
+        let mut out = Vec::with_capacity(16 + padded_len);
+        out.extend_from_slice(OPENSSL_SALTED_MAGIC);
+        out.extend_from_slice(&salt);
+        out.resize(16 + padded_len, 0);
+        out[16..16 + plaintext.len()].copy_from_slice(plaintext);
+        let total_ct_len = enc
+            .encrypt_padded_mut::<Pkcs7>(&mut out[16..], plaintext.len())
+            .map_err(|_| CoreError::OuterLayer("AES-256-CBC encryption failed".into()))?
+            .len();
+        out.truncate(16 + total_ct_len);
+        Ok(out)
+    }
+
+    fn decrypt_openssl_aes256_cbc_pbkdf2(
+        blob: &[u8],
+        password: &[u8],
+        iterations: u32,
+    ) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+        if blob.len() < 32 || &blob[0..8] != OPENSSL_SALTED_MAGIC {
+            return Err(CoreError::OuterLayer("invalid Keychain wrapped blob".into()));
+        }
+        let ciphertext = &blob[16..];
+        if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+            return Err(CoreError::OuterLayer(
+                "invalid AES-256-CBC ciphertext length".into(),
+            ));
+        }
+        let mut key_iv = Zeroizing::new([0u8; 48]);
+        pbkdf2_hmac::<Sha256>(password, &blob[8..16], iterations, key_iv.as_mut());
+        let dec = Aes256CbcDec::new_from_slices(&key_iv[0..32], &key_iv[32..48])
+            .map_err(|_| CoreError::OuterLayer("invalid AES-256-CBC key/IV".into()))?;
+        let mut buf = Zeroizing::new(ciphertext.to_vec());
+        let plain_len = dec
+            .decrypt_padded_mut::<Pkcs7>(&mut buf)
+            .map_err(|_| CoreError::OuterLayer("failed to unwrap blob with Keychain key".into()))?
+            .len();
+        buf.truncate(plain_len);
+        Ok(buf)
+    }
 
     fn current_account_name() -> Result<String, CoreError> {
         let uid = unsafe { libc::geteuid() };

@@ -160,7 +160,7 @@ impl fmt::Debug for SecretBytes {
     }
 }
 
-/// AEAD-verified or legacy-verified entry payload held in memory.
+/// AEAD-verified entry payload held in memory.
 pub struct DecryptedRecord {
     pub format: EntryFormat,
     pub receiver_argv: Vec<String>,

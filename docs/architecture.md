@@ -6,7 +6,7 @@
 
 | Crate | Path | Output | GUI Dependencies | Responsibility |
 | --- | --- | --- | --- | --- |
-| `pin-vault-core` | `crates/pin-vault-core` | Library | None | Cryptography, zeroizing memory, outer layers, atomic storage, legacy migration, and `stdin` delivery. |
+| `pin-vault-core` | `crates/pin-vault-core` | Library | None | Cryptography, zeroizing memory, outer layers, atomic storage, and `stdin` delivery. |
 | `pin-vault-cli` | `crates/pin-vault-cli` | `pin-vault` | None | CLI parser, JSON metadata commands, terminal menus, test FD seams, and `--gui` delegation. |
 | `pin-vault-gui` | `crates/pin-vault-gui` | `pin-vault-gui` | `eframe` / `egui` | Optional desktop vault manager, `--prompt-pin` dialog, and `--unlock-on-logon` runner. |
 
@@ -106,21 +106,9 @@ If macOS raises `errSecInteractionNotAllowed` (`-25308`), run `security unlock-k
 When compiled with Cargo feature `test-seams`, `FaultHook` and `PIN_VAULT_TEST_FAULT` allow automated tests to inject failures mid-`store` and mid-`repin`.
 Production release builds omit `test-seams` and ignore all test environment variables.
 
-## 6. Legacy `pin-vault1`, `pin-vault2`, and `pin-vault3` Support
+## 6. Metadata Sidecars, JSON Contracts, and Delivery
 
-`pin-vault` v2 decrypts OpenSSL `Salted__` blobs (`AES-256-CBC` + `PBKDF2-HMAC-SHA256`, `600,000` iterations, strict PKCS#7 padding) and parses:
-
-- `pin-vault1`: 4 lines (`pin-vault1`, `receiver`, `raw_token`, `sha256_hex` over lines 1–3)
-- `pin-vault2`: 4 lines (`pin-vault2`, `receiver`, `base64(value)`, `sha256_hex` over lines 1–3)
-- `pin-vault3`: 5 lines (`pin-vault3`, `receiver`, `base64(value)`, `base64(note)`, `sha256_hex` over lines 1–4 including empty line 4)
-
-Legacy `receiver` strings split on ASCII whitespace (`split_ascii_whitespace`).
-`get` and `unlock` read legacy files without rewriting `.bin`.
-`update` and `repin` upgrade legacy entries automatically when rewriting them.
-
-## 7. Metadata Sidecars, JSON Contracts, and Delivery
-
-### 7.1 Sidecar `<name>.meta` (Schema 2)
+### 6.1 Sidecar `<name>.meta` (Schema 2)
 
 ```json
 {
@@ -135,10 +123,9 @@ Legacy `receiver` strings split on ASCII whitespace (`split_ascii_whitespace`).
 }
 ```
 
-`MetaStore` also parses v1 INI `.meta` files (`receiver_present=0|1`, `format=pin-vault3`).
 Missing or malformed `.meta` files report `receiver_present: null` and `format: null` without failing `list`.
 
-### 7.2 `list` and `list --json`
+### 6.2 `list` and `list --json`
 
 `list` exits `0` without calling `OuterLayer::unwrap`, prompting for a PIN, or creating a missing vault directory.
 Entries sort by `name` in ASCII byte order, and JSON output is compact UTF-8 ending with LF (`\n`).
@@ -147,7 +134,7 @@ Entries sort by `name` in ASCII byte order, and JSON output is compact UTF-8 end
 - `--detailed` or any filter (`--name <n>`, `--tag <t>`, `--kind <k>`) enables full metadata output (`VaultEntryInfo` in JSON, full table plus `  receiver: <cmd>` in human output).
 - `pin-vault status` is removed and exits `64` with `pin-vault status is gone: use pin-vault list`.
 
-### 7.3 Receiver Execution and Exit Codes
+### 6.3 Receiver Execution and Exit Codes
 
 `--receiver` tokenizes commands with POSIX rules on Unix and `CommandLineToArgvW` rules on Windows; `--receiver-arg` and `-- <argv...>` pass exact arguments without parsing.
 Pre-PIN checks verify `argv[0]` exists as an executable (`PATH` on Unix, `PATH` + `PATHEXT` on Windows).

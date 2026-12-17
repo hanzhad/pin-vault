@@ -8,7 +8,6 @@ use rand::RngCore;
 use crate::crypto::{decrypt_v4, encrypt_v4};
 use crate::delivery::format_receiver_argv;
 use crate::error::CoreError;
-use crate::legacy::decrypt_legacy;
 use crate::memory::{DecryptedRecord, PinBuffer, SecretBytes};
 use crate::meta::{validate_entry_name, EntryFormat, EntryMetadata, MetaStore};
 use crate::outer::OuterLayer;
@@ -261,7 +260,7 @@ pub fn encrypt_and_store_entry(
     store_entry(vault_dir, name, &wrapped, &stored_meta)
 }
 
-/// Decrypt and verify `<name>.bin` (supporting `pin-vault4` and `pin-vault1`/`2`/`3`).
+/// Decrypt and verify `<name>.bin` (`pin-vault4` only).
 pub fn decrypt_entry(
     vault_dir: &Path,
     name: &str,
@@ -279,8 +278,6 @@ pub fn decrypt_entry(
     let unwrapped = outer.unwrap(&wrapped)?;
     if unwrapped.starts_with(b"PVLT") {
         decrypt_v4(&unwrapped, name, pin)
-    } else if unwrapped.starts_with(b"Salted__") {
-        decrypt_legacy(&unwrapped, pin)
     } else {
         Err(CoreError::AuthFailed(
             "unrecognized encrypted entry format".into(),
