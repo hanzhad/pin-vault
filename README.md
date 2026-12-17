@@ -30,6 +30,32 @@ It delivers each decrypted secret to its receiver on `stdin` without a shell.
 
 ## Build and Install
 
+### Release Archives (Windows and macOS)
+
+On Windows, extract the `.zip` archive and run `install.ps1` from PowerShell:
+
+```powershell
+# Install pin-vault.exe and pin-vault-gui.exe to %LOCALAPPDATA%\pin-vault\bin,
+# add the directory to user PATH, and create a Start Menu shortcut
+.\install.ps1
+
+# Remove binaries, user PATH entry, and shortcut (preserves vault data)
+.\install.ps1 -Uninstall
+```
+
+Pass `-NoShortcut` to skip the Start Menu shortcut.
+
+On macOS, extract the `.tar.gz` archive and copy `PinVault.app` to `/Applications`:
+
+```sh
+cp -R PinVault.app /Applications/
+install -m 0755 pin-vault /usr/local/bin/pin-vault
+```
+
+Launch `PinVault` from Applications or Spotlight, and run `pin-vault` from the terminal.
+
+### Build from Source
+
 Build the CLI binary or both workspace binaries from source (`rustc >= 1.78`):
 
 ```sh

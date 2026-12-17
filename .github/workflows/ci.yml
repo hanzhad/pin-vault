@@ -14,14 +14,107 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  rust-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Linux GUI system dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libgl1-mesa-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev
+      - name: Run workspace unit and integration tests
+        run: cargo test --workspace --features test-seams --locked
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --all-targets --features test-seams --locked -- -D warnings
+
+  musl-static:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Run unit tests
-        run: python3 -m unittest discover -s tests -v
-      - name: Run end-to-end shell tests
-        run: bash tests/test-pin-vault.sh
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install musl and aarch64 cross-compilation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu binutils file
+      - name: Verify pin-vault-cli has zero GUI dependencies
+        run: |
+          if cargo tree -p pin-vault-cli | grep -E '(^|[[:space:]])(pin-vault-gui|eframe|egui)([[:space:]]|$)'; then
+            echo "GUI dependency leaked into pin-vault-cli" >&2
+            exit 1
+          fi
+      - name: Build static musl CLI binaries (production features)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build -p pin-vault-cli --locked --release --target x86_64-unknown-linux-musl
+          cargo build -p pin-vault-cli --locked --release --target aarch64-unknown-linux-musl
+      - name: Verify static linkage with file and readelf
+        run: |
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            bin="target/${target}/release/pin-vault"
+            test -x "$bin"
+            file_out="$(file "$bin")"
+            printf '%s\n' "$file_out"
+            case "$file_out" in
+              *"statically linked"*|*"static-pie linked"*) ;;
+              *)
+                echo "Expected static binary for ${target}" >&2
+                exit 1
+                ;;
+            esac
+            if readelf -d "$bin" 2>/dev/null | grep -q '(NEEDED)'; then
+              echo "Unexpected NEEDED dynamic library in ${bin}" >&2
+              readelf -d "$bin"
+              exit 1
+            fi
+          done
+      - name: Smoke check x86_64 musl CLI binary
+        run: |
+          out="$(PIN_VAULT_HOME="$RUNNER_TEMP/pv-musl-smoke" target/x86_64-unknown-linux-musl/release/pin-vault status --json)"
+          printf '%s\n' "$out"
+          python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d == {"version": 2, "vault_exists": False, "entry_count": 0, "legacy_count": 0, "entries": []}, d' "$out"
+
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build pin-vault CLI with test seams
+        run: cargo build -p pin-vault-cli --features test-seams --locked
+      - name: Run end-to-end shell tests and Python tests
+        env:
+          PIN_VAULT_BIN: ${{ github.workspace }}/target/debug/pin-vault
+        run: |
+          bash tests/test-pin-vault.sh
+          python3 -m unittest discover -s tests -v
 
   scan:
     runs-on: ubuntu-latest

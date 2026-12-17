@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pin-vault-core",
+    "crates/pin-vault-cli",
+    "crates/pin-vault-gui",
+]
+default-members = ["crates/pin-vault-cli"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/hanzhad/pin-vault"
+rust-version = "1.78"
+
+[workspace.dependencies]
+pin-vault-core = { path = "crates/pin-vault-core" }
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+pbkdf2 = { version = "0.12", features = ["hmac"] }
+sha2 = "0.10"
+hmac = "0.12"
+rand = "0.8"
+zeroize = { version = "1.8", features = ["derive"] }
+base64 = "0.22"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+libc = "0.2"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Console",
+] }
+security-framework = "3.2"
+core-foundation = "0.10"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+egui = "0.31"

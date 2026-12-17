@@ -1,0 +1,277 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            gui: false
+            archive: tar.gz
+            smoke: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            gui: false
+            archive: tar.gz
+            smoke: false
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            gui: true
+            archive: tar.gz
+            smoke: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            gui: true
+            archive: zip
+            smoke: true
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            gui: true
+            archive: tar.gz
+            smoke: true
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            gui: true
+            archive: tar.gz
+            smoke: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install Linux musl tools
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools binutils file
+
+      - name: Install Linux aarch64 musl cross-compilation tools
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu binutils file
+
+      - name: Install Linux GUI system dependencies
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libgl1-mesa-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev
+
+      - name: Build release CLI binary (no test-seams)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build -p pin-vault-cli --locked --release --target ${{ matrix.target }}
+
+      - name: Build release GUI binary (no test-seams)
+        if: matrix.gui
+        run: cargo build -p pin-vault-gui --locked --release --target ${{ matrix.target }}
+
+      - name: Verify static linkage on musl binaries
+        if: contains(matrix.target, 'musl')
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bin="target/${TARGET}/release/pin-vault"
+          test -x "$bin"
+          file_out="$(file "$bin")"
+          printf '%s\n' "$file_out"
+          case "$file_out" in
+            *"statically linked"*|*"static-pie linked"*) ;;
+            *)
+              echo "Expected static binary for ${TARGET}" >&2
+              exit 1
+              ;;
+          esac
+          if readelf -d "$bin" 2>/dev/null | grep -q '(NEEDED)'; then
+            echo "Unexpected NEEDED dynamic library in ${bin}" >&2
+            readelf -d "$bin"
+            exit 1
+          fi
+
+      - name: Smoke check native Unix CLI binary
+        if: matrix.smoke && runner.os != 'Windows'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          out="$(PIN_VAULT_HOME="$RUNNER_TEMP/pv-smoke" "target/${TARGET}/release/pin-vault" status --json)"
+          printf '%s\n' "$out"
+          python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d == {"version": 2, "vault_exists": False, "entry_count": 0, "legacy_count": 0, "entries": []}, d' "$out"
+
+      - name: Smoke check native Windows CLI binary
+        if: matrix.smoke && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          $env:PIN_VAULT_HOME = Join-Path $env:RUNNER_TEMP 'pv-smoke'
+          $bin = Join-Path "target\${env:TARGET}\release" 'pin-vault.exe'
+          $out = & $bin status --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $out
+          $obj = $out | ConvertFrom-Json
+          if ($obj.version -ne 2 -or $obj.vault_exists -ne $false -or $obj.entry_count -ne 0 -or $obj.legacy_count -ne 0 -or $obj.entries.Count -ne 0) {
+            throw "Unexpected status JSON: $out"
+          }
+
+      - name: Package and verify archive on Linux and macOS
+        if: runner.os != 'Windows'
+        env:
+          TARGET: ${{ matrix.target }}
+          WITH_GUI: ${{ matrix.gui }}
+          RUNNER_OS: ${{ runner.os }}
+          VERSION_LABEL: ${{ github.ref_type == 'tag' && github.ref_name || 'snapshot' }}
+        run: |
+          set -eu
+          pkg_name="pin-vault-${VERSION_LABEL}-${TARGET}"
+          stage="$RUNNER_TEMP/stage/${pkg_name}"
+          mkdir -p "$stage" dist
+          cp "target/${TARGET}/release/pin-vault" "$stage/pin-vault"
+          chmod 0755 "$stage/pin-vault"
+          if [ "$WITH_GUI" = "true" ]; then
+            cp "target/${TARGET}/release/pin-vault-gui" "$stage/pin-vault-gui"
+            chmod 0755 "$stage/pin-vault-gui"
+          fi
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$WITH_GUI" = "true" ]; then
+            app_contents="$stage/PinVault.app/Contents"
+            app_macos="$app_contents/MacOS"
+            mkdir -p "$app_macos"
+            cp "target/${TARGET}/release/pin-vault-gui" "$app_macos/pin-vault-gui"
+            cp "target/${TARGET}/release/pin-vault" "$app_macos/pin-vault"
+            chmod 0755 "$app_macos/pin-vault-gui" "$app_macos/pin-vault"
+            bundle_version="${VERSION_LABEL#v}"
+            if [ "$bundle_version" = "snapshot" ] || [ -z "$bundle_version" ]; then
+              bundle_version="0.0.0"
+            fi
+            cat > "$app_contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleDisplayName</key>
+            <string>PinVault</string>
+            <key>CFBundleExecutable</key>
+            <string>pin-vault-gui</string>
+            <key>CFBundleIdentifier</key>
+            <string>io.github.hanzhad.pin-vault</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>PinVault</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${bundle_version}</string>
+            <key>CFBundleVersion</key>
+            <string>${bundle_version}</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>11.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+            plutil -lint "$app_contents/Info.plist"
+          fi
+          cp LICENSE "$stage/LICENSE"
+          archive="${pkg_name}.tar.gz"
+          tar -C "$RUNNER_TEMP/stage" -czf "dist/${archive}" "$pkg_name"
+          cd dist
+          if [ "$(uname -s)" = "Darwin" ]; then
+            shasum -a 256 "$archive" > "${archive}.sha256"
+            shasum -a 256 -c "${archive}.sha256"
+          else
+            sha256sum "$archive" > "${archive}.sha256"
+            sha256sum -c "${archive}.sha256"
+          fi
+
+      - name: Package and verify archive on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION_LABEL: ${{ github.ref_type == 'tag' && github.ref_name || 'snapshot' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgName = "pin-vault-${env:VERSION_LABEL}-${env:TARGET}"
+          $stage = Join-Path $env:RUNNER_TEMP "stage\$pkgName"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          New-Item -ItemType Directory -Path 'dist' -Force | Out-Null
+          Copy-Item "target\${env:TARGET}\release\pin-vault.exe" (Join-Path $stage 'pin-vault.exe')
+          Copy-Item "target\${env:TARGET}\release\pin-vault-gui.exe" (Join-Path $stage 'pin-vault-gui.exe')
+          Copy-Item 'windows\install.ps1' (Join-Path $stage 'install.ps1')
+          Copy-Item 'windows\install-logon-task.ps1' (Join-Path $stage 'install-logon-task.ps1')
+          Copy-Item 'LICENSE' (Join-Path $stage 'LICENSE')
+          $archive = "${pkgName}.zip"
+          $archivePath = Join-Path 'dist' $archive
+          Compress-Archive -Path $stage -DestinationPath $archivePath -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash.ToLowerInvariant()
+          $line = "${hash}  ${archive}`n"
+          $shaPath = Join-Path 'dist' "${archive}.sha256"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $shaPath), $line, (New-Object System.Text.UTF8Encoding($false)))
+          $expected = ((Get-Content -LiteralPath $shaPath -Raw).Trim() -split '\s+')[0]
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "Checksum mismatch for $archivePath"
+          }
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS.txt
+        run: |
+          set -eu
+          cd dist
+          for sumfile in *.sha256; do
+            sha256sum -c "$sumfile"
+          done
+          rm -f *.sha256
+          LC_ALL=C sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          files: dist/*
+          generate_release_notes: true

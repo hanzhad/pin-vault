@@ -147,9 +147,13 @@ def scan_tree(root, deny):
         files = [(root, root)]
     else:
         files = []
+        root_abs = os.path.abspath(root)
         for dirpath, dirnames, filenames in os.walk(root):
+            at_root = os.path.abspath(dirpath) == root_abs
             dirnames[:] = sorted(
-                d for d in dirnames if d not in (".git", "__pycache__")
+                d
+                for d in dirnames
+                if d not in (".git", "__pycache__") and not (at_root and d == "target")
             )
             for name in sorted(filenames):
                 full = os.path.join(dirpath, name)
