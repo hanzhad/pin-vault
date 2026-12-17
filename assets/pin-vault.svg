@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="pv-shield-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#1e40af"/>
+    </linearGradient>
+  </defs>
+  <path
+    d="M14 10 C11 10 9 12 9 15 L9 34 C9 46 21 54 32 58 C43 54 55 46 55 34 L55 15 C55 12 53 10 50 10 Z"
+    fill="url(#pv-shield-grad)"
+    stroke="#60a5fa"
+    stroke-width="2.5"
+    stroke-linejoin="round"
+  />
+  <circle cx="32" cy="27" r="7" fill="#f8fafc"/>
+  <path d="M29 31 L35 31 L36.5 44 C36.6 45.2 35.6 46 34.4 46 L29.6 46 C28.4 46 27.4 45.2 27.5 44 Z" fill="#f8fafc"/>
+  <circle cx="47" cy="47" r="8" fill="#0f172a" fill-opacity="0.90"/>
+  <circle cx="47" cy="47" r="5.5" fill="#10b981"/>
+</svg>

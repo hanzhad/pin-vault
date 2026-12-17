@@ -1,3 +1,11 @@
 pub mod app;
 pub mod cli;
+pub mod dialogs_ui;
+pub mod errors;
+pub mod icon;
+pub mod manager_ui;
+pub mod prompts_ui;
 pub mod state;
+pub mod theme;
+pub mod widgets;
+
