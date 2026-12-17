@@ -7,8 +7,7 @@ use pin_vault_core::delivery::{deliver_secret, tokenize_receiver, validate_recei
 use pin_vault_core::meta::VaultEntryInfo;
 use pin_vault_core::paths::resolve_vault_dir;
 use pin_vault_core::storage::{
-    decrypt_entry, encrypt_and_store_entry, migrate_entries, remove_entry, repin_all,
-    verify_pin_any,
+    decrypt_entry, encrypt_and_store_entry, remove_entry, repin_all, verify_pin_any,
 };
 use pin_vault_core::{
     CoreError, DecryptedRecord, DefaultOuterLayer, EntryMetadata, ExitCode, MetaStore, OuterLayer,
@@ -17,8 +16,8 @@ use pin_vault_core::{
 use serde_json::json;
 
 use crate::cli::{
-    usage_text, AddArgs, CliError, CommandKind, FieldPatch, GetArgs, GuiArgs, ListArgs,
-    MigrateArgs, RemoveArgs, RepinArgs, UnlockArgs, UpdateArgs, UpdatePart,
+    usage_text, AddArgs, CliError, CommandKind, FieldPatch, GetArgs, GuiArgs, ListArgs, RemoveArgs,
+    RepinArgs, UnlockArgs, UpdateArgs, UpdatePart,
 };
 use crate::gui_lookup::{launch_gui, prompt_pin_via_gui, resolve_gui_binary};
 use crate::io_seams::{AltScreenGuard, IoContext};
@@ -40,7 +39,6 @@ pub fn dispatch(cmd: CommandKind) -> Result<(), CliError> {
         CommandKind::Remove(args) => cmd_remove(args),
         CommandKind::Unlock(args) => cmd_unlock(args),
         CommandKind::Repin(args) => cmd_repin(args),
-        CommandKind::Migrate(args) => cmd_migrate(args),
         CommandKind::Gui(args) => cmd_gui(args),
     }
 }
@@ -627,41 +625,6 @@ fn cmd_repin(args: RepinArgs) -> Result<(), CliError> {
     let new_pin = ask_new_pin(&mut io, "new PIN (6 characters at least): ")?;
     let count = repin_all(&vault_dir, &old_pin, &new_pin, &outer)?;
     println!("✓ new PIN for {count} file(s)");
-    Ok(())
-}
-
-fn cmd_migrate(args: MigrateArgs) -> Result<(), CliError> {
-    let vault_dir = resolve_vault_dir(args.wsl_distro.as_deref())?;
-    let (target_names, migrate_names) = if args.names.is_empty() {
-        let entries = MetaStore::list_entries(&vault_dir)?;
-        if entries.is_empty() {
-            return Err(CliError::from_core(CoreError::NotFound(
-                "nothing stored yet: pin-vault add <name>".into(),
-            )));
-        }
-        let all: Vec<String> = entries.into_iter().map(|e| e.name).collect();
-        (all, Vec::new())
-    } else {
-        let mut seen = HashSet::new();
-        let mut deduped = Vec::new();
-        for name in &args.names {
-            ensure_entry_exists(&vault_dir, name)?;
-            if seen.insert(name.as_str()) {
-                deduped.push(name.clone());
-            }
-        }
-        (deduped.clone(), deduped)
-    };
-
-    let mut io = IoContext::from_env()?;
-    let outer = DefaultOuterLayer;
-    let (pin, _matched, _rec) = need_pin(&mut io, &vault_dir, &target_names, &outer)?;
-
-    let report = migrate_entries(&vault_dir, &migrate_names, &pin, &outer)?;
-    println!(
-        "✓ migrated {} entry/entries ({} skipped)",
-        report.migrated, report.skipped
-    );
     Ok(())
 }
 

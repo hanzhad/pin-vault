@@ -14,9 +14,9 @@ use pin_vault_core::meta::{
     EntryFormat, EntryMetadata, MetaStore, VaultEntryInfo,
 };
 use pin_vault_core::{
-    decrypt_entry, encrypt_and_store_entry, migrate_entries, remove_entry, repin_all,
-    resolve_vault_dir, validate_entry_name, verify_pin_any, CoreError, DecryptedRecord, ExitCode,
-    OuterLayer, PinBuffer, SecretBytes,
+    decrypt_entry, encrypt_and_store_entry, remove_entry, repin_all, resolve_vault_dir,
+    validate_entry_name, verify_pin_any, CoreError, DecryptedRecord, ExitCode, OuterLayer,
+    PinBuffer, SecretBytes,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -612,10 +612,6 @@ pub enum ActiveDialog {
         confirm_pin: Zeroizing<String>,
         error: Option<String>,
     },
-    Migrate {
-        pin: Zeroizing<String>,
-        error: Option<String>,
-    },
 }
 
 impl ActiveDialog {
@@ -625,8 +621,7 @@ impl ActiveDialog {
             Self::None => {}
             Self::Unlock { pin, .. }
             | Self::ViewSecretPrompt { pin, .. }
-            | Self::RemoveEntry { pin, .. }
-            | Self::Migrate { pin, .. } => {
+            | Self::RemoveEntry { pin, .. } => {
                 pin.zeroize();
             }
             Self::AddEntry(form) => form.zeroize_sensitive(),
@@ -1029,11 +1024,6 @@ impl VaultUiState {
         Ok(())
     }
 
-    /// Count legacy or unparsed entries shown in the vault summary.
-    pub fn legacy_count(&self) -> usize {
-        self.entries.iter().filter(|e| e.is_legacy()).count()
-    }
-
     /// Return distinct ASCII-sorted tags across all loaded entries.
     pub fn available_tags(&self) -> Vec<String> {
         let mut tags: Vec<String> = self
@@ -1199,19 +1189,6 @@ impl VaultUiState {
             old_pin: Zeroizing::new(String::new()),
             new_pin: Zeroizing::new(String::new()),
             confirm_pin: Zeroizing::new(String::new()),
-            error: None,
-        };
-    }
-
-    /// Open the Migrate Legacy Entries dialog.
-    pub fn open_migrate_dialog(&mut self) {
-        if self.entries.is_empty() {
-            self.status_banner = Some(StatusBanner::error("Vault is empty."));
-            return;
-        }
-        self.close_dialog();
-        self.active_dialog = ActiveDialog::Migrate {
-            pin: Zeroizing::new(String::new()),
             error: None,
         };
     }
@@ -1945,49 +1922,6 @@ impl VaultUiState {
         )));
         Ok(())
     }
-
-    /// Migrate legacy `pin-vault1`/`2`/`3` entries to `pin-vault4`.
-    pub fn submit_migrate(&mut self, outer: &dyn OuterLayer) -> Result<(), CoreError> {
-        self.dialog_pin_revealed = false;
-        let pin_text = match &mut self.active_dialog {
-            ActiveDialog::Migrate { pin, error } => {
-                *error = None;
-                std::mem::take(&mut *pin)
-            }
-            _ => return Ok(()),
-        };
-
-        if pin_text.is_empty() {
-            if let ActiveDialog::Migrate { error, .. } = &mut self.active_dialog {
-                *error = Some("Enter a PIN.".into());
-            }
-            return Err(CoreError::AuthFailed("no PIN given".into()));
-        }
-
-        let pin = PinBuffer::from_string((*pin_text).clone());
-        drop(pin_text);
-
-        let res = migrate_entries(&self.vault_dir, &[], &pin, outer);
-        drop(pin);
-
-        match res {
-            Ok(report) => {
-                self.close_dialog();
-                self.refresh()?;
-                self.status_banner = Some(StatusBanner::success(format!(
-                    "Migrated {} entry(s); skipped {} already on v2.",
-                    report.migrated, report.skipped
-                )));
-                Ok(())
-            }
-            Err(err) => {
-                if let ActiveDialog::Migrate { error, .. } = &mut self.active_dialog {
-                    *error = Some(friendly_error_message(&err));
-                }
-                Err(err)
-            }
-        }
-    }
 }
 
 impl Drop for VaultUiState {
@@ -2331,7 +2265,6 @@ mod tests {
     use std::fs;
     use std::sync::Mutex;
 
-    use pin_vault_core::legacy::encode_legacy_v3;
     use pin_vault_core::storage::ensure_vault_dir;
 
     struct XorMockOuter;
@@ -2641,7 +2574,7 @@ mod tests {
     }
 
     #[test]
-    fn add_update_unlock_remove_repin_and_migrate_transitions() {
+    fn add_update_unlock_remove_and_repin_transitions() {
         let dir = temp_vault("crud");
         let mut state = VaultUiState::load(dir.clone()).unwrap();
 
@@ -2779,23 +2712,6 @@ mod tests {
         state.submit_remove_entry(&XorMockOuter).unwrap();
         assert_eq!(state.entries.len(), 1);
 
-        // Seed a legacy v3 entry and migrate it.
-        let legacy_pin = PinBuffer::from_string("pin-1234".into());
-        let iter = pin_vault_core::legacy::active_legacy_iterations();
-        let legacy_blob =
-            encode_legacy_v3(&legacy_pin, "", b"legacy-secret", "old note", iter).unwrap();
-        let wrapped_legacy = XorMockOuter.wrap(&legacy_blob).unwrap();
-        fs::write(dir.join("legacy3.bin"), wrapped_legacy).unwrap();
-        state.refresh().unwrap();
-        assert_eq!(state.legacy_count(), 1);
-
-        state.open_migrate_dialog();
-        if let ActiveDialog::Migrate { ref mut pin, .. } = state.active_dialog {
-            *pin = Zeroizing::new("pin-1234".into());
-        }
-        state.submit_migrate(&XorMockOuter).unwrap();
-        assert_eq!(state.legacy_count(), 0);
-
         // Repin all entries to a new PIN.
         state.open_repin_dialog();
         if let ActiveDialog::Repin {
@@ -2813,13 +2729,13 @@ mod tests {
 
         let verified = decrypt_entry(
             &dir,
-            "legacy3",
+            "first",
             &PinBuffer::from_string("new-pin-5678".into()),
             &XorMockOuter,
         )
         .unwrap();
-        assert_eq!(verified.secret.as_bytes(), b"legacy-secret");
-        assert_eq!(verified.note.as_str(), "old note");
+        assert_eq!(verified.secret.as_bytes(), b"val-one-updated");
+        assert_eq!(verified.note.as_str(), "first note");
 
         let _ = fs::remove_dir_all(dir);
     }

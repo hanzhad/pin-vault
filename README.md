@@ -118,7 +118,7 @@ pin-vault unlock --gui
 
 ## Headless `--stdin` Usage
 
-Warning: On headless `Linux / VPS` hosts, export `PIN_VAULT_WRAP` before you run `add`, `update`, `remove`, `repin`, or `migrate`.
+Warning: On headless `Linux / VPS` hosts, export `PIN_VAULT_WRAP` before you run `add`, `update`, `remove`, or `repin`.
 
 Pipe raw secret bytes via `--stdin` to preserve newlines and binary bytes:
 
@@ -185,16 +185,10 @@ pin-vault list --name ci-runners --json
 
 `list --json` exits `0` even on an empty or missing vault.
 
-## Legacy `pin-vault3` Compatibility and Migration
+## Legacy `pin-vault3` Compatibility
 
 `pin-vault` reads existing `pin-vault1`, `pin-vault2`, and `pin-vault3` entries non-destructively during `get` and `unlock`.
-Run `pin-vault migrate` to upgrade legacy entries atomically to `pin-vault4` and schema-2 `.meta` files:
-
-```sh
-pin-vault migrate
-```
-
-`update` and `repin` also upgrade touched or all legacy entries to `pin-vault4`.
+`update` and `repin` upgrade touched or all legacy entries to `pin-vault4`.
 
 ## Commands
 
@@ -207,7 +201,6 @@ pin-vault migrate
 | `remove <name>` | Verify the PIN and delete `<name>.bin` and `<name>.meta`. |
 | `unlock [names...] [--tag <t>]... [--group <t>]... [--gui]` | Decrypt matching entries and pipe secrets to receivers on `stdin`. |
 | `repin` | Re-encrypt all entries atomically under a new PIN. |
-| `migrate [names...]` | Upgrade legacy `pin-vault1`/`2`/`3` entries atomically to `pin-vault4`. |
 | `gui` | Launch the optional `pin-vault-gui` desktop manager. |
 
 All commands accept `--wsl-distro <name>` on Windows (or `PIN_VAULT_WSL_DISTRO`) to target a WSL vault.

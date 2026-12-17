@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use pin_vault_core::legacy::{active_legacy_iterations, encode_legacy_v3};
 use pin_vault_core::meta::{EntryMetadata, MAX_ENTRY_NAME_LEN};
 use pin_vault_core::storage::ensure_vault_dir;
 use pin_vault_core::{encrypt_and_store_entry, CoreError, OuterLayer, PinBuffer, SecretBytes};
@@ -198,26 +197,6 @@ fn seed_entry(
         &MockOuter::ready("mock-outer"),
     )
     .unwrap();
-}
-
-fn seed_legacy_entry(dir: &Path, name: &str, pin: &str, receiver: &str, secret: &[u8]) {
-    let pin_buf = PinBuffer::from_string(pin.to_string());
-    let blob = encode_legacy_v3(
-        &pin_buf,
-        receiver,
-        secret,
-        "legacy note",
-        active_legacy_iterations(),
-    )
-    .unwrap();
-    let wrapped = MockOuter::ready("mock-outer").wrap(&blob).unwrap();
-    fs::write(dir.join(format!("{name}.bin")), wrapped).unwrap();
-    let meta = if receiver.trim().is_empty() {
-        "receiver_present=0\nformat=pin-vault3\n".to_string()
-    } else {
-        "receiver_present=1\nformat=pin-vault3\n".to_string()
-    };
-    fs::write(dir.join(format!("{name}.meta")), meta).unwrap();
 }
 
 fn raw_input(width: f32, height: f32) -> egui::RawInput {
@@ -605,7 +584,17 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
         Some("Local database credential"),
         &["db"],
     );
-    seed_legacy_entry(vault.path(), "legacy-ssh", pin, &sample_receiver_str(), b"legacy-key");
+    seed_entry(
+        vault.path(),
+        "gamma-ssh",
+        pin,
+        b"ssh-key-val",
+        &sample_receiver_argv(),
+        "ssh note",
+        Some("ssh-key"),
+        Some("SSH deployment key"),
+        &["ssh"],
+    );
 
     let now = Instant::now();
     for theme in THEMES {
@@ -982,8 +971,18 @@ fn scenario_4_to_8_all_modals_and_inline_validation_at_both_sizes() {
     app.state.submit_add_entry(&outer).unwrap();
     assert_eq!(app.state.entries.len(), 1);
 
-    // Seed a legacy entry as well so Migrate modal and Unlock scopes have full coverage.
-    seed_legacy_entry(vault.path(), "legacy-entry", pin, &sample_receiver_str(), b"legacy-val");
+    // Seed a second entry so Unlock scopes and RemoveEntry have full coverage.
+    seed_entry(
+        vault.path(),
+        "extra-entry",
+        pin,
+        b"extra-val",
+        &sample_receiver_argv(),
+        "extra note",
+        Some("token"),
+        Some("Second entry"),
+        &["ci"],
+    );
     app.state.refresh().unwrap();
     app.state.select_entry(Some("app-secret".to_string()));
 
@@ -1076,27 +1075,7 @@ fn scenario_4_to_8_all_modals_and_inline_validation_at_both_sizes() {
     }
     assert!(!deliverer.take_delivered().is_empty());
 
-    // 4) Migrate modal (legacy-entry present).
-    app.state.open_migrate_dialog();
-    for (w, h) in MANAGER_SIZES {
-        run_manager_settled(
-            &ctx,
-            &mut app,
-            w,
-            h,
-            now,
-            &format!("Migrate {w}x{h}"),
-            true,
-            1,
-        );
-    }
-    if let ActiveDialog::Migrate { ref mut pin, .. } = app.state.active_dialog {
-        *pin = Zeroizing::new(pin_literal());
-    }
-    app.state.submit_migrate(&outer).unwrap();
-    assert_eq!(app.state.legacy_count(), 0);
-
-    // 5) Repin modal.
+    // 4) Repin modal.
     app.state.open_repin_dialog();
     for (w, h) in MANAGER_SIZES {
         run_manager_settled(
@@ -1123,8 +1102,8 @@ fn scenario_4_to_8_all_modals_and_inline_validation_at_both_sizes() {
     }
     app.state.submit_repin(&outer).unwrap();
 
-    // 6) RemoveEntry Step 1 (unchecked error + checked) + Step 2 + Delete.
-    app.state.select_entry(Some("legacy-entry".to_string()));
+    // 5) RemoveEntry Step 1 (unchecked error + checked) + Step 2 + Delete.
+    app.state.select_entry(Some("extra-entry".to_string()));
     app.state.open_remove_dialog();
     assert!(app.state.advance_remove_entry().is_err());
     for (w, h) in MANAGER_SIZES {
@@ -1163,10 +1142,6 @@ fn scenario_4_to_8_all_modals_and_inline_validation_at_both_sizes() {
     }
     app.state.submit_remove_entry(&outer).unwrap();
     assert_eq!(app.state.entries.len(), 1);
-}
-
-fn pin_literal() -> String {
-    "vault-pin-123".to_string()
 }
 
 #[test]
