@@ -215,7 +215,7 @@ impl IoContext {
             return Ok(found.clone());
         }
         Err(CoreError::InvalidInput(
-            "not on the list: pin-vault status shows the names".into(),
+            "not on the list: pin-vault list shows the names".into(),
         ))
     }
 

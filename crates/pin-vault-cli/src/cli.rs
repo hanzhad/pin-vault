@@ -41,7 +41,6 @@ impl From<CoreError> for CliError {
 pub enum CommandKind {
     Help,
     List(ListArgs),
-    Status(StatusArgs),
     Add(AddArgs),
     Get(GetArgs),
     Update(UpdateArgs),
@@ -54,16 +53,11 @@ pub enum CommandKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListArgs {
+    pub detailed: bool,
     pub json: bool,
+    pub names: Vec<String>,
     pub tags: Vec<String>,
     pub kind: Option<String>,
-    pub wsl_distro: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusArgs {
-    pub json: bool,
-    pub schema: u32,
     pub wsl_distro: Option<String>,
 }
 
@@ -159,13 +153,13 @@ pub struct GuiArgs {
 pub fn usage_text() -> &'static str {
     "\
 usage: pin-vault <command>
-  list [--json] [--tag <t>]... [--kind <k>]   list non-secret entry metadata without a PIN
-  status [--json] [--schema <1|2>]            show vault summary or JSON metadata without a PIN
-  add <name> [--stdin] [--receiver <cmd> | --receiver-arg <a>...] [--note <text>]
+  list [--detailed] [--json] [--name <n>]... [--tag <t>]... [--kind <k>]
+                                              list non-secret entry metadata without a PIN
+  add <name> [--stdin] [--receiver <cmd> | --receiver-arg <a>... | -- <argv...>] [--note <text>]
       [--kind <k>] [--description <d>] [--tag <t>]... [--expects <e>] [--receiver-target <rt>]
                                               store a secret, receiver, note, and metadata
   get [name]                                  display a secret and its note
-  update [name] [--token [--stdin] | --receiver <cmd> | --receiver-arg <a>... | --note <text>]
+  update [name] [--token [--stdin] | --receiver <cmd> | --receiver-arg <a>... | -- <argv...> | --note <text>]
       [--kind <k>] [--description <d>] [--tag <t>]... [--clear-tags] [--expects <e>] [--receiver-target <rt>]
                                               change one payload part or update metadata
   remove <name>                               delete an entry after PIN verification
@@ -206,17 +200,25 @@ pub fn parse_args(args: &[String]) -> Result<CommandKind, CliError> {
                 "pin-vault edit is gone: pin-vault update <name> changes the token, the receiver or the note",
             ));
         }
+        "status" => {
+            return Err(CliError::usage(
+                "pin-vault status is gone: use pin-vault list",
+            ));
+        }
         _ => {}
     }
 
     let rest = &args[1..];
-    if rest.iter().any(|a| a == "-h" || a == "--help") {
+    if rest
+        .iter()
+        .take_while(|a| a.as_str() != "--")
+        .any(|a| a == "-h" || a == "--help")
+    {
         return Ok(CommandKind::Help);
     }
 
     match cmd {
         "list" => parse_list(rest).map(CommandKind::List),
-        "status" => parse_status(rest).map(CommandKind::Status),
         "add" => parse_add(rest).map(CommandKind::Add),
         "get" => parse_get(rest).map(CommandKind::Get),
         "update" => parse_update(rest).map(CommandKind::Update),
@@ -234,7 +236,9 @@ pub fn parse_args(args: &[String]) -> Result<CommandKind, CliError> {
 }
 
 fn parse_list(args: &[String]) -> Result<ListArgs, CliError> {
+    let mut detailed = false;
     let mut json = false;
+    let mut names = Vec::new();
     let mut tags = Vec::new();
     let mut kind = None;
     let mut wsl_distro = None;
@@ -242,7 +246,13 @@ fn parse_list(args: &[String]) -> Result<ListArgs, CliError> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--detailed" => detailed = true,
             "--json" => json = true,
+            "--name" => {
+                let val = take_flag_value(args, &mut i, "--name")?;
+                validate_entry_name(val)?;
+                names.push(val.to_string());
+            }
             "--tag" => {
                 let val = take_flag_value(args, &mut i, "--tag")?;
                 validate_tag(val)?;
@@ -269,54 +279,15 @@ fn parse_list(args: &[String]) -> Result<ListArgs, CliError> {
         i += 1;
     }
 
+    names.sort();
+    names.dedup();
+
     Ok(ListArgs {
+        detailed,
         json,
+        names,
         tags: normalize_tags(tags)?,
         kind,
-        wsl_distro,
-    })
-}
-
-fn parse_status(args: &[String]) -> Result<StatusArgs, CliError> {
-    let mut json = false;
-    let mut schema = 2u32;
-    let mut wsl_distro = None;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--json" => json = true,
-            "--schema" => {
-                let val = take_flag_value(args, &mut i, "--schema")?;
-                schema = match val {
-                    "1" => 1,
-                    "2" => 2,
-                    _ => {
-                        return Err(CliError::usage(format!(
-                            "unknown --schema value: {val} (expected 1 or 2)"
-                        )));
-                    }
-                };
-            }
-            "--wsl-distro" => {
-                let val = take_flag_value(args, &mut i, "--wsl-distro")?;
-                if val.trim().is_empty() {
-                    return Err(CliError::usage("--wsl-distro must not be empty"));
-                }
-                wsl_distro = Some(val.to_string());
-            }
-            other => {
-                return Err(CliError::usage(format!(
-                    "unexpected argument for status: {other}"
-                )));
-            }
-        }
-        i += 1;
-    }
-
-    Ok(StatusArgs {
-        json,
-        schema,
         wsl_distro,
     })
 }
@@ -327,6 +298,7 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
     let mut raw_receiver: Option<String> = None;
     let mut receiver_args: Vec<String> = Vec::new();
     let mut has_receiver_arg = false;
+    let mut dashdash_receiver: Option<Vec<String>> = None;
     let mut note: Option<String> = None;
     let mut kind: Option<String> = None;
     let mut description: Option<String> = None;
@@ -338,6 +310,16 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--" => {
+                let tail = &args[i + 1..];
+                if tail.is_empty() {
+                    return Err(CliError::usage(
+                        "receiver command after -- must not be empty",
+                    ));
+                }
+                dashdash_receiver = Some(tail.to_vec());
+                break;
+            }
             "--stdin" => from_stdin = true,
             "--receiver" => {
                 let val = take_flag_value(args, &mut i, "--receiver")?;
@@ -385,7 +367,7 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
             positional => {
                 if name.is_some() {
                     return Err(CliError::usage(
-                        "usage: pin-vault add <name> [--stdin] [--receiver <cmd> | --receiver-arg <a>...] [--note <text>]",
+                        "usage: pin-vault add <name> [--stdin] [--receiver <cmd> | --receiver-arg <a>... | -- <argv...>] [--note <text>]",
                     ));
                 }
                 name = Some(positional.to_string());
@@ -396,14 +378,17 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
 
     let name = name.ok_or_else(|| {
         CliError::usage(
-            "usage: pin-vault add <name> [--stdin] [--receiver <cmd> | --receiver-arg <a>...] [--note <text>]",
+            "usage: pin-vault add <name> [--stdin] [--receiver <cmd> | --receiver-arg <a>... | -- <argv...>] [--note <text>]",
         )
     })?;
     validate_entry_name(&name)?;
 
-    if raw_receiver.is_some() && has_receiver_arg {
+    let receiver_sources = usize::from(raw_receiver.is_some())
+        + usize::from(has_receiver_arg)
+        + usize::from(dashdash_receiver.is_some());
+    if receiver_sources > 1 {
         return Err(CliError::usage(
-            "cannot combine --receiver and --receiver-arg",
+            "cannot combine --receiver, --receiver-arg, and --",
         ));
     }
 
@@ -434,6 +419,12 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
         }
         validate_receiver_argv(&receiver_args)?;
         Some(receiver_args)
+    } else if let Some(argv) = dashdash_receiver {
+        if argv.first().is_some_and(|s| s.is_empty()) {
+            return Err(CliError::usage("receiver executable must not be empty"));
+        }
+        validate_receiver_argv(&argv)?;
+        Some(argv)
     } else {
         None
     };
@@ -500,6 +491,7 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
     let mut raw_receiver: Option<String> = None;
     let mut receiver_args: Vec<String> = Vec::new();
     let mut has_receiver_arg = false;
+    let mut dashdash_receiver: Option<Vec<String>> = None;
     let mut note: Option<String> = None;
     let mut kind = FieldPatch::Keep;
     let mut description = FieldPatch::Keep;
@@ -513,6 +505,18 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--" => {
+                let tail = &args[i + 1..];
+                if tail.is_empty() {
+                    return Err(CliError::usage(
+                        "receiver command after -- must not be empty",
+                    ));
+                }
+                dashdash_receiver = Some(tail.to_vec());
+                part = Some(UpdatePart::Receiver);
+                parts_count += 1;
+                break;
+            }
             "--token" => {
                 part = Some(UpdatePart::Token);
                 parts_count += 1;
@@ -588,9 +592,12 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
         i += 1;
     }
 
-    if raw_receiver.is_some() && has_receiver_arg {
+    let receiver_sources = usize::from(raw_receiver.is_some())
+        + usize::from(has_receiver_arg)
+        + usize::from(dashdash_receiver.is_some());
+    if receiver_sources > 1 {
         return Err(CliError::usage(
-            "cannot combine --receiver and --receiver-arg",
+            "cannot combine --receiver, --receiver-arg, and --",
         ));
     }
     if parts_count > 1 {
@@ -619,6 +626,12 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
         }
         validate_receiver_argv(&receiver_args)?;
         Some(receiver_args)
+    } else if let Some(argv) = dashdash_receiver {
+        if argv.first().is_some_and(|s| s.is_empty()) {
+            return Err(CliError::usage("receiver executable must not be empty"));
+        }
+        validate_receiver_argv(&argv)?;
+        Some(argv)
     } else {
         None
     };
@@ -807,51 +820,70 @@ mod tests {
     }
 
     #[test]
-    fn help_and_edit_rejection() {
+    fn help_edit_and_status_rejection() {
         assert_eq!(parse_args(&s(&["--help"])).unwrap(), CommandKind::Help);
         assert_eq!(parse_args(&s(&["-h"])).unwrap(), CommandKind::Help);
-        assert_eq!(parse_args(&s(&["status", "--help"])).unwrap(), CommandKind::Help);
+        assert_eq!(parse_args(&s(&["list", "--help"])).unwrap(), CommandKind::Help);
 
         let err = parse_args(&s(&["edit", "gate"])).unwrap_err();
         assert_eq!(err.code, ExitCode::Usage);
         assert!(err.message.contains("update"));
 
+        let st_err = parse_args(&s(&["status"])).unwrap_err();
+        assert_eq!(st_err.code, ExitCode::Usage);
+        assert_eq!(st_err.message, "pin-vault status is gone: use pin-vault list");
+
+        let st_help_err = parse_args(&s(&["status", "--help"])).unwrap_err();
+        assert_eq!(st_help_err.code, ExitCode::Usage);
+        assert_eq!(
+            st_help_err.message,
+            "pin-vault status is gone: use pin-vault list"
+        );
+
         assert!(!usage_text()
             .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|w| w == "edit"));
+            .any(|w| w == "edit" || w == "status"));
     }
 
     #[test]
-    fn status_and_list_flag_validation() {
-        let st = parse_args(&s(&["status", "--json", "--schema", "1"])).unwrap();
-        assert_eq!(
-            st,
-            CommandKind::Status(StatusArgs {
-                json: true,
-                schema: 1,
-                wsl_distro: None,
-            })
-        );
-
-        assert_eq!(
-            parse_args(&s(&["status", "--json", "--schema", "3"]))
-                .unwrap_err()
-                .code,
-            ExitCode::Usage
-        );
-
+    fn list_flag_validation() {
         let ls = parse_args(&s(&[
-            "list", "--json", "--tag", "prod", "--tag", "ci", "--tag", "prod", "--kind", "token",
+            "list",
+            "--detailed",
+            "--json",
+            "--name",
+            "zeta",
+            "--name",
+            "alpha",
+            "--name",
+            "zeta",
+            "--tag",
+            "prod",
+            "--tag",
+            "ci",
+            "--tag",
+            "prod",
+            "--kind",
+            "token",
         ]))
         .unwrap();
         assert_eq!(
             ls,
             CommandKind::List(ListArgs {
+                detailed: true,
                 json: true,
+                names: vec!["alpha".into(), "zeta".into()],
                 tags: vec!["ci".into(), "prod".into()],
                 kind: Some("token".into()),
                 wsl_distro: None,
             })
+        );
+
+        assert_eq!(
+            parse_args(&s(&["list", "--name", "../bad"]))
+                .unwrap_err()
+                .code,
+            ExitCode::Usage
         );
     }
 

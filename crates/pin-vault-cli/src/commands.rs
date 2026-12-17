@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::cli::{
     usage_text, AddArgs, CliError, CommandKind, FieldPatch, GetArgs, GuiArgs, ListArgs,
-    MigrateArgs, RemoveArgs, RepinArgs, StatusArgs, UnlockArgs, UpdateArgs, UpdatePart,
+    MigrateArgs, RemoveArgs, RepinArgs, UnlockArgs, UpdateArgs, UpdatePart,
 };
 use crate::gui_lookup::{launch_gui, prompt_pin_via_gui, resolve_gui_binary};
 use crate::io_seams::{AltScreenGuard, IoContext};
@@ -34,7 +34,6 @@ pub fn dispatch(cmd: CommandKind) -> Result<(), CliError> {
             Ok(())
         }
         CommandKind::List(args) => cmd_list(args),
-        CommandKind::Status(args) => cmd_status(args),
         CommandKind::Add(args) => cmd_add(args),
         CommandKind::Get(args) => cmd_get(args),
         CommandKind::Update(args) => cmd_update(args),
@@ -59,25 +58,51 @@ fn write_json_line(value: &serde_json::Value) -> Result<(), CliError> {
 
 fn cmd_list(args: ListArgs) -> Result<(), CliError> {
     let vault_dir = resolve_vault_dir(args.wsl_distro.as_deref())?;
+    let vault_exists = vault_dir.is_dir();
     let all_entries = MetaStore::list_entries(&vault_dir)?;
 
     let filtered: Vec<VaultEntryInfo> = all_entries
         .iter()
         .filter(|entry| {
+            let name_ok = args.names.is_empty() || args.names.iter().any(|n| n == &entry.name);
             let tag_ok = args.tags.is_empty() || args.tags.iter().any(|t| entry.tags.contains(t));
             let kind_ok = match args.kind {
                 Some(ref k) => entry.kind.as_deref() == Some(k.as_str()),
                 None => true,
             };
-            tag_ok && kind_ok
+            name_ok && tag_ok && kind_ok
         })
         .cloned()
         .collect();
 
+    let is_detailed = args.detailed
+        || !args.names.is_empty()
+        || !args.tags.is_empty()
+        || args.kind.is_some();
+
     if args.json {
+        if is_detailed {
+            return write_json_line(&json!({
+                "version": 2,
+                "vault_exists": vault_exists,
+                "entry_count": filtered.len(),
+                "entries": filtered,
+            }));
+        }
+        let compact: Vec<serde_json::Value> = filtered
+            .iter()
+            .map(|entry| {
+                json!({
+                    "name": entry.name,
+                    "description": entry.description,
+                })
+            })
+            .collect();
         return write_json_line(&json!({
             "version": 2,
-            "entries": filtered,
+            "vault_exists": vault_exists,
+            "entry_count": compact.len(),
+            "entries": compact,
         }));
     }
 
@@ -86,6 +111,15 @@ fn cmd_list(args: ListArgs) -> Result<(), CliError> {
             println!("nothing stored yet: pin-vault add <name>");
         } else {
             println!("no matching entries");
+        }
+        return Ok(());
+    }
+
+    if !is_detailed {
+        println!("{:<24} DESCRIPTION", "NAME");
+        for entry in filtered {
+            let desc = entry.description.as_deref().unwrap_or("-");
+            println!("{:<24} {}", entry.name, desc);
         }
         return Ok(());
     }
@@ -116,48 +150,6 @@ fn cmd_list(args: ListArgs) -> Result<(), CliError> {
             if !cmd.is_empty() {
                 println!("  receiver: {cmd}");
             }
-        }
-    }
-    Ok(())
-}
-
-fn cmd_status(args: StatusArgs) -> Result<(), CliError> {
-    let vault_dir = resolve_vault_dir(args.wsl_distro.as_deref())?;
-    let vault_exists = vault_dir.is_dir();
-    let entries = MetaStore::list_entries(&vault_dir)?;
-
-    if args.json {
-        if args.schema == 1 {
-            let v1_entries: Vec<serde_json::Value> = entries
-                .iter()
-                .map(|e| {
-                    json!({
-                        "name": e.name,
-                        "receiver_present": e.receiver_present,
-                    })
-                })
-                .collect();
-            return write_json_line(&json!({
-                "version": 1,
-                "entries": v1_entries,
-            }));
-        }
-
-        let legacy_count = entries.iter().filter(|e| e.is_legacy()).count();
-        return write_json_line(&json!({
-            "version": 2,
-            "vault_exists": vault_exists,
-            "entry_count": entries.len(),
-            "legacy_count": legacy_count,
-            "entries": entries,
-        }));
-    }
-
-    if entries.is_empty() {
-        println!("nothing stored yet: pin-vault add <name>");
-    } else {
-        for entry in entries {
-            println!("{}", entry.name);
         }
     }
     Ok(())
@@ -219,7 +211,7 @@ fn ask_new_pin(io: &mut IoContext, first_prompt: &str) -> Result<PinBuffer, CliE
 fn ensure_entry_exists(vault_dir: &Path, name: &str) -> Result<(), CliError> {
     if !vault_dir.join(format!("{name}.bin")).is_file() {
         return Err(CliError::from_core(CoreError::NotFound(format!(
-            "nothing stored as {name}: pin-vault status lists the names"
+            "nothing stored as {name}: pin-vault list shows the names"
         ))));
     }
     Ok(())
@@ -506,7 +498,7 @@ fn resolve_unlock_targets(
         for name in names {
             if !by_name.contains_key(name.as_str()) {
                 return Err(CliError::from_core(CoreError::NotFound(format!(
-                    "nothing stored as {name}: pin-vault status lists the names"
+                    "nothing stored as {name}: pin-vault list shows the names"
                 ))));
             }
         }

@@ -137,20 +137,20 @@ Legacy `receiver` strings split on ASCII whitespace (`split_ascii_whitespace`).
 ```
 
 `MetaStore` also parses v1 INI `.meta` files (`receiver_present=0|1`, `format=pin-vault3`).
-Missing or malformed `.meta` files report `receiver_present: null` and `format: null` without failing `list` or `status`.
+Missing or malformed `.meta` files report `receiver_present: null` and `format: null` without failing `list`.
 
-### 7.2 `status --json` and `list --json`
+### 7.2 `list` and `list --json`
 
-Both commands exit `0` without calling `OuterLayer::unwrap`, prompting for a PIN, or creating a missing vault directory.
-Entries sort by `name` in ASCII byte order, and output is compact UTF-8 JSON ending with LF (`\n`).
+`list` exits `0` without calling `OuterLayer::unwrap`, prompting for a PIN, or creating a missing vault directory.
+Entries sort by `name` in ASCII byte order, and JSON output is compact UTF-8 ending with LF (`\n`).
 
-- `status --json` (default `--schema 2`): returns `version`, `vault_exists`, `entry_count`, `legacy_count`, and `entries[]`.
-- `status --json --schema 1`: returns `{"version":1,"entries":[{"name":...,"receiver_present":...}]}`.
-- `list --json [--tag <t>]... [--kind <k>]`: returns `{"version":2,"entries":[...]}` filtered by any requested tag and optional kind.
+- Default `list` prints `NAME` and `DESCRIPTION` columns; default `list --json` returns `{"version":2,"vault_exists":<bool>,"entry_count":<n>,"entries":[{"name":...,"description":...}]}`.
+- `--detailed` or any filter (`--name <n>`, `--tag <t>`, `--kind <k>`) enables full metadata output (`VaultEntryInfo` in JSON, full table plus `  receiver: <cmd>` in human output).
+- `pin-vault status` is removed and exits `64` with `pin-vault status is gone: use pin-vault list`.
 
 ### 7.3 Receiver Execution and Exit Codes
 
-`--receiver` tokenizes commands with POSIX rules on Unix and `CommandLineToArgvW` rules on Windows; `--receiver-arg` passes exact arguments without parsing.
+`--receiver` tokenizes commands with POSIX rules on Unix and `CommandLineToArgvW` rules on Windows; `--receiver-arg` and `-- <argv...>` pass exact arguments without parsing.
 Pre-PIN checks verify `argv[0]` exists as an executable (`PATH` on Unix, `PATH` + `PATHEXT` on Windows).
 `unlock` spawns `argv[0]` directly without a shell and writes secret bytes solely to `stdin`.
 

@@ -98,8 +98,8 @@ pin-vault add ci-runners \
 3. Inspect metadata without a PIN:
 
 ```sh
-pin-vault list --json
-pin-vault status --json
+pin-vault list
+pin-vault list --detailed --json
 ```
 
 4. Unlock entries after a reboot with one PIN prompt:
@@ -123,30 +123,50 @@ Warning: On headless `Linux / VPS` hosts, export `PIN_VAULT_WRAP` before you run
 Pipe raw secret bytes via `--stdin` to preserve newlines and binary bytes:
 
 ```sh
-pin-vault add deploy-key --stdin --receiver "/usr/local/bin/load-key" < ~/.ssh/deploy_key
+pin-vault add deploy-key --stdin -- /usr/local/bin/load-key --flag < ~/.ssh/deploy_key
 pin-vault update deploy-key --token --stdin < ~/.ssh/deploy_key_next
 ```
 
 Pass `--receiver ""` when an entry has no receiver command.
-Use repeatable `--receiver-arg <a>` flags when receiver arguments contain spaces or special characters.
+Use `-- <argv...>` or repeatable `--receiver-arg <a>` flags when receiver arguments contain spaces or flags such as `-h` or `--help`.
 
-## Metadata Commands (`list` and `status`)
+## Metadata Command (`list`)
 
-Both `list` and `status` read only `<name>.meta` sidecars and directory entries.
+`list` reads only `<name>.meta` sidecars and directory entries.
 
-- They never prompt for a PIN.
-- They never call `OuterLayer::unwrap`.
-- They never expose secrets, notes, or PINs (`receiver_command` is a read-only display copy; `unlock` executes only the AEAD-verified `receiver_argv` from `.bin`).
-- They output compact UTF-8 JSON ending with LF (`\n`) sorted by `name` in ASCII order.
+- It never prompts for a PIN.
+- It never calls `OuterLayer::unwrap`.
+- It never exposes secrets, notes, or PINs (`receiver_command` is a read-only display copy; `unlock` executes only the AEAD-verified `receiver_argv` from `.bin`).
+- It outputs compact UTF-8 JSON ending with LF (`\n`) sorted by `name` in ASCII order.
 
-### `pin-vault status --json` (Schema v2)
+### `pin-vault list --json` (Compact Default)
 
 ```json
 {
   "version": 2,
   "vault_exists": true,
   "entry_count": 2,
-  "legacy_count": 1,
+  "entries": [
+    {"name": "ci-runners", "description": "GitHub runner PAT"},
+    {"name": "legacy-entry", "description": null}
+  ]
+}
+```
+
+### `pin-vault list --detailed --json` (or Filtered)
+
+Pass `--detailed` or any filter (`--name`, `--tag`, `--kind`) to print full metadata in both human and JSON output:
+
+```sh
+pin-vault list --json --tag ci --kind token
+pin-vault list --name ci-runners --json
+```
+
+```json
+{
+  "version": 2,
+  "vault_exists": true,
+  "entry_count": 1,
   "entries": [
     {
       "name": "ci-runners",
@@ -158,35 +178,12 @@ Both `list` and `status` read only `<name>.meta` sidecars and directory entries.
       "tags": ["ci", "github"],
       "expects": "PAT on stdin",
       "receiver_target": "ci-runners"
-    },
-    {
-      "name": "legacy-entry",
-      "format": null,
-      "receiver_present": null,
-      "receiver_command": null,
-      "kind": null,
-      "description": null,
-      "tags": [],
-      "expects": null,
-      "receiver_target": null
     }
   ]
 }
 ```
 
-Pass `--schema 1` to `pin-vault status --json` for v1 output:
-
-```json
-{"version":1,"entries":[{"name":"ci-runners","receiver_present":true}]}
-```
-
-### `pin-vault list --json`
-
-```sh
-pin-vault list --json --tag ci --kind token
-```
-
-`list --json` prints `{"version":2,"entries":[...]}` and exits `0` even on an empty or missing vault.
+`list --json` exits `0` even on an empty or missing vault.
 
 ## Legacy `pin-vault3` Compatibility and Migration
 
@@ -203,11 +200,10 @@ pin-vault migrate
 
 | Command | Action |
 | --- | --- |
-| `list [--json] [--tag <t>]... [--kind <k>]` | List non-secret entry metadata without a PIN. |
-| `status [--json] [--schema <1\|2>]` | Show vault summary or JSON metadata without a PIN. |
-| `add <name> [--stdin] [--receiver <cmd> \| --receiver-arg <a>...] [--note <text>] [metadata flags]` | Encrypt and store a new `pin-vault4` entry. |
+| `list [--detailed] [--json] [--name <n>]... [--tag <t>]... [--kind <k>]` | List non-secret entry metadata without a PIN. |
+| `add <name> [--stdin] [--receiver <cmd> \| --receiver-arg <a>... \| -- <argv...>] [--note <text>] [metadata flags]` | Encrypt and store a new `pin-vault4` entry. |
 | `get [name]` | Decrypt and display one secret (alternate screen on TTY, raw bytes on pipe). |
-| `update [name] [--token [--stdin] \| --receiver <cmd> \| --receiver-arg <a>... \| --note <text>] [metadata flags]` | Update one secret payload part or metadata fields. |
+| `update [name] [--token [--stdin] \| --receiver <cmd> \| --receiver-arg <a>... \| -- <argv...> \| --note <text>] [metadata flags]` | Update one secret payload part or metadata fields. |
 | `remove <name>` | Verify the PIN and delete `<name>.bin` and `<name>.meta`. |
 | `unlock [names...] [--tag <t>]... [--group <t>]... [--gui]` | Decrypt matching entries and pipe secrets to receivers on `stdin`. |
 | `repin` | Re-encrypt all entries atomically under a new PIN. |

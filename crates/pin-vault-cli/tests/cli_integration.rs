@@ -47,49 +47,42 @@ fn help_edit_and_empty_metadata_commands() {
     assert_eq!(edit.status.code(), Some(64));
     assert!(String::from_utf8_lossy(&edit.stderr).contains("update"));
 
-    // status --json on missing directory must exit 0 and not create directory.
-    let status_missing = run_cli(&missing, &["status", "--json"]);
-    assert_eq!(status_missing.status.code(), Some(0));
-    assert!(status_missing.stderr.is_empty());
+    // status is gone and exits 64 without creating the vault directory.
+    let status_gone = run_cli(&missing, &["status", "--json"]);
+    assert_eq!(status_gone.status.code(), Some(64));
+    assert!(String::from_utf8_lossy(&status_gone.stderr)
+        .contains("pin-vault status is gone: use pin-vault list"));
     assert!(!missing.exists());
-    let raw = &status_missing.stdout;
-    assert!(!raw.starts_with(b"\xef\xbb\xbf"));
-    assert!(!raw.contains(&b'\r'));
-    assert!(raw.ends_with(b"\n"));
-    let parsed: Value = serde_json::from_slice(raw).unwrap();
-    assert_eq!(parsed["version"], 2);
-    assert_eq!(parsed["vault_exists"], false);
-    assert_eq!(parsed["entry_count"], 0);
-    assert_eq!(parsed["legacy_count"], 0);
-    assert_eq!(parsed["entries"].as_array().unwrap().len(), 0);
 
     // list --json on missing directory must exit 0 and not create directory.
     let list_missing = run_cli(&missing, &["list", "--json"]);
     assert_eq!(list_missing.status.code(), Some(0));
     assert!(list_missing.stderr.is_empty());
     assert!(!missing.exists());
-    let list_parsed: Value = serde_json::from_slice(&list_missing.stdout).unwrap();
+    let raw = &list_missing.stdout;
+    assert!(!raw.starts_with(b"\xef\xbb\xbf"));
+    assert!(!raw.contains(&b'\r'));
+    assert!(raw.ends_with(b"\n"));
+    let list_parsed: Value = serde_json::from_slice(raw).unwrap();
     assert_eq!(list_parsed["version"], 2);
+    assert_eq!(list_parsed["vault_exists"], false);
+    assert_eq!(list_parsed["entry_count"], 0);
     assert_eq!(list_parsed["entries"].as_array().unwrap().len(), 0);
 
-    // Plain status on missing directory.
-    let plain_status = run_cli(&missing, &["status"]);
-    assert_eq!(plain_status.status.code(), Some(0));
+    // Plain list on missing directory.
+    let plain_list = run_cli(&missing, &["list"]);
+    assert_eq!(plain_list.status.code(), Some(0));
     assert_eq!(
-        String::from_utf8_lossy(&plain_status.stdout).trim(),
+        String::from_utf8_lossy(&plain_list.stdout).trim(),
         "nothing stored yet: pin-vault add <name>"
     );
     assert!(!missing.exists());
-
-    // Unknown --schema -> exit 64.
-    let bad_schema = run_cli(&missing, &["status", "--json", "--schema", "9"]);
-    assert_eq!(bad_schema.status.code(), Some(64));
 
     let _ = fs::remove_dir_all(root);
 }
 
 #[test]
-fn list_and_status_read_metadata_without_outer_unwrap() {
+fn list_reads_metadata_without_outer_unwrap() {
     let root = temp_dir("meta-pop");
     let vault = root.join("vault");
     fs::create_dir_all(&vault).unwrap();
@@ -110,48 +103,31 @@ fn list_and_status_read_metadata_without_outer_unwrap() {
 
     fs::write(vault.join("legacy-no-meta.bin"), b"opaque-legacy").unwrap();
 
-    // Use a non-existent PIN_VAULT_WRAP to prove status/list never call outer unwrap.
-    let st = Command::new(bin_path())
-        .args(["status", "--json"])
+    // Use a non-existent PIN_VAULT_WRAP to prove list never calls outer unwrap.
+    let lst = Command::new(bin_path())
+        .args(["list", "--detailed", "--json"])
         .env("PIN_VAULT_HOME", &vault)
         .env("PIN_VAULT_WRAP", "/nonexistent/wrap-must-not-run")
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert_eq!(st.status.code(), Some(0));
-    assert!(st.stderr.is_empty());
-    let st_json: Value = serde_json::from_slice(&st.stdout).unwrap();
-    assert_eq!(st_json["version"], 2);
-    assert_eq!(st_json["vault_exists"], true);
-    assert_eq!(st_json["entry_count"], 3);
-    assert_eq!(st_json["legacy_count"], 2);
+    assert_eq!(lst.status.code(), Some(0));
+    assert!(lst.stderr.is_empty());
+    let lst_json: Value = serde_json::from_slice(&lst.stdout).unwrap();
+    assert_eq!(lst_json["version"], 2);
+    assert_eq!(lst_json["vault_exists"], true);
+    assert_eq!(lst_json["entry_count"], 3);
 
-    let names: Vec<&str> = st_json["entries"]
+    let names: Vec<&str> = lst_json["entries"]
         .as_array()
         .unwrap()
         .iter()
         .map(|e| e["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, vec!["alpha", "legacy-no-meta", "zeta"]);
-
-    // --schema 1 parity
-    let st1 = Command::new(bin_path())
-        .args(["status", "--json", "--schema", "1"])
-        .env("PIN_VAULT_HOME", &vault)
-        .env("PIN_VAULT_WRAP", "/nonexistent/wrap-must-not-run")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(st1.status.code(), Some(0));
-    let st1_json: Value = serde_json::from_slice(&st1.stdout).unwrap();
-    assert_eq!(st1_json["version"], 1);
-    assert_eq!(st1_json["entries"][0]["name"], "alpha");
-    assert_eq!(st1_json["entries"][0]["receiver_present"], false);
-    assert_eq!(st1_json["entries"][1]["name"], "legacy-no-meta");
-    assert!(st1_json["entries"][1]["receiver_present"].is_null());
-    assert_eq!(st1_json["entries"][2]["name"], "zeta");
-    assert_eq!(st1_json["entries"][2]["receiver_present"], true);
-    assert!(st1_json["entries"][2].get("receiver_command").is_none());
+    assert_eq!(lst_json["entries"][0]["receiver_present"], false);
+    assert!(lst_json["entries"][1]["receiver_present"].is_null());
+    assert_eq!(lst_json["entries"][2]["receiver_present"], true);
 
     // list filters
     let list_tag = Command::new(bin_path())
@@ -552,7 +528,7 @@ mod unix_e2e {
             &[],
         );
         assert_eq!(upd_meta.status.code(), Some(0));
-        let st_after = run_cli(&vault, &["status", "--json"]);
+        let st_after = run_cli(&vault, &["list", "--detailed", "--json"]);
         let st_val: Value = serde_json::from_slice(&st_after.stdout).unwrap();
         let alpha_meta = &st_val["entries"][0];
         assert_eq!(alpha_meta["name"], "alpha");
@@ -616,8 +592,11 @@ mod unix_e2e {
         );
         assert_eq!(mig.status.code(), Some(0));
         assert!(String::from_utf8_lossy(&mig.stdout).contains("1 entry/entries (0 skipped)"));
-        let st_mig: Value = serde_json::from_slice(&run_cli(&vault, &["status", "--json"]).stdout).unwrap();
-        assert_eq!(st_mig["legacy_count"], 0);
+        let st_mig: Value = serde_json::from_slice(
+            &run_cli(&vault, &["list", "--name", "legacy3", "--json"]).stdout,
+        )
+        .unwrap();
+        assert_eq!(st_mig["entries"][0]["format"], "pin-vault4");
 
         let mig_all = run_via_sh_fds(&vault, &wrap, &["migrate"], &format!("{pin1}\n"), None, None, &[]);
         assert_eq!(mig_all.status.code(), Some(0));
