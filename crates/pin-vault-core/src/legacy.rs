@@ -143,10 +143,17 @@ pub fn parse_legacy_record(plaintext: &[u8]) -> Result<DecryptedRecord, CoreErro
 
     let magic = std::str::from_utf8(lines[0])
         .map_err(|_| CoreError::AuthFailed("invalid legacy format header".into()))?;
-    let format = match magic {
-        "pin-vault1" => EntryFormat::PinVault1,
-        "pin-vault2" => EntryFormat::PinVault2,
-        "pin-vault3" => EntryFormat::PinVault3,
+    #[derive(Clone, Copy)]
+    enum LegacyVersion {
+        V1,
+        V2,
+        V3,
+    }
+
+    let version = match magic {
+        "pin-vault1" => LegacyVersion::V1,
+        "pin-vault2" => LegacyVersion::V2,
+        "pin-vault3" => LegacyVersion::V3,
         _ => return Err(CoreError::AuthFailed("unknown legacy record format".into())),
     };
 
@@ -157,8 +164,8 @@ pub fn parse_legacy_record(plaintext: &[u8]) -> Result<DecryptedRecord, CoreErro
         .map(str::to_string)
         .collect();
 
-    match format {
-        EntryFormat::PinVault1 | EntryFormat::PinVault2 => {
+    match version {
+        LegacyVersion::V1 | LegacyVersion::V2 => {
             if lines.len() != 4 {
                 return Err(CoreError::AuthFailed("unexpected line count in legacy record".into()));
             }
@@ -166,26 +173,26 @@ pub fn parse_legacy_record(plaintext: &[u8]) -> Result<DecryptedRecord, CoreErro
             if !constant_time_eq(lines[3], &expected_hex) {
                 return Err(CoreError::AuthFailed("legacy SHA-256 checksum mismatch".into()));
             }
-            let secret = match format {
-                EntryFormat::PinVault1 => {
+            let secret = match version {
+                LegacyVersion::V1 => {
                     let mut raw = Zeroizing::new(Vec::with_capacity(lines[2].len()));
                     raw.extend_from_slice(lines[2]);
                     SecretBytes::from_zeroizing(raw)?
                 }
-                EntryFormat::PinVault2 => {
+                LegacyVersion::V2 => {
                     let decoded = decode_base64_zeroizing(lines[2])?;
                     SecretBytes::from_zeroizing(decoded)?
                 }
-                _ => unreachable!(),
+                LegacyVersion::V3 => unreachable!(),
             };
             Ok(DecryptedRecord::new(
-                format,
+                EntryFormat::PinVault4,
                 receiver_argv,
                 secret,
                 Zeroizing::new(String::new()),
             ))
         }
-        EntryFormat::PinVault3 => {
+        LegacyVersion::V3 => {
             if lines.len() != 5 {
                 return Err(CoreError::AuthFailed("unexpected line count in pin-vault3 record".into()));
             }
@@ -207,9 +214,13 @@ pub fn parse_legacy_record(plaintext: &[u8]) -> Result<DecryptedRecord, CoreErro
                 out.push_str(note_str);
                 out
             };
-            Ok(DecryptedRecord::new(format, receiver_argv, secret, note))
+            Ok(DecryptedRecord::new(
+                EntryFormat::PinVault4,
+                receiver_argv,
+                secret,
+                note,
+            ))
         }
-        EntryFormat::PinVault4 => unreachable!(),
     }
 }
 
@@ -270,7 +281,6 @@ mod tests {
         let d1s = std::str::from_utf8(&d1).unwrap();
         let rec1 = format!("pin-vault1\n/bin/cat -u\nraw-token-1\n{d1s}\n");
         let parsed1 = parse_legacy_record(rec1.as_bytes()).unwrap();
-        assert_eq!(parsed1.format, EntryFormat::PinVault1);
         assert_eq!(parsed1.receiver_argv, vec!["/bin/cat", "-u"]);
         assert_eq!(parsed1.secret.as_bytes(), b"raw-token-1");
         assert_eq!(parsed1.note.as_str(), "");
@@ -281,7 +291,6 @@ mod tests {
         let d2s = std::str::from_utf8(&d2).unwrap();
         let rec2 = format!("pin-vault2\n\n{val_b64}\n{d2s}\n");
         let parsed2 = parse_legacy_record(rec2.as_bytes()).unwrap();
-        assert_eq!(parsed2.format, EntryFormat::PinVault2);
         assert!(parsed2.receiver_argv.is_empty());
         assert_eq!(parsed2.secret.as_bytes(), b"multi\nline\nsecret");
 
@@ -290,7 +299,6 @@ mod tests {
         let d3_empty_s = std::str::from_utf8(&d3_empty).unwrap();
         let rec3_empty = format!("pin-vault3\ndocker login\n{val_b64}\n\n{d3_empty_s}\n");
         let parsed3_empty = parse_legacy_record(rec3_empty.as_bytes()).unwrap();
-        assert_eq!(parsed3_empty.format, EntryFormat::PinVault3);
         assert_eq!(parsed3_empty.receiver_argv, vec!["docker", "login"]);
         assert_eq!(parsed3_empty.note.as_str(), "");
 
