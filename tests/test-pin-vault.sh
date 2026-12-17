@@ -94,8 +94,8 @@ if [ -n "${SPY_LOG:-}" ]; then
   } >>"$SPY_LOG"
 fi
 case "$1" in
-  wrap)   tr '\000-\377' '\001-\377\000' ;;
-  unwrap) tr '\001-\377\000' '\000-\377' ;;
+  wrap)   LC_ALL=C tr '\000-\377' '\001-\377\000' ;;
+  unwrap) LC_ALL=C tr '\001-\377\000' '\000-\377' ;;
   *) exit 64 ;;
 esac
 W

@@ -157,7 +157,7 @@ mod unix_acceptance {
     fn write_mock_wrap(path: &Path) {
         write_exec(
             path,
-            "#!/bin/sh\ncase \"$1\" in\nwrap) tr '\\000-\\377' '\\001-\\377\\000' ;;\nunwrap) tr '\\001-\\377\\000' '\\000-\\377' ;;\n*) exit 64 ;;\nesac\n",
+            "#!/bin/sh\ncase \"$1\" in\nwrap) LC_ALL=C tr '\\000-\\377' '\\001-\\377\\000' ;;\nunwrap) LC_ALL=C tr '\\001-\\377\\000' '\\000-\\377' ;;\n*) exit 64 ;;\nesac\n",
         );
     }
 
