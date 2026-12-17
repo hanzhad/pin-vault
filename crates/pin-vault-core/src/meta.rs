@@ -253,7 +253,7 @@ fn parse_v1_ini_meta(text: &str) -> Option<EntryMetadata> {
     })
 }
 
-/// Non-secret summary for one vault entry returned by `list` and `status`.
+/// Non-secret summary for one vault entry returned by `list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VaultEntryInfo {
     pub name: String,

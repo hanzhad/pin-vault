@@ -260,7 +260,10 @@ mod unix_seams_probes {
         assert_eq!(rep.status.code(), Some(1));
         let mig = run_fds(&vault, &wrap, &["migrate"], &format!("{pin}\n"), None);
         assert_eq!(mig.status.code(), Some(1));
-        assert_eq!(run_cli(&vault, &["status", "--json"]).status.code(), Some(0));
+        assert_eq!(
+            run_cli(&vault, &["list", "--detailed", "--json"]).status.code(),
+            Some(0)
+        );
 
         let _ = fs::remove_dir_all(root);
     }
@@ -408,10 +411,9 @@ mod unix_seams_probes {
         );
         assert!(String::from_utf8_lossy(&mig.stdout).contains("migrated 1 entry/entries"));
 
-        let st = run_cli(&vault, &["status", "--json"]);
+        let st = run_cli(&vault, &["list", "--detailed", "--json"]);
         assert_eq!(st.status.code(), Some(0));
         let st_json: serde_json::Value = serde_json::from_slice(&st.stdout).unwrap();
-        assert_eq!(st_json["legacy_count"], 0);
         assert_eq!(st_json["entries"][0]["format"], "pin-vault4");
 
         let got_get = run_fds(&vault, &wrap, &["get", "leg-mig"], &format!("{pin}\n"), None);

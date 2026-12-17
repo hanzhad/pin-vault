@@ -34,35 +34,23 @@ fn json_contracts_and_cross_platform_exit_codes() {
     let vault = root.join("vault");
     let missing = root.join("missing");
 
-    // 0: status --json (schema 2 & 1) and list --json on missing vault.
-    let st2 = run_cli(&missing, &["status", "--json"]);
-    assert_eq!(st2.status.code(), Some(0));
-    assert!(st2.stderr.is_empty());
-    assert!(!missing.exists());
-    let v2: Value = serde_json::from_slice(&st2.stdout).unwrap();
-    assert_eq!(v2["version"], 2);
-    assert_eq!(v2["vault_exists"], false);
-    assert_eq!(v2["entry_count"], 0);
-    assert_eq!(v2["legacy_count"], 0);
-    assert_eq!(v2["entries"], serde_json::json!([]));
-
-    let st1 = run_cli(&missing, &["status", "--json", "--schema", "1"]);
-    assert_eq!(st1.status.code(), Some(0));
-    assert!(st1.stderr.is_empty());
-    let v1: Value = serde_json::from_slice(&st1.stdout).unwrap();
-    assert_eq!(v1, serde_json::json!({"version": 1, "entries": []}));
-
+    // 0: list --json on missing vault.
     let lst = run_cli(&missing, &["list", "--json"]);
     assert_eq!(lst.status.code(), Some(0));
     assert!(lst.stderr.is_empty());
+    assert!(!missing.exists());
     let lv: Value = serde_json::from_slice(&lst.stdout).unwrap();
-    assert_eq!(lv, serde_json::json!({"version": 2, "entries": []}));
+    assert_eq!(
+        lv,
+        serde_json::json!({"version": 2, "vault_exists": false, "entry_count": 0, "entries": []})
+    );
 
-    // 64: usage errors (invalid name, unknown cmd, edit, bad schema, conflicting flags).
+    // 64: usage errors (invalid name, unknown cmd, edit, status, conflicting flags).
     for bad_args in [
         &["unknown-cmd"][..],
         &["edit", "gate"],
-        &["status", "--json", "--schema", "3"],
+        &["status"],
+        &["status", "--json"],
         &["add", ".dotstart"],
         &["add", "bad/slash"],
         &["add", "ok", "--receiver", "cat", "--receiver-arg", "cat"],
@@ -438,9 +426,17 @@ mod unix_acceptance {
                 leg_b_wrapped
             );
 
-            let st: Value =
-                serde_json::from_slice(&run_cli(&mig_vault, &["status", "--json"]).stdout).unwrap();
-            assert_eq!(st["legacy_count"], 2);
+            let st: Value = serde_json::from_slice(
+                &run_cli(&mig_vault, &["list", "--detailed", "--json"]).stdout,
+            )
+            .unwrap();
+            let legacy_count = st["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["format"].as_str() != Some("pin-vault4"))
+                .count();
+            assert_eq!(legacy_count, 2);
         }
 
         // Clean migrate converts both to pin-vault4 without losing secrets, receivers, or notes.
@@ -453,9 +449,10 @@ mod unix_acceptance {
             &[],
         );
         assert_eq!(mig_ok.status.code(), Some(0));
-        let st_after: Value =
-            serde_json::from_slice(&run_cli(&mig_vault, &["status", "--json"]).stdout).unwrap();
-        assert_eq!(st_after["legacy_count"], 0);
+        let st_after: Value = serde_json::from_slice(
+            &run_cli(&mig_vault, &["list", "--detailed", "--json"]).stdout,
+        )
+        .unwrap();
         assert_eq!(st_after["entries"][0]["format"], "pin-vault4");
         assert_eq!(st_after["entries"][1]["format"], "pin-vault4");
 

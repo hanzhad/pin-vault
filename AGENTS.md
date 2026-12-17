@@ -5,7 +5,7 @@
 - **Strict local CLI and optional GUI:** `pin-vault` is strictly a local CLI tool with an optional `pin-vault-gui` companion.
 - **Zero network surface:** Never open network ports or start background servers or daemons.
 - **No MCP surface:** Never add an MCP server, `mcp/` directory, `plugin/` bundle, or MCP installer.
-- **No secret leakage:** Never write secrets, notes, or PINs to `.meta` sidecars, `list --json`, or `status --json`. Treat `receiver_command` in `.meta` as a read-only display copy; `unlock` executes only the authenticated `receiver_argv` from `.bin`.
+- **No secret leakage:** Never write secrets, notes, or PINs to `.meta` sidecars or `list --json`. Treat `receiver_command` in `.meta` as a read-only display copy; `unlock` executes only the authenticated `receiver_argv` from `.bin`.
 - **Headless CLI isolation:** Never add `pin-vault-gui`, `eframe`, `egui`, X11, or Wayland dependencies to `pin-vault-cli` or `pin-vault-core`.
 
 ## Workflow and Commits
@@ -36,7 +36,7 @@ PIN_VAULT_BIN="$PWD/target/debug/pin-vault" bash tests/test-pin-vault.sh
 python3 -m unittest discover -s tests -v
 python3 scripts/scan.py --tree .
 python3 scripts/scan.py --history
-PIN_VAULT_HOME=/tmp/pv-smoke ./target/debug/pin-vault status --json
+PIN_VAULT_HOME=/tmp/pv-smoke ./target/debug/pin-vault list --json
 ```
 
 Never commit tokens, credentials, personal emails, cross-repo issue references, or host-specific home paths.

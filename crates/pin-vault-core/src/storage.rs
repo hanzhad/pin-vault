@@ -283,7 +283,7 @@ pub fn decrypt_entry(
     let bin_path = vault_dir.join(format!("{name}.bin"));
     if !bin_path.is_file() {
         return Err(CoreError::NotFound(format!(
-            "nothing stored as {name}: pin-vault status lists the names"
+            "nothing stored as {name}: pin-vault list shows the names"
         )));
     }
     let wrapped = fs::read(&bin_path)?;
@@ -667,7 +667,7 @@ fn migrate_entries_inner(
             validate_entry_name(name)?;
             if !vault_dir.join(format!("{name}.bin")).is_file() {
                 return Err(CoreError::NotFound(format!(
-                    "nothing stored as {name}: pin-vault status lists the names"
+                    "nothing stored as {name}: pin-vault list shows the names"
                 )));
             }
             if seen.insert(name.as_str()) {

@@ -79,15 +79,12 @@ class SmokeTest(unittest.TestCase):
                 capture_output=True,
                 check=False,
             )
-            self.assertEqual(st.returncode, 0, st.stderr.decode("utf-8", errors="replace"))
-            self.assertEqual(st.stderr, b"")
+            self.assertEqual(st.returncode, 64)
+            self.assertIn(
+                "pin-vault status is gone: use pin-vault list",
+                st.stderr.decode("utf-8", errors="replace"),
+            )
             self.assertFalse(os.path.exists(missing_home))
-            st_data = json.loads(st.stdout.decode("utf-8"))
-            self.assertEqual(st_data["version"], 2)
-            self.assertEqual(st_data["vault_exists"], False)
-            self.assertEqual(st_data["entry_count"], 0)
-            self.assertEqual(st_data["legacy_count"], 0)
-            self.assertEqual(st_data["entries"], [])
 
             lst = subprocess.run(
                 [cli_bin, "list", "--json"],
@@ -100,7 +97,10 @@ class SmokeTest(unittest.TestCase):
             self.assertEqual(lst.stderr, b"")
             self.assertFalse(os.path.exists(missing_home))
             lst_data = json.loads(lst.stdout.decode("utf-8"))
-            self.assertEqual(lst_data, {"version": 2, "entries": []})
+            self.assertEqual(
+                lst_data,
+                {"version": 2, "vault_exists": False, "entry_count": 0, "entries": []},
+            )
 
 
 if __name__ == "__main__":

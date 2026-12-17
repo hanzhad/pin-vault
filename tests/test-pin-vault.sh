@@ -649,7 +649,7 @@ assert "spy: token and multiline secret absent from child argv and env" test "$(
 assert "spy: PINs absent from child argv and env" test "$(grep -c -a -F -e "$LP" -e "$NP" "$tmp/spy.log")" -eq 0
 assert "spy: secret and PINs absent from vault folder in clear" test "$(grep -r -c -a -F -e "$LT" -e leak-probe-ml -e "$LP" -e "$NP" "$home" 2>/dev/null | grep -vc ':0$')" -eq 0
 
-echo "== status, list, and JSON schemas (v1 & v2) without PIN or unwrap =="
+echo "== list, compact/detailed JSON, and removed status without PIN or unwrap =="
 cat >"$tmp/fail_wrap" <<'W'
 #!/bin/sh
 echo "wrap:$*" >> "$WRAP_LOG"
@@ -665,16 +665,17 @@ pv_nopin() {
 
 fresh
 pv_nopin status
-assert "status empty missing vault: exits 0, plain message" test "$rc" -eq 0 -a "$(out)" = "nothing stored yet: pin-vault add <name>" -a ! -e "$home" -a ! -s "$tmp/wrap.called"
-pv_nopin status --json
-assert "status --json v2 missing vault: valid JSON without dir or wrap" test "$rc" -eq 0 -a ! -e "$home" -a ! -s "$tmp/wrap.called"
-python3 - "$tmp/out" <<'PY' && ok "status --json v2 missing vault: schema check" || bad "status --json v2 missing vault: schema check"
+assert "status is gone: exits 64 with redirect message and no vault dir" \
+  test "$rc" -eq 64 -a ! -e "$home" -a ! -s "$tmp/wrap.called" && grep -q "pin-vault status is gone: use pin-vault list" "$tmp/err"
+pv_nopin list
+assert "list empty missing vault: exits 0, plain message" test "$rc" -eq 0 -a "$(out)" = "nothing stored yet: pin-vault add <name>" -a ! -e "$home" -a ! -s "$tmp/wrap.called"
+pv_nopin list --json
+assert "list --json missing vault: valid JSON without dir or wrap" test "$rc" -eq 0 -a ! -e "$home" -a ! -s "$tmp/wrap.called"
+python3 - "$tmp/out" <<'PY' && ok "list --json missing vault: schema check" || bad "list --json missing vault: schema check"
 import json, sys
 d = json.loads(open(sys.argv[1], "rb").read().decode("utf-8"))
-assert d == {"version": 2, "vault_exists": False, "entry_count": 0, "legacy_count": 0, "entries": []}, d
+assert d == {"version": 2, "vault_exists": False, "entry_count": 0, "entries": []}, d
 PY
-pv_nopin list --json
-assert "list --json missing vault: exits 0, empty entries" test "$rc" -eq 0 -a ! -e "$home" -a ! -s "$tmp/wrap.called"
 
 recv_ok zeta; recv_ok alpha
 pv "$PIN\n$PIN\n$T1\n" add zeta --receiver "$(recv zeta)" --note "zeta-secret-note" --kind token --description "Zeta PAT" --tag ci --tag github --expects "PAT on stdin" --receiver-target ci-runners
@@ -683,16 +684,38 @@ mk_v2 legacy2 "$PIN" "$(recv zeta)" "$ML"
 printf 'ignored\n' >"$home/notes.txt"
 printf 'receiver_present=1\nformat=pin-vault3\n' >"$home/orphan.meta"
 
-pv_nopin status --json
-assert "status --json v2 populated: exits 0 with no stderr or wrap call" test "$rc" -eq 0 -a ! -s "$tmp/err" -a ! -s "$tmp/wrap.called"
-python3 - "$tmp/out" "$(recv zeta)" <<'PY' && ok "status --json v2 populated: schema, sorting, legacy_count, no secrets" || bad "status --json v2 populated: schema, sorting, legacy_count, no secrets"
+pv_nopin list --json
+assert "list --json compact populated: exits 0 with no stderr or wrap call" test "$rc" -eq 0 -a ! -s "$tmp/err" -a ! -s "$tmp/wrap.called"
+python3 - "$tmp/out" <<'PY' && ok "list --json compact populated: schema, sorting, no secrets" || bad "list --json compact populated: schema, sorting, no secrets"
+import json, sys
+raw = open(sys.argv[1], "rb").read()
+assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and raw.endswith(b"\n")
+d = json.loads(raw.decode("utf-8"))
+assert d == {
+    "version": 2,
+    "vault_exists": True,
+    "entry_count": 3,
+    "entries": [
+        {"name": "alpha", "description": "Alpha secret"},
+        {"name": "legacy2", "description": None},
+        {"name": "zeta", "description": "Zeta PAT"},
+    ],
+}, d
+text = raw.decode("utf-8")
+for secret in ("tok-alpha-1111", "tok-bravo-2222", "zeta-secret-note", "alpha-secret-note"):
+    assert secret not in text
+PY
+
+pv_nopin list --detailed --json
+assert "list --detailed --json populated: exits 0 with no stderr or wrap call" test "$rc" -eq 0 -a ! -s "$tmp/err" -a ! -s "$tmp/wrap.called"
+python3 - "$tmp/out" "$(recv zeta)" <<'PY' && ok "list --detailed --json populated: full metadata, sorting, no secrets" || bad "list --detailed --json populated: full metadata, sorting, no secrets"
 import json, sys
 raw = open(sys.argv[1], "rb").read()
 zeta_recv = sys.argv[2]
 assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and raw.endswith(b"\n")
 d = json.loads(raw.decode("utf-8"))
 assert d["version"] == 2 and d["vault_exists"] is True
-assert d["entry_count"] == 3 and d["legacy_count"] == 1
+assert d["entry_count"] == 3
 names = [e["name"] for e in d["entries"]]
 assert names == ["alpha", "legacy2", "zeta"], names
 assert d["entries"][0]["receiver_present"] is False and d["entries"][0]["receiver_command"] is None and d["entries"][0]["kind"] == "password"
@@ -703,27 +726,12 @@ for secret in ("tok-alpha-1111", "tok-bravo-2222", "zeta-secret-note", "alpha-se
     assert secret not in text
 PY
 
-pv_nopin status --json --schema 1
-assert "status --json --schema 1: exits 0 without wrap" test "$rc" -eq 0 -a ! -s "$tmp/wrap.called"
-python3 - "$tmp/out" <<'PY' && ok "status --json --schema 1: v1 compat output" || bad "status --json --schema 1: v1 compat output"
-import json, sys
-d = json.loads(open(sys.argv[1], "rb").read().decode("utf-8"))
-assert d == {
-    "version": 1,
-    "entries": [
-        {"name": "alpha", "receiver_present": False},
-        {"name": "legacy2", "receiver_present": None},
-        {"name": "zeta", "receiver_present": True},
-    ],
-}, d
-PY
-
 pv_nopin list --json --tag ci --kind token
 assert "list --json --tag --kind: exits 0 without wrap" test "$rc" -eq 0 -a ! -s "$tmp/wrap.called"
 python3 - "$tmp/out" "$(recv zeta)" <<'PY' && ok "list --json --tag --kind: filters cleanly without secret leak" || bad "list --json --tag --kind: filters cleanly without secret leak"
 import json, sys
 d = json.loads(open(sys.argv[1], "rb").read().decode("utf-8"))
-assert d["version"] == 2 and len(d["entries"]) == 1
+assert d["version"] == 2 and d["vault_exists"] is True and d["entry_count"] == 1 and len(d["entries"]) == 1
 assert d["entries"][0]["name"] == "zeta"
 assert d["entries"][0]["receiver_command"] == sys.argv[2]
 assert d["entries"][0]["receiver_target"] == "ci-runners"
