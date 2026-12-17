@@ -7,6 +7,7 @@ use eframe::egui;
 use pin_vault_core::ExitCode;
 use pin_vault_gui::app::{LogonUnlockApp, ManagerApp, PromptPinApp};
 use pin_vault_gui::cli::{error_exit_code, help_text, parse_args, usage_exit_code, GuiMode};
+use pin_vault_gui::icon::app_icon_data;
 use pin_vault_gui::state::{resolve_gui_vault_dir, LogonState, PinPromptState, VaultUiState};
 
 fn run() -> i32 {
@@ -33,8 +34,9 @@ fn run() -> i32 {
             let exit_code_app = Arc::clone(&exit_code);
             let options = eframe::NativeOptions {
                 viewport: egui::ViewportBuilder::default()
-                    .with_inner_size([380.0, 190.0])
-                    .with_resizable(false)
+                    .with_inner_size([400.0, 230.0])
+                    .with_min_inner_size([360.0, 200.0])
+                    .with_icon(Arc::new(app_icon_data()))
                     .with_title(&title),
                 ..Default::default()
             };
@@ -57,8 +59,9 @@ fn run() -> i32 {
             let exit_code_app = Arc::clone(&exit_code);
             let options = eframe::NativeOptions {
                 viewport: egui::ViewportBuilder::default()
-                    .with_inner_size([440.0, 230.0])
-                    .with_min_inner_size([360.0, 180.0])
+                    .with_inner_size([460.0, 260.0])
+                    .with_min_inner_size([360.0, 200.0])
+                    .with_icon(Arc::new(app_icon_data()))
                     .with_title("pin-vault unlock"),
                 ..Default::default()
             };
@@ -93,8 +96,9 @@ fn run() -> i32 {
             let exit_code_app = Arc::clone(&exit_code);
             let options = eframe::NativeOptions {
                 viewport: egui::ViewportBuilder::default()
-                    .with_inner_size([920.0, 600.0])
+                    .with_inner_size([960.0, 620.0])
                     .with_min_inner_size([700.0, 440.0])
+                    .with_icon(Arc::new(app_icon_data()))
                     .with_title("pin-vault"),
                 ..Default::default()
             };
