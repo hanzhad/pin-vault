@@ -13,13 +13,6 @@ use crate::memory::{DecryptedRecord, PinBuffer, SecretBytes};
 use crate::meta::{validate_entry_name, EntryFormat, EntryMetadata, MetaStore};
 use crate::outer::OuterLayer;
 
-/// Summary of a `migrate` operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MigrateReport {
-    pub migrated: usize,
-    pub skipped: usize,
-}
-
 #[cfg(feature = "test-seams")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaultPoint {
@@ -28,8 +21,6 @@ pub enum FaultPoint {
     StoreBeforeRename,
     RepinDuringStage,
     RepinMidRename,
-    MigrateDuringStage,
-    MigrateMidRename,
 }
 
 #[cfg(feature = "test-seams")]
@@ -67,8 +58,6 @@ impl FaultHook for EnvFaultHook {
             FaultPoint::StoreBeforeRename => "store_before_rename",
             FaultPoint::RepinDuringStage => "repin_during_stage",
             FaultPoint::RepinMidRename => "repin_mid_rename",
-            FaultPoint::MigrateDuringStage => "migrate_during_stage",
-            FaultPoint::MigrateMidRename => "migrate_mid_rename",
         };
         let (fault_key, selector) = match spec.split_once(':') {
             Some((k, s)) => (k, Some(s)),
@@ -418,7 +407,6 @@ fn atomic_batch_rewrite(
     targets: &[(String, DecryptedRecord)],
     verify_pin: &PinBuffer,
     outer: &dyn OuterLayer,
-    is_migrate: bool,
     #[cfg(feature = "test-seams")] hook: &dyn FaultHook,
 ) -> Result<(), CoreError> {
     if targets.is_empty() {
@@ -481,19 +469,14 @@ fn atomic_batch_rewrite(
 
         #[cfg(feature = "test-seams")]
         {
-            let pt = if is_migrate {
-                FaultPoint::MigrateDuringStage
-            } else {
-                FaultPoint::RepinDuringStage
-            };
-            if let Err(err) = trigger_fault(hook, pt, name, idx) {
+            if let Err(err) = trigger_fault(hook, FaultPoint::RepinDuringStage, name, idx) {
                 cleanup_staged_tmps(&staged);
                 return Err(err);
             }
         }
         #[cfg(not(feature = "test-seams"))]
         {
-            let _ = (idx, is_migrate);
+            let _ = idx;
         }
     }
 
@@ -541,12 +524,7 @@ fn atomic_batch_rewrite(
             fs::rename(&staged[idx].meta_tmp, &staged[idx].meta_dst)?;
             #[cfg(feature = "test-seams")]
             {
-                let pt = if is_migrate {
-                    FaultPoint::MigrateMidRename
-                } else {
-                    FaultPoint::RepinMidRename
-                };
-                trigger_fault(hook, pt, &name, idx)?;
+                trigger_fault(hook, FaultPoint::RepinMidRename, &name, idx)?;
             }
             #[cfg(not(feature = "test-seams"))]
             {
@@ -603,7 +581,6 @@ fn repin_all_inner(
         &decrypted,
         new_pin,
         outer,
-        false,
         #[cfg(feature = "test-seams")]
         hook,
     )?;
@@ -638,105 +615,11 @@ pub fn repin_all_with_fault(
     repin_all_inner(vault_dir, old_pin, new_pin, outer, hook)
 }
 
-fn migrate_entries_inner(
-    vault_dir: &Path,
-    names: &[String],
-    pin: &PinBuffer,
-    outer: &dyn OuterLayer,
-    #[cfg(feature = "test-seams")] hook: &dyn FaultHook,
-) -> Result<MigrateReport, CoreError> {
-    if has_stale_backups(vault_dir)? {
-        return Err(CoreError::Io(
-            "stale backup files (.*.bak) exist in vault directory; inspect and recover before retrying"
-                .into(),
-        ));
-    }
-
-    let target_names: Vec<String> = if names.is_empty() {
-        let listed = MetaStore::list_entries(vault_dir)?;
-        if listed.is_empty() {
-            return Err(CoreError::NotFound(
-                "nothing stored yet: pin-vault add <name>".into(),
-            ));
-        }
-        listed.into_iter().map(|e| e.name).collect()
-    } else {
-        let mut seen = std::collections::HashSet::with_capacity(names.len());
-        let mut deduped = Vec::with_capacity(names.len());
-        for name in names {
-            validate_entry_name(name)?;
-            if !vault_dir.join(format!("{name}.bin")).is_file() {
-                return Err(CoreError::NotFound(format!(
-                    "nothing stored as {name}: pin-vault list shows the names"
-                )));
-            }
-            if seen.insert(name.as_str()) {
-                deduped.push(name.clone());
-            }
-        }
-        deduped
-    };
-
-    let mut to_migrate = Vec::new();
-    let mut skipped = 0usize;
-    for name in &target_names {
-        let rec = decrypt_entry(vault_dir, name, pin, outer)?;
-        if rec.format == EntryFormat::PinVault4 {
-            skipped += 1;
-        } else {
-            to_migrate.push((name.clone(), rec));
-        }
-    }
-
-    let migrated = to_migrate.len();
-    atomic_batch_rewrite(
-        vault_dir,
-        &to_migrate,
-        pin,
-        outer,
-        true,
-        #[cfg(feature = "test-seams")]
-        hook,
-    )?;
-
-    Ok(MigrateReport { migrated, skipped })
-}
-
-/// Atomically migrate legacy `pin-vault1`/`2`/`3` entries to `pin-vault4` + v2 `.meta`.
-pub fn migrate_entries(
-    vault_dir: &Path,
-    names: &[String],
-    pin: &PinBuffer,
-    outer: &dyn OuterLayer,
-) -> Result<MigrateReport, CoreError> {
-    #[cfg(feature = "test-seams")]
-    {
-        migrate_entries_inner(vault_dir, names, pin, outer, &EnvFaultHook)
-    }
-    #[cfg(not(feature = "test-seams"))]
-    {
-        migrate_entries_inner(vault_dir, names, pin, outer)
-    }
-}
-
-#[cfg(feature = "test-seams")]
-pub fn migrate_entries_with_fault(
-    vault_dir: &Path,
-    names: &[String],
-    pin: &PinBuffer,
-    outer: &dyn OuterLayer,
-    hook: &dyn FaultHook,
-) -> Result<MigrateReport, CoreError> {
-    migrate_entries_inner(vault_dir, names, pin, outer, hook)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(feature = "test-seams")]
     use crate::error::ExitCode;
-    #[cfg(feature = "test-seams")]
-    use crate::legacy::encode_legacy_v3;
     #[cfg(feature = "test-seams")]
     use zeroize::Zeroizing;
 
@@ -867,60 +750,20 @@ mod tests {
             assert!(!has_temp_files(&dir));
         }
 
-        // Add a legacy pin-vault3 entry using active iteration count.
-        let legacy_blob = encode_legacy_v3(
-            &pin1,
-            "/usr/bin/env cat",
-            b"legacy-secret",
-            "legacy note",
-            crate::legacy::active_legacy_iterations(),
-        )
-        .unwrap();
-        fs::write(dir.join("second.bin"), &legacy_blob).unwrap();
-        fs::write(
-            dir.join("second.meta"),
-            b"receiver_present=1\nformat=pin-vault3\n",
-        )
-        .unwrap();
-
-        // Fault during migrate staging leaves legacy entry intact and removes temps.
-        let mig_stage_hook = FailAt(FaultPoint::MigrateDuringStage, 0);
-        assert!(migrate_entries_with_fault(&dir, &[], &pin1, &outer, &mig_stage_hook).is_err());
-        assert_eq!(
-            decrypt_entry(&dir, "second", &pin1, &outer).unwrap().format,
-            EntryFormat::PinVault3
-        );
-        assert!(!has_temp_files(&dir));
-
-        // Fault mid-rename during migrate rolls back both entries cleanly.
-        let mig_hook = FailAt(FaultPoint::MigrateMidRename, 0);
-        assert!(migrate_entries_with_fault(&dir, &[], &pin1, &outer, &mig_hook).is_err());
-        let second_after_fail = decrypt_entry(&dir, "second", &pin1, &outer).unwrap();
-        assert_eq!(second_after_fail.format, EntryFormat::PinVault3);
-        assert!(!has_temp_files(&dir));
-
-        // Duplicate target names in migrate_entries are deduplicated safely.
-        let dup_report = migrate_entries(
+        // Add a second pin-vault4 entry to test multi-entry repin and rollback.
+        let second_meta = EntryMetadata::new_v2(true, None, None, vec![], None, None).unwrap();
+        let second_secret = SecretBytes::new(b"second-secret".to_vec()).unwrap();
+        encrypt_and_store_entry(
             &dir,
-            &["second".to_string(), "second".to_string(), "first".to_string()],
+            "second",
             &pin1,
+            &["/usr/bin/env".into(), "cat".into()],
+            &second_secret,
+            "second note",
+            &second_meta,
             &outer,
         )
         .unwrap();
-        assert_eq!(dup_report.migrated, 1);
-        assert_eq!(dup_report.skipped, 1);
-        let second_v4 = decrypt_entry(&dir, "second", &pin1, &outer).unwrap();
-        assert_eq!(second_v4.format, EntryFormat::PinVault4);
-        assert_eq!(second_v4.secret.as_bytes(), b"legacy-secret");
-        assert_eq!(second_v4.note.as_str(), "legacy note");
-        assert_eq!(second_v4.receiver_argv, vec!["/usr/bin/env", "cat"]);
-        assert_eq!(
-            MetaStore::read_entry_meta(&dir, "second")
-                .unwrap()
-                .receiver_command
-                .as_deref(),
-            Some("/usr/bin/env cat")
-        );
 
         // Fault during repin staging leaves entries on pin1 and removes temps.
         let repin_stage_hook = FailAt(FaultPoint::RepinDuringStage, 0);
@@ -949,7 +792,7 @@ mod tests {
                 .unwrap()
                 .secret
                 .as_bytes(),
-            b"legacy-secret"
+            b"second-secret"
         );
         assert!(decrypt_entry(&dir, "first", &pin2, &outer).is_err());
 
@@ -968,7 +811,7 @@ mod tests {
                 .unwrap()
                 .secret
                 .as_bytes(),
-            b"legacy-secret"
+            b"second-secret"
         );
         assert!(decrypt_entry(&dir, "first", &pin1, &outer).is_err());
         assert_eq!(

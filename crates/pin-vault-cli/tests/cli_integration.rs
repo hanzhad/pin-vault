@@ -97,7 +97,7 @@ fn list_reads_metadata_without_outer_unwrap() {
     fs::write(vault.join("alpha.bin"), b"opaque-alpha").unwrap();
     fs::write(
         vault.join("alpha.meta"),
-        b"receiver_present=0\nformat=pin-vault3\n",
+        br#"{"schema":2,"format":"pin-vault4","receiver_present":false,"receiver_command":null,"kind":null,"description":null,"tags":[],"expects":null,"receiver_target":null}"#,
     )
     .unwrap();
 

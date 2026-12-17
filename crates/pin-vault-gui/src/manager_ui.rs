@@ -428,11 +428,7 @@ fn render_sidebar_entry_card(
             );
             ui.add_space(SPACE_XS);
             ui.horizontal_wrapped(|ui| {
-                if entry.is_legacy() {
-                    badge_pill(ui, "Legacy", palette.warning_bg, palette.warning_fg);
-                } else {
-                    badge_pill(ui, "v4", palette.info_bg, palette.info_fg);
-                }
+                badge_pill(ui, "v4", palette.info_bg, palette.info_fg);
 
                 match entry.receiver_present {
                     Some(true) => {
@@ -686,16 +682,7 @@ fn render_entry_hero_card(
         );
         ui.add_space(SPACE_XS);
         ui.horizontal_wrapped(|ui| {
-            if info.is_legacy() {
-                badge_pill(
-                    ui,
-                    info.format.as_deref().unwrap_or("Legacy"),
-                    palette.warning_bg,
-                    palette.warning_fg,
-                );
-            } else {
-                badge_pill(ui, "v4", palette.info_bg, palette.info_fg);
-            }
+            badge_pill(ui, "v4", palette.info_bg, palette.info_fg);
             match info.receiver_present {
                 Some(true) => {
                     badge_pill(ui, "Receiver", palette.success_bg, palette.success_fg);
