@@ -1,26 +1,45 @@
-# Custom Outer Wrapper (`PIN_VAULT_WRAP`)
+# Custom Outer Wrapper and Test Seams
 
-On native Linux or headless hosts without macOS Keychain or Windows DPAPI, set `PIN_VAULT_WRAP` to an executable that implements `wrap` and `unwrap` subcommands over `stdin` / `stdout`.
+On native Linux or headless servers without Windows DPAPI or macOS Keychain, set `PIN_VAULT_WRAP` to an executable that implements `wrap` and `unwrap` over `stdin` and `stdout`.
 
-## Contract
+## `PIN_VAULT_WRAP` Contract
 
-- `pin-vault` calls `"$PIN_VAULT_WRAP" wrap` when writing a `.bin` entry:
-  - **stdin:** ciphertext bytes from `openssl`
-  - **stdout:** wrapped bytes to write to `~/.local/share/pin-vault/<name>.bin`
-- `pin-vault` calls `"$PIN_VAULT_WRAP" unwrap` when reading a `.bin` entry:
-  - **stdin:** contents of `~/.local/share/pin-vault/<name>.bin`
-  - **stdout:** raw ciphertext bytes for `openssl`
-- Non-zero exit aborts the operation without exposing or executing the receiver.
+`pin-vault` spawns `"$PIN_VAULT_WRAP"` directly without a shell:
 
-## Example: Linux Secret Service (`secret-tool`)
+- **Write (`add`, `update`, `repin`, `migrate`):** Calls `"$PIN_VAULT_WRAP" wrap`.
+  - `stdin`: `pin-vault4` binary envelope bytes (`PVLT...`).
+  - `stdout`: wrapped bytes written atomically to `$PIN_VAULT_HOME/<name>.bin`.
+- **Read (`get`, `unlock`, `remove`, `repin`, `migrate`):** Calls `"$PIN_VAULT_WRAP" unwrap`.
+  - `stdin`: contents of `$PIN_VAULT_HOME/<name>.bin`.
+  - `stdout`: unwrapped inner envelope bytes (`pin-vault4` or legacy `Salted__`).
+- Any non-zero exit status aborts the operation with exit code `69` before any secret is exposed or delivered.
+- Read-only `list` and `status` commands never invoke `PIN_VAULT_WRAP`.
 
-Store a 32-byte machine key in your desktop keyring once:
+## Recipe: `systemd-creds` (Headless Linux / VPS)
+
+Encrypt a 32-byte host wrapping key with `systemd-creds` or wrap payloads directly with `systemd-creds`:
+
+```sh
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  wrap)   exec systemd-creds encrypt --name=pin-vault - - ;;
+  unwrap) exec systemd-creds decrypt --name=pin-vault - - ;;
+  *)      exit 64 ;;
+esac
+```
+
+Make the wrapper executable (`chmod 0700`) and export `PIN_VAULT_WRAP=/path/to/pin-vault-systemd-wrap`.
+
+## Recipe: `secret-tool` (Linux Desktop Keyring)
+
+Store a 32-byte random machine key in your desktop keyring once:
 
 ```sh
 head -c 32 /dev/urandom | base64 | secret-tool store --label="pin-vault outer key" service pin-vault account outer
 ```
 
-Then point `PIN_VAULT_WRAP` at a small wrapper script:
+Point `PIN_VAULT_WRAP` at this executable wrapper:
 
 ```sh
 #!/usr/bin/env bash
@@ -33,11 +52,24 @@ case "${1:-}" in
 esac
 ```
 
-For headless servers, `systemd-creds encrypt` / `decrypt` works with the same `wrap`/`unwrap` interface.
+## Runtime and Test Environment Variables
 
-## Test & Automation Environment Variables
+| Variable | Purpose |
+| --- | --- |
+| `PIN_VAULT_HOME` | Override the default vault directory (`~/.local/share/pin-vault` or `%LOCALAPPDATA%\pin-vault`). |
+| `PIN_VAULT_WRAP` | Override platform outer-layer detection with a custom `wrap`/`unwrap` executable. |
+| `PIN_VAULT_KEYCHAIN_SERVICE` | Override the macOS login Keychain service name (default `pin-vault`). |
+| `PIN_VAULT_WSL_DISTRO` | Target a specific WSL distribution vault from Windows. |
+| `PIN_VAULT_INPUT_FD` | Read scripted prompt lines from an open Unix file descriptor instead of `/dev/tty`. |
+| `PIN_VAULT_KEY_FD` | Read arrow-key menu navigation bytes from an open Unix file descriptor. |
+| `PIN_VAULT_GUI_BIN` | Override `pin-vault-gui` discovery during `unlock --gui` and `gui` testing. |
 
-- `PIN_VAULT_HOME` — override `~/.local/share/pin-vault` storage directory.
-- `PIN_VAULT_WRAP` — override platform outer-layer detection.
-- `PIN_VAULT_INPUT_FD` — read scripted input lines from an open file descriptor instead of `/dev/tty` (used by `tests/test-pin-vault.sh`).
-- `PIN_VAULT_KEY_FD` — read arrow-key navigation bytes from an open file descriptor in tests.
+## Compile-Time `test-seams` Cargo Feature
+
+Automated tests compile with `--features test-seams` to enable deterministic speedups and failure injection:
+
+- `PIN_VAULT_TEST_ITER`: Valid base-10 integer in `1000..600000` lowers legacy PBKDF2 iterations and selects fast Argon2id (`1024 KiB`, `t=1`, `p=1`).
+- `PIN_VAULT_TEST_KDF=fast`: Selects fast Argon2id (`1024 KiB`, `t=1`, `p=1`) for test vaults.
+- `PIN_VAULT_TEST_FAULT`: Injects simulated I/O failures mid-`store`, mid-`repin`, and mid-`migrate` to verify atomic rollback.
+
+Release binaries omit `test-seams` at compile time and ignore `PIN_VAULT_TEST_ITER`, `PIN_VAULT_TEST_KDF`, and `PIN_VAULT_TEST_FAULT`.

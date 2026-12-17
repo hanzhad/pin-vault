@@ -1,0 +1,2584 @@
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use pin_vault_core::crypto::validate_note;
+use pin_vault_core::delivery::{deliver_secret, tokenize_receiver, validate_receiver_argv};
+use pin_vault_core::meta::{
+    normalize_tags, validate_description, validate_kind, validate_non_empty_label, validate_tag,
+    EntryFormat, EntryMetadata, MetaStore, VaultEntryInfo,
+};
+use pin_vault_core::{
+    decrypt_entry, encrypt_and_store_entry, migrate_entries, remove_entry, repin_all,
+    resolve_vault_dir, validate_entry_name, verify_pin_any, CoreError, DecryptedRecord, ExitCode,
+    OuterLayer, PinBuffer, SecretBytes,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+/// Duration before a viewed secret or copied clipboard entry is cleared.
+pub const SECRET_AUTO_CLEAR_DURATION: Duration = Duration::from_secs(30);
+
+/// Duration for displaying the empty-vault notice in `--unlock-on-logon` mode.
+pub const LOGON_EMPTY_NOTICE_DURATION: Duration = Duration::from_millis(1500);
+
+/// Minimum required character count for a newly created PIN.
+pub const MIN_NEW_PIN_CHARS: usize = 6;
+
+/// Delivery seam allowing headless unit tests to observe secret delivery without spawning processes.
+pub trait SecretDeliverer {
+    fn deliver(
+        &self,
+        entry_name: &str,
+        argv: &[String],
+        secret: &SecretBytes,
+    ) -> Result<(), CoreError>;
+}
+
+/// Production secret deliverer backed by `pin_vault_core::delivery::deliver_secret`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CoreSecretDeliverer;
+
+impl SecretDeliverer for CoreSecretDeliverer {
+    fn deliver(
+        &self,
+        entry_name: &str,
+        argv: &[String],
+        secret: &SecretBytes,
+    ) -> Result<(), CoreError> {
+        deliver_secret(entry_name, argv, secret)
+    }
+}
+
+/// Severity of the transient status banner in the manager UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerKind {
+    Info,
+    Success,
+    Error,
+}
+
+/// Transient feedback banner shown in the manager window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusBanner {
+    pub kind: BannerKind,
+    pub message: String,
+}
+
+impl StatusBanner {
+    pub fn info(message: impl Into<String>) -> Self {
+        Self {
+            kind: BannerKind::Info,
+            message: message.into(),
+        }
+    }
+
+    pub fn success(message: impl Into<String>) -> Self {
+        Self {
+            kind: BannerKind::Success,
+            message: message.into(),
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            kind: BannerKind::Error,
+            message: message.into(),
+        }
+    }
+}
+
+/// Outcome for one entry during an unlock batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryUnlockOutcome {
+    Delivered,
+    SkippedNoReceiver,
+    Failed(String),
+}
+
+/// Per-entry delivery result displayed after unlock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryUnlockStatus {
+    pub name: String,
+    pub outcome: EntryUnlockOutcome,
+}
+
+/// Summary of an unlock operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnlockReport {
+    pub results: Vec<EntryUnlockStatus>,
+}
+
+impl UnlockReport {
+    pub fn failure_count(&self) -> usize {
+        self.results
+            .iter()
+            .filter(|r| matches!(r.outcome, EntryUnlockOutcome::Failed(_)))
+            .count()
+    }
+
+    pub fn delivered_count(&self) -> usize {
+        self.results
+            .iter()
+            .filter(|r| matches!(r.outcome, EntryUnlockOutcome::Delivered))
+            .count()
+    }
+
+    pub fn skipped_count(&self) -> usize {
+        self.results
+            .iter()
+            .filter(|r| matches!(r.outcome, EntryUnlockOutcome::SkippedNoReceiver))
+            .count()
+    }
+}
+
+/// Target scope for an unlock prompt in the desktop manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnlockScope {
+    All,
+    Selected(String),
+    ByTag,
+}
+
+/// Decrypted secret held in zeroizing memory for the View Secret panel.
+pub struct ViewedSecretState {
+    pub entry_name: String,
+    pub format: EntryFormat,
+    pub secret_utf8: Option<Zeroizing<String>>,
+    pub secret_len: usize,
+    pub note: Zeroizing<String>,
+    pub receiver_count: usize,
+    pub revealed: bool,
+    pub expires_at: Instant,
+}
+
+impl ViewedSecretState {
+    fn from_record(entry_name: String, rec: DecryptedRecord, now: Instant) -> Self {
+        let secret_len = rec.secret.len();
+        let secret_utf8 = std::str::from_utf8(rec.secret.as_bytes()).ok().map(|s| {
+            let mut z = Zeroizing::new(String::with_capacity(s.len()));
+            z.push_str(s);
+            z
+        });
+        let mut note = Zeroizing::new(String::with_capacity(rec.note.len()));
+        note.push_str(rec.note.as_str());
+        let receiver_count = rec.receiver_argv.len();
+        Self {
+            entry_name,
+            format: rec.format,
+            secret_utf8,
+            secret_len,
+            note,
+            receiver_count,
+            revealed: false,
+            expires_at: now + SECRET_AUTO_CLEAR_DURATION,
+        }
+    }
+
+    /// Return remaining seconds until automatic secret clearance.
+    pub fn remaining_secs(&self, now: Instant) -> u64 {
+        self.expires_at.saturating_duration_since(now).as_secs()
+    }
+
+    /// Zeroize sensitive strings explicitly.
+    pub fn clear_secrets(&mut self) {
+        if let Some(ref mut s) = self.secret_utf8 {
+            s.zeroize();
+        }
+        self.secret_utf8 = None;
+        self.note.zeroize();
+        self.revealed = false;
+    }
+}
+
+impl Drop for ViewedSecretState {
+    fn drop(&mut self) {
+        self.clear_secrets();
+    }
+}
+
+/// Step in a two-step modal dialog that separates entry fields from the vault PIN prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogStep {
+    Form,
+    Pin,
+}
+
+/// Form state for adding a new vault entry.
+pub struct AddEntryForm {
+    pub step: DialogStep,
+    pub name: String,
+    pub secret: Zeroizing<String>,
+    pub receiver: String,
+    pub note: Zeroizing<String>,
+    pub kind: String,
+    pub description: String,
+    pub tags_csv: String,
+    pub expects: String,
+    pub receiver_target: String,
+    pub pin: Zeroizing<String>,
+    pub confirm_pin: Zeroizing<String>,
+    pub error: Option<String>,
+}
+
+impl AddEntryForm {
+    pub fn new() -> Self {
+        Self {
+            step: DialogStep::Form,
+            name: String::new(),
+            secret: Zeroizing::new(String::new()),
+            receiver: String::new(),
+            note: Zeroizing::new(String::new()),
+            kind: String::new(),
+            description: String::new(),
+            tags_csv: String::new(),
+            expects: String::new(),
+            receiver_target: String::new(),
+            pin: Zeroizing::new(String::new()),
+            confirm_pin: Zeroizing::new(String::new()),
+            error: None,
+        }
+    }
+
+    pub fn clear_pins(&mut self) {
+        self.pin.zeroize();
+        self.confirm_pin.zeroize();
+    }
+
+    pub fn zeroize_sensitive(&mut self) {
+        self.secret.zeroize();
+        self.note.zeroize();
+        self.clear_pins();
+    }
+}
+
+impl Default for AddEntryForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for AddEntryForm {
+    fn drop(&mut self) {
+        self.zeroize_sensitive();
+    }
+}
+
+/// Form state for updating an existing vault entry.
+pub struct UpdateEntryForm {
+    pub step: DialogStep,
+    pub entry_name: String,
+    pub replace_secret: bool,
+    pub secret: Zeroizing<String>,
+    pub replace_receiver: bool,
+    pub receiver: String,
+    pub replace_note: bool,
+    pub note: Zeroizing<String>,
+    pub kind: String,
+    pub description: String,
+    pub tags_csv: String,
+    pub expects: String,
+    pub receiver_target: String,
+    pub pin: Zeroizing<String>,
+    pub error: Option<String>,
+}
+
+impl UpdateEntryForm {
+    pub fn from_entry(info: &VaultEntryInfo) -> Self {
+        Self {
+            step: DialogStep::Form,
+            entry_name: info.name.clone(),
+            replace_secret: false,
+            secret: Zeroizing::new(String::new()),
+            replace_receiver: false,
+            receiver: String::new(),
+            replace_note: false,
+            note: Zeroizing::new(String::new()),
+            kind: info.kind.clone().unwrap_or_default(),
+            description: info.description.clone().unwrap_or_default(),
+            tags_csv: info.tags.join(", "),
+            expects: info.expects.clone().unwrap_or_default(),
+            receiver_target: info.receiver_target.clone().unwrap_or_default(),
+            pin: Zeroizing::new(String::new()),
+            error: None,
+        }
+    }
+
+    pub fn clear_pins(&mut self) {
+        self.pin.zeroize();
+    }
+
+    pub fn zeroize_sensitive(&mut self) {
+        self.secret.zeroize();
+        self.note.zeroize();
+        self.clear_pins();
+    }
+}
+
+impl Drop for UpdateEntryForm {
+    fn drop(&mut self) {
+        self.zeroize_sensitive();
+    }
+}
+
+/// Active modal dialog in the desktop vault manager.
+pub enum ActiveDialog {
+    None,
+    Unlock {
+        scope: UnlockScope,
+        tag_input: String,
+        pin: Zeroizing<String>,
+        error: Option<String>,
+    },
+    ViewSecretPrompt {
+        entry_name: String,
+        pin: Zeroizing<String>,
+        error: Option<String>,
+    },
+    AddEntry(AddEntryForm),
+    UpdateEntry(UpdateEntryForm),
+    RemoveEntry {
+        entry_name: String,
+        step: DialogStep,
+        pin: Zeroizing<String>,
+        confirmed: bool,
+        error: Option<String>,
+    },
+    Repin {
+        old_pin: Zeroizing<String>,
+        new_pin: Zeroizing<String>,
+        confirm_pin: Zeroizing<String>,
+        error: Option<String>,
+    },
+    Migrate {
+        pin: Zeroizing<String>,
+        error: Option<String>,
+    },
+}
+
+impl ActiveDialog {
+    /// Zeroize any PIN or secret strings held inside the active dialog.
+    pub fn zeroize_sensitive(&mut self) {
+        match self {
+            Self::None => {}
+            Self::Unlock { pin, .. }
+            | Self::ViewSecretPrompt { pin, .. }
+            | Self::RemoveEntry { pin, .. }
+            | Self::Migrate { pin, .. } => {
+                pin.zeroize();
+            }
+            Self::AddEntry(form) => form.zeroize_sensitive(),
+            Self::UpdateEntry(form) => form.zeroize_sensitive(),
+            Self::Repin {
+                old_pin,
+                new_pin,
+                confirm_pin,
+                ..
+            } => {
+                old_pin.zeroize();
+                new_pin.zeroize();
+                confirm_pin.zeroize();
+            }
+        }
+    }
+}
+
+fn optional_trimmed(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn parse_tags_csv(csv: &str) -> Result<Vec<String>, CoreError> {
+    let raw: Vec<String> = csv
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect();
+    normalize_tags(raw)
+}
+
+fn validate_metadata_inputs(
+    kind: &Option<String>,
+    description: &Option<String>,
+    tags: &[String],
+    expects: &Option<String>,
+    receiver_target: &Option<String>,
+) -> Result<(), CoreError> {
+    if let Some(ref k) = kind {
+        validate_kind(k)?;
+    }
+    if let Some(ref d) = description {
+        validate_description(d)?;
+    }
+    for t in tags {
+        validate_tag(t)?;
+    }
+    if let Some(ref e) = expects {
+        validate_non_empty_label(e, "expects")?;
+    }
+    if let Some(ref rt) = receiver_target {
+        validate_non_empty_label(rt, "receiver_target")?;
+    }
+    Ok(())
+}
+
+struct ValidatedAddEntry {
+    name: String,
+    secret: SecretBytes,
+    receiver_argv: Vec<String>,
+    note: Zeroizing<String>,
+    meta: EntryMetadata,
+}
+
+fn validate_add_entry_form(
+    vault_dir: &Path,
+    form: &AddEntryForm,
+) -> Result<ValidatedAddEntry, CoreError> {
+    let name = form.name.trim().to_string();
+    validate_entry_name(&name)?;
+    if vault_dir.join(format!("{name}.bin")).exists() {
+        return Err(CoreError::InvalidInput(format!(
+            "entry '{name}' already exists: use Update Entry instead"
+        )));
+    }
+
+    let secret_bytes = Zeroizing::new(form.secret.as_bytes().to_vec());
+    let secret = SecretBytes::from_zeroizing(secret_bytes)?;
+
+    let receiver_raw = form.receiver.trim();
+    let receiver_argv = if receiver_raw.is_empty() {
+        Vec::new()
+    } else {
+        let argv = tokenize_receiver(receiver_raw)?;
+        validate_receiver_argv(&argv)?;
+        argv
+    };
+
+    validate_note(form.note.as_str())?;
+    let kind = optional_trimmed(&form.kind);
+    let description = optional_trimmed(&form.description);
+    let tags = parse_tags_csv(&form.tags_csv)?;
+    let expects = optional_trimmed(&form.expects);
+    let receiver_target = optional_trimmed(&form.receiver_target);
+    validate_metadata_inputs(&kind, &description, &tags, &expects, &receiver_target)?;
+    let meta = EntryMetadata::new_v2(
+        !receiver_argv.is_empty(),
+        kind,
+        description,
+        tags,
+        expects,
+        receiver_target,
+    )?;
+
+    Ok(ValidatedAddEntry {
+        name,
+        secret,
+        receiver_argv,
+        note: form.note.clone(),
+        meta,
+    })
+}
+
+struct ValidatedUpdateEntry {
+    entry_name: String,
+    new_secret: Option<SecretBytes>,
+    new_receiver: Option<Vec<String>>,
+    replace_note: bool,
+    note: Zeroizing<String>,
+    kind: Option<String>,
+    description: Option<String>,
+    tags: Vec<String>,
+    expects: Option<String>,
+    receiver_target: Option<String>,
+}
+
+fn validate_update_entry_form(form: &UpdateEntryForm) -> Result<ValidatedUpdateEntry, CoreError> {
+    let new_secret = if form.replace_secret {
+        let secret_bytes = Zeroizing::new(form.secret.as_bytes().to_vec());
+        Some(SecretBytes::from_zeroizing(secret_bytes)?)
+    } else {
+        None
+    };
+
+    let receiver_raw = form.receiver.trim();
+    let new_receiver = if form.replace_receiver {
+        if receiver_raw.is_empty() {
+            Some(Vec::new())
+        } else {
+            let argv = tokenize_receiver(receiver_raw)?;
+            validate_receiver_argv(&argv)?;
+            Some(argv)
+        }
+    } else {
+        None
+    };
+
+    if form.replace_note {
+        validate_note(form.note.as_str())?;
+    }
+
+    let kind = optional_trimmed(&form.kind);
+    let description = optional_trimmed(&form.description);
+    let tags = parse_tags_csv(&form.tags_csv)?;
+    let expects = optional_trimmed(&form.expects);
+    let receiver_target = optional_trimmed(&form.receiver_target);
+    validate_metadata_inputs(&kind, &description, &tags, &expects, &receiver_target)?;
+
+    Ok(ValidatedUpdateEntry {
+        entry_name: form.entry_name.clone(),
+        new_secret,
+        new_receiver,
+        replace_note: form.replace_note,
+        note: form.note.clone(),
+        kind,
+        description,
+        tags,
+        expects,
+        receiver_target,
+    })
+}
+
+/// Resolve the vault directory from `--vault` or `resolve_vault_dir`.
+pub fn resolve_gui_vault_dir(
+    vault_override: Option<&Path>,
+    wsl_distro: Option<&str>,
+) -> Result<PathBuf, CoreError> {
+    if let Some(path) = vault_override {
+        return Ok(path.to_path_buf());
+    }
+    resolve_vault_dir(wsl_distro)
+}
+
+/// Headless-testable state machine for Mode 1 (Desktop Vault Manager).
+pub struct VaultUiState {
+    pub vault_dir: PathBuf,
+    pub entries: Vec<VaultEntryInfo>,
+    pub search_text: String,
+    pub tag_filter: Option<String>,
+    pub kind_filter: Option<String>,
+    pub selected_entry: Option<String>,
+    pub status_banner: Option<StatusBanner>,
+    pub unlock_report: Option<UnlockReport>,
+    pub viewed_secret: Option<ViewedSecretState>,
+    pub clipboard_dirty: bool,
+    pub clipboard_clear_at: Option<Instant>,
+    pub pending_clipboard_wipe: bool,
+    pub clipboard_wipe_count: usize,
+    pub active_dialog: ActiveDialog,
+}
+
+impl VaultUiState {
+    /// Create manager state and load non-secret entry metadata without prompting for a PIN.
+    pub fn load(vault_dir: PathBuf) -> Result<Self, CoreError> {
+        let mut state = Self {
+            vault_dir,
+            entries: Vec::new(),
+            search_text: String::new(),
+            tag_filter: None,
+            kind_filter: None,
+            selected_entry: None,
+            status_banner: None,
+            unlock_report: None,
+            viewed_secret: None,
+            clipboard_dirty: false,
+            clipboard_clear_at: None,
+            pending_clipboard_wipe: false,
+            clipboard_wipe_count: 0,
+            active_dialog: ActiveDialog::None,
+        };
+        state.refresh()?;
+        Ok(state)
+    }
+
+    /// Reload entry metadata from disk without invoking any outer layer or PIN prompt.
+    pub fn refresh(&mut self) -> Result<(), CoreError> {
+        self.entries = MetaStore::list_entries(&self.vault_dir)?;
+        if let Some(ref selected) = self.selected_entry {
+            if !self.entries.iter().any(|e| &e.name == selected) {
+                self.selected_entry = None;
+            }
+        }
+        if self.selected_entry.is_none() {
+            self.selected_entry = self.entries.first().map(|e| e.name.clone());
+        }
+        Ok(())
+    }
+
+    /// Count legacy or unparsed entries shown in the vault summary.
+    pub fn legacy_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.is_legacy()).count()
+    }
+
+    /// Return distinct ASCII-sorted tags across all loaded entries.
+    pub fn available_tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = self
+            .entries
+            .iter()
+            .flat_map(|e| e.tags.iter().cloned())
+            .collect();
+        tags.sort();
+        tags.dedup();
+        tags
+    }
+
+    /// Return distinct ASCII-sorted kinds across all loaded entries.
+    pub fn available_kinds(&self) -> Vec<String> {
+        let mut kinds: Vec<String> = self
+            .entries
+            .iter()
+            .filter_map(|e| e.kind.clone())
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        kinds
+    }
+
+    /// Return entries matching the active search text, tag filter, and kind filter.
+    pub fn filtered_entries(&self) -> Vec<&VaultEntryInfo> {
+        let query = self.search_text.trim().to_ascii_lowercase();
+        self.entries
+            .iter()
+            .filter(|entry| {
+                if let Some(ref tag) = self.tag_filter {
+                    if !entry.tags.iter().any(|t| t == tag) {
+                        return false;
+                    }
+                }
+                if let Some(ref kind) = self.kind_filter {
+                    if entry.kind.as_deref() != Some(kind.as_str()) {
+                        return false;
+                    }
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                let in_name = entry.name.to_ascii_lowercase().contains(&query);
+                let in_desc = entry
+                    .description
+                    .as_deref()
+                    .is_some_and(|d| d.to_ascii_lowercase().contains(&query));
+                let in_kind = entry
+                    .kind
+                    .as_deref()
+                    .is_some_and(|k| k.to_ascii_lowercase().contains(&query));
+                let in_expects = entry
+                    .expects
+                    .as_deref()
+                    .is_some_and(|e| e.to_ascii_lowercase().contains(&query));
+                let in_target = entry
+                    .receiver_target
+                    .as_deref()
+                    .is_some_and(|rt| rt.to_ascii_lowercase().contains(&query));
+                let in_tags = entry
+                    .tags
+                    .iter()
+                    .any(|t| t.to_ascii_lowercase().contains(&query));
+                in_name || in_desc || in_kind || in_expects || in_target || in_tags
+            })
+            .collect()
+    }
+
+    /// Return the currently selected entry metadata, if any.
+    pub fn selected_entry_info(&self) -> Option<&VaultEntryInfo> {
+        let name = self.selected_entry.as_deref()?;
+        self.entries.iter().find(|e| e.name == name)
+    }
+
+    /// Select an entry by name (or clear selection).
+    pub fn select_entry(&mut self, name: Option<String>) {
+        self.selected_entry = name;
+    }
+
+    /// Close and zeroize the active dialog.
+    pub fn close_dialog(&mut self) {
+        self.active_dialog.zeroize_sensitive();
+        self.active_dialog = ActiveDialog::None;
+    }
+
+    /// Open the Unlock dialog for the requested scope.
+    pub fn open_unlock_dialog(&mut self, scope: UnlockScope) {
+        self.close_dialog();
+        let default_tag = if matches!(scope, UnlockScope::ByTag) {
+            self.tag_filter.clone().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        self.active_dialog = ActiveDialog::Unlock {
+            scope,
+            tag_input: default_tag,
+            pin: Zeroizing::new(String::new()),
+            error: None,
+        };
+    }
+
+    /// Open the View Secret PIN prompt for the selected entry.
+    pub fn open_view_secret_prompt(&mut self) {
+        let Some(name) = self.selected_entry.clone() else {
+            self.status_banner = Some(StatusBanner::error("Select an entry first."));
+            return;
+        };
+        self.close_dialog();
+        self.active_dialog = ActiveDialog::ViewSecretPrompt {
+            entry_name: name,
+            pin: Zeroizing::new(String::new()),
+            error: None,
+        };
+    }
+
+    /// Open the Add Entry dialog.
+    pub fn open_add_dialog(&mut self) {
+        self.close_dialog();
+        self.active_dialog = ActiveDialog::AddEntry(AddEntryForm::new());
+    }
+
+    /// Open the Update Entry dialog for the selected entry.
+    pub fn open_update_dialog(&mut self) {
+        let Some(info) = self.selected_entry_info().cloned() else {
+            self.status_banner = Some(StatusBanner::error("Select an entry first."));
+            return;
+        };
+        self.close_dialog();
+        self.active_dialog = ActiveDialog::UpdateEntry(UpdateEntryForm::from_entry(&info));
+    }
+
+    /// Open the Remove Entry dialog for the selected entry.
+    pub fn open_remove_dialog(&mut self) {
+        let Some(name) = self.selected_entry.clone() else {
+            self.status_banner = Some(StatusBanner::error("Select an entry first."));
+            return;
+        };
+        self.close_dialog();
+        self.active_dialog = ActiveDialog::RemoveEntry {
+            entry_name: name,
+            step: DialogStep::Form,
+            pin: Zeroizing::new(String::new()),
+            confirmed: false,
+            error: None,
+        };
+    }
+
+    /// Open the Repin Vault dialog.
+    pub fn open_repin_dialog(&mut self) {
+        if self.entries.is_empty() {
+            self.status_banner = Some(StatusBanner::error("Vault is empty."));
+            return;
+        }
+        self.close_dialog();
+        self.active_dialog = ActiveDialog::Repin {
+            old_pin: Zeroizing::new(String::new()),
+            new_pin: Zeroizing::new(String::new()),
+            confirm_pin: Zeroizing::new(String::new()),
+            error: None,
+        };
+    }
+
+    /// Open the Migrate Legacy Entries dialog.
+    pub fn open_migrate_dialog(&mut self) {
+        if self.entries.is_empty() {
+            self.status_banner = Some(StatusBanner::error("Vault is empty."));
+            return;
+        }
+        self.close_dialog();
+        self.active_dialog = ActiveDialog::Migrate {
+            pin: Zeroizing::new(String::new()),
+            error: None,
+        };
+    }
+
+    /// Submit the active Unlock dialog.
+    pub fn submit_unlock_dialog(
+        &mut self,
+        outer: &dyn OuterLayer,
+        deliverer: &dyn SecretDeliverer,
+    ) -> Result<(), CoreError> {
+        let (scope, tag_input, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::Unlock {
+                scope,
+                tag_input,
+                pin,
+                error,
+            } => {
+                *error = None;
+                (scope.clone(), tag_input.trim().to_string(), std::mem::take(&mut *pin))
+            }
+            _ => return Ok(()),
+        };
+
+        if pin_text.is_empty() {
+            if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                *error = Some("Enter a PIN.".into());
+            }
+            return Err(CoreError::AuthFailed("no PIN given".into()));
+        }
+
+        let target_names: Vec<String> = match scope {
+            UnlockScope::All => self.entries.iter().map(|e| e.name.clone()).collect(),
+            UnlockScope::Selected(ref name) => vec![name.clone()],
+            UnlockScope::ByTag => {
+                if let Err(err) = validate_tag(&tag_input) {
+                    if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                        *error = Some(err.to_string());
+                    }
+                    return Err(err);
+                }
+                self.entries
+                    .iter()
+                    .filter(|e| e.tags.iter().any(|t| t == &tag_input))
+                    .map(|e| e.name.clone())
+                    .collect()
+            }
+        };
+
+        if target_names.is_empty() {
+            let msg = "No matching entries to unlock.".to_string();
+            if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                *error = Some(msg.clone());
+            }
+            return Err(CoreError::NotFound(msg));
+        }
+
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+
+        let res = self.execute_unlock(&target_names, &pin, outer, deliverer);
+        drop(pin);
+
+        match res {
+            Ok(report) => {
+                let failures = report.failure_count();
+                let delivered = report.delivered_count();
+                let skipped = report.skipped_count();
+                self.unlock_report = Some(report);
+                self.close_dialog();
+                if failures > 0 {
+                    self.status_banner = Some(StatusBanner::error(format!(
+                        "Unlock completed with {failures} failure(s) ({delivered} delivered, {skipped} skipped)."
+                    )));
+                    Err(CoreError::ExecutionErrorSummary(failures))
+                } else {
+                    self.status_banner = Some(StatusBanner::success(format!(
+                        "Unlocked {delivered} entry(s), skipped {skipped} without receiver."
+                    )));
+                    Ok(())
+                }
+            }
+            Err(err) => {
+                if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                    *error = Some(err.to_string());
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn execute_unlock(
+        &self,
+        target_names: &[String],
+        pin: &PinBuffer,
+        outer: &dyn OuterLayer,
+        deliverer: &dyn SecretDeliverer,
+    ) -> Result<UnlockReport, CoreError> {
+        let mut results = Vec::with_capacity(target_names.len());
+        let mut any_decrypted = false;
+
+        for name in target_names {
+            match decrypt_entry(&self.vault_dir, name, pin, outer) {
+                Ok(rec) => {
+                    any_decrypted = true;
+                    if rec.receiver_argv.is_empty() {
+                        results.push(EntryUnlockStatus {
+                            name: name.clone(),
+                            outcome: EntryUnlockOutcome::SkippedNoReceiver,
+                        });
+                    } else {
+                        match deliverer.deliver(name, &rec.receiver_argv, &rec.secret) {
+                            Ok(()) => results.push(EntryUnlockStatus {
+                                name: name.clone(),
+                                outcome: EntryUnlockOutcome::Delivered,
+                            }),
+                            Err(err) => results.push(EntryUnlockStatus {
+                                name: name.clone(),
+                                outcome: EntryUnlockOutcome::Failed(err.to_string()),
+                            }),
+                        }
+                    }
+                }
+                Err(err @ CoreError::OuterLayer(_)) => return Err(err),
+                Err(err @ CoreError::AuthFailed(_)) if !any_decrypted => return Err(err),
+                Err(err) => {
+                    results.push(EntryUnlockStatus {
+                        name: name.clone(),
+                        outcome: EntryUnlockOutcome::Failed(err.to_string()),
+                    });
+                }
+            }
+        }
+
+        Ok(UnlockReport { results })
+    }
+
+    /// Decrypt the selected entry for masked viewing and start the 30-second auto-clear timer.
+    pub fn submit_view_secret_prompt(
+        &mut self,
+        outer: &dyn OuterLayer,
+        now: Instant,
+    ) -> Result<(), CoreError> {
+        let (entry_name, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::ViewSecretPrompt {
+                entry_name,
+                pin,
+                error,
+            } => {
+                *error = None;
+                (entry_name.clone(), std::mem::take(&mut *pin))
+            }
+            _ => return Ok(()),
+        };
+
+        if pin_text.is_empty() {
+            if let ActiveDialog::ViewSecretPrompt { error, .. } = &mut self.active_dialog {
+                *error = Some("Enter a PIN.".into());
+            }
+            return Err(CoreError::AuthFailed("no PIN given".into()));
+        }
+
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+
+        let rec_res = decrypt_entry(&self.vault_dir, &entry_name, &pin, outer);
+        drop(pin);
+
+        match rec_res {
+            Ok(rec) => {
+                self.clear_viewed_secret();
+                self.viewed_secret = Some(ViewedSecretState::from_record(
+                    entry_name.clone(),
+                    rec,
+                    now,
+                ));
+                self.close_dialog();
+                self.status_banner = Some(StatusBanner::info(format!(
+                    "Decrypted '{entry_name}' (masked). Auto-clears in 30 seconds."
+                )));
+                Ok(())
+            }
+            Err(err) => {
+                if let ActiveDialog::ViewSecretPrompt { error, .. } = &mut self.active_dialog {
+                    *error = Some(err.to_string());
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Toggle masked/revealed state for the active viewed secret and reset its 30s deadline on reveal.
+    pub fn toggle_reveal_secret(&mut self, now: Instant) {
+        if let Some(ref mut view) = self.viewed_secret {
+            view.revealed = !view.revealed;
+            if view.revealed {
+                view.expires_at = now + SECRET_AUTO_CLEAR_DURATION;
+            }
+        }
+    }
+
+    /// Copy the viewed UTF-8 secret to clipboard and schedule a 30-second clipboard clear.
+    pub fn copy_viewed_secret(&mut self, now: Instant) -> Option<String> {
+        let view = self.viewed_secret.as_ref()?;
+        let Some(ref text) = view.secret_utf8 else {
+            self.status_banner = Some(StatusBanner::error(
+                "Binary secret cannot be copied as UTF-8 text.",
+            ));
+            return None;
+        };
+        self.clipboard_dirty = true;
+        self.clipboard_clear_at = Some(now + SECRET_AUTO_CLEAR_DURATION);
+        self.status_banner = Some(StatusBanner::info(
+            "Secret copied to clipboard. Clipboard clears in 30 seconds.",
+        ));
+        Some((**text).clone())
+    }
+
+    /// Clear and zeroize the viewed secret immediately.
+    pub fn clear_viewed_secret(&mut self) {
+        if let Some(mut view) = self.viewed_secret.take() {
+            view.clear_secrets();
+        }
+    }
+
+    fn request_clipboard_wipe(&mut self) {
+        self.clipboard_dirty = false;
+        self.clipboard_clear_at = None;
+        self.pending_clipboard_wipe = true;
+        self.clipboard_wipe_count += 1;
+    }
+
+    /// Consume the pending clipboard-wipe request so the UI can clear the OS clipboard.
+    pub fn take_clipboard_wipe_request(&mut self) -> bool {
+        let pending = self.pending_clipboard_wipe;
+        self.pending_clipboard_wipe = false;
+        pending
+    }
+
+    /// Advance time-based auto-clear deadlines for viewed secrets and clipboard contents.
+    pub fn tick(&mut self, now: Instant) {
+        let secret_expired = self
+            .viewed_secret
+            .as_ref()
+            .is_some_and(|v| now >= v.expires_at);
+        if secret_expired {
+            self.clear_viewed_secret();
+            self.status_banner = Some(StatusBanner::info(
+                "Viewed secret cleared after 30-second timeout.",
+            ));
+        }
+
+        if self.clipboard_dirty
+            && self.clipboard_clear_at.is_some_and(|deadline| now >= deadline)
+        {
+            self.request_clipboard_wipe();
+            self.status_banner = Some(StatusBanner::info(
+                "Clipboard cleared after 30-second timeout.",
+            ));
+        }
+    }
+
+    /// Return true when a countdown timer is active and needs periodic repainting.
+    pub fn has_active_timers(&self) -> bool {
+        self.viewed_secret.is_some() || self.clipboard_dirty
+    }
+
+    /// Zeroize all secrets/PINs and request clipboard wipe if any secret was copied.
+    pub fn on_exit(&mut self) {
+        self.clear_viewed_secret();
+        self.close_dialog();
+        if self.clipboard_dirty {
+            self.request_clipboard_wipe();
+        }
+    }
+
+    /// Validate Step 1 fields of the Add Entry dialog and advance to the vault PIN step.
+    pub fn advance_add_entry(&mut self) -> Result<(), CoreError> {
+        let res = match &mut self.active_dialog {
+            ActiveDialog::AddEntry(form) => {
+                form.error = None;
+                validate_add_entry_form(&self.vault_dir, form).map(|_| ())
+            }
+            _ => return Ok(()),
+        };
+        if let ActiveDialog::AddEntry(ref mut form) = self.active_dialog {
+            match res {
+                Ok(()) => {
+                    form.clear_pins();
+                    form.error = None;
+                    form.step = DialogStep::Pin;
+                }
+                Err(ref err) => {
+                    form.error = Some(err.to_string());
+                }
+            }
+        }
+        res
+    }
+
+    /// Return from the PIN step to Step 1 of Add Entry, preserving form fields and zeroizing PINs.
+    pub fn back_add_entry(&mut self) {
+        if let ActiveDialog::AddEntry(ref mut form) = self.active_dialog {
+            form.clear_pins();
+            form.error = None;
+            form.step = DialogStep::Form;
+        }
+    }
+
+    /// Validate and store a new entry from Step 2 of the Add Entry dialog.
+    pub fn submit_add_entry(&mut self, outer: &dyn OuterLayer) -> Result<(), CoreError> {
+        let res = self.try_add_entry(outer);
+        if let Err(ref err) = res {
+            if let ActiveDialog::AddEntry(ref mut form) = self.active_dialog {
+                form.clear_pins();
+                form.error = Some(err.to_string());
+            }
+        }
+        res
+    }
+
+    fn try_add_entry(&mut self, outer: &dyn OuterLayer) -> Result<(), CoreError> {
+        let (validated, pin_text, confirm_text) = match &mut self.active_dialog {
+            ActiveDialog::AddEntry(form) => {
+                form.error = None;
+                if form.step != DialogStep::Pin {
+                    return Err(CoreError::InvalidInput(
+                        "complete entry fields before submitting PIN".into(),
+                    ));
+                }
+                let pin_text = std::mem::take(&mut form.pin);
+                let confirm_text = std::mem::take(&mut form.confirm_pin);
+                let validated = validate_add_entry_form(&self.vault_dir, form)?;
+                (validated, pin_text, confirm_text)
+            }
+            _ => return Ok(()),
+        };
+
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        let confirm = PinBuffer::from_string((*confirm_text).clone());
+        drop(pin_text);
+        drop(confirm_text);
+
+        if pin.is_empty() {
+            return Err(CoreError::AuthFailed("no PIN given".into()));
+        }
+
+        let existing_names: Vec<String> = self.entries.iter().map(|e| e.name.clone()).collect();
+        if existing_names.is_empty() {
+            if pin.char_count()? < MIN_NEW_PIN_CHARS {
+                return Err(CoreError::InvalidInput(format!(
+                    "PIN must be at least {MIN_NEW_PIN_CHARS} characters"
+                )));
+            }
+            if pin != confirm {
+                return Err(CoreError::InvalidInput("PIN confirmation does not match".into()));
+            }
+        } else {
+            let _ = verify_pin_any(&self.vault_dir, &existing_names, &pin, outer)?;
+        }
+
+        encrypt_and_store_entry(
+            &self.vault_dir,
+            &validated.name,
+            &pin,
+            &validated.receiver_argv,
+            &validated.secret,
+            validated.note.as_str(),
+            &validated.meta,
+            outer,
+        )?;
+
+        let name = validated.name;
+        self.close_dialog();
+        self.refresh()?;
+        self.selected_entry = Some(name.clone());
+        self.status_banner = Some(StatusBanner::success(format!("Added entry '{name}'.")));
+        Ok(())
+    }
+
+    /// Validate Step 1 fields of the Update Entry dialog and advance to the vault PIN step.
+    pub fn advance_update_entry(&mut self) -> Result<(), CoreError> {
+        let res = match &mut self.active_dialog {
+            ActiveDialog::UpdateEntry(form) => {
+                form.error = None;
+                validate_update_entry_form(form).map(|_| ())
+            }
+            _ => return Ok(()),
+        };
+        if let ActiveDialog::UpdateEntry(ref mut form) = self.active_dialog {
+            match res {
+                Ok(()) => {
+                    form.clear_pins();
+                    form.error = None;
+                    form.step = DialogStep::Pin;
+                }
+                Err(ref err) => {
+                    form.error = Some(err.to_string());
+                }
+            }
+        }
+        res
+    }
+
+    /// Return from the PIN step to Step 1 of Update Entry, preserving form fields and zeroizing PIN.
+    pub fn back_update_entry(&mut self) {
+        if let ActiveDialog::UpdateEntry(ref mut form) = self.active_dialog {
+            form.clear_pins();
+            form.error = None;
+            form.step = DialogStep::Form;
+        }
+    }
+
+    /// Validate and update an existing entry from Step 2 of the Update Entry dialog.
+    pub fn submit_update_entry(&mut self, outer: &dyn OuterLayer) -> Result<(), CoreError> {
+        let res = self.try_update_entry(outer);
+        if let Err(ref err) = res {
+            if let ActiveDialog::UpdateEntry(ref mut form) = self.active_dialog {
+                form.clear_pins();
+                form.error = Some(err.to_string());
+            }
+        }
+        res
+    }
+
+    fn try_update_entry(&mut self, outer: &dyn OuterLayer) -> Result<(), CoreError> {
+        let (validated, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::UpdateEntry(form) => {
+                form.error = None;
+                if form.step != DialogStep::Pin {
+                    return Err(CoreError::InvalidInput(
+                        "complete entry fields before submitting PIN".into(),
+                    ));
+                }
+                let pin_text = std::mem::take(&mut form.pin);
+                let validated = validate_update_entry_form(form)?;
+                (validated, pin_text)
+            }
+            _ => return Ok(()),
+        };
+
+        if pin_text.is_empty() {
+            return Err(CoreError::AuthFailed("no PIN given".into()));
+        }
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+
+        let existing = decrypt_entry(&self.vault_dir, &validated.entry_name, &pin, outer)?;
+        let final_secret = validated.new_secret.unwrap_or_else(|| existing.secret.clone());
+        let final_receiver = validated
+            .new_receiver
+            .unwrap_or_else(|| existing.receiver_argv.clone());
+        let final_note = if validated.replace_note {
+            validated.note
+        } else {
+            let mut z = Zeroizing::new(String::with_capacity(existing.note.len()));
+            z.push_str(existing.note.as_str());
+            z
+        };
+
+        let meta = EntryMetadata::new_v2(
+            !final_receiver.is_empty(),
+            validated.kind,
+            validated.description,
+            validated.tags,
+            validated.expects,
+            validated.receiver_target,
+        )?;
+
+        encrypt_and_store_entry(
+            &self.vault_dir,
+            &validated.entry_name,
+            &pin,
+            &final_receiver,
+            &final_secret,
+            final_note.as_str(),
+            &meta,
+            outer,
+        )?;
+
+        let entry_name = validated.entry_name;
+        self.close_dialog();
+        self.refresh()?;
+        self.selected_entry = Some(entry_name.clone());
+        self.status_banner = Some(StatusBanner::success(format!("Updated entry '{entry_name}'.")));
+        Ok(())
+    }
+
+    /// Require confirmation checkbox in Step 1 of Remove Entry and advance to the vault PIN step.
+    pub fn advance_remove_entry(&mut self) -> Result<(), CoreError> {
+        if let ActiveDialog::RemoveEntry {
+            step,
+            pin,
+            confirmed,
+            error,
+            ..
+        } = &mut self.active_dialog
+        {
+            *error = None;
+            if !*confirmed {
+                *error = Some("Check confirmation before removing this entry.".into());
+                return Err(CoreError::InvalidInput("removal not confirmed".into()));
+            }
+            pin.zeroize();
+            *step = DialogStep::Pin;
+        }
+        Ok(())
+    }
+
+    /// Return from the PIN step to Step 1 of Remove Entry, preserving confirmation and zeroizing PIN.
+    pub fn back_remove_entry(&mut self) {
+        if let ActiveDialog::RemoveEntry {
+            step,
+            pin,
+            error,
+            ..
+        } = &mut self.active_dialog
+        {
+            pin.zeroize();
+            *error = None;
+            *step = DialogStep::Form;
+        }
+    }
+
+    /// Validate and remove the selected entry from Step 2 of the Remove Entry dialog.
+    pub fn submit_remove_entry(&mut self, outer: &dyn OuterLayer) -> Result<(), CoreError> {
+        let (entry_name, step, confirmed, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::RemoveEntry {
+                entry_name,
+                step,
+                pin,
+                confirmed,
+                error,
+            } => {
+                *error = None;
+                (
+                    entry_name.clone(),
+                    *step,
+                    *confirmed,
+                    std::mem::take(&mut *pin),
+                )
+            }
+            _ => return Ok(()),
+        };
+
+        if step != DialogStep::Pin {
+            if let ActiveDialog::RemoveEntry { error, .. } = &mut self.active_dialog {
+                *error = Some("Confirm removal before entering PIN.".into());
+            }
+            return Err(CoreError::InvalidInput("removal not confirmed".into()));
+        }
+        if !confirmed {
+            if let ActiveDialog::RemoveEntry { error, .. } = &mut self.active_dialog {
+                *error = Some("Check confirmation before removing this entry.".into());
+            }
+            return Err(CoreError::InvalidInput("removal not confirmed".into()));
+        }
+        if pin_text.is_empty() {
+            if let ActiveDialog::RemoveEntry { error, .. } = &mut self.active_dialog {
+                *error = Some("Enter a PIN.".into());
+            }
+            return Err(CoreError::AuthFailed("no PIN given".into()));
+        }
+
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+
+        let res = remove_entry(&self.vault_dir, &entry_name, &pin, outer);
+        drop(pin);
+
+        match res {
+            Ok(()) => {
+                if self
+                    .viewed_secret
+                    .as_ref()
+                    .is_some_and(|v| v.entry_name == entry_name)
+                {
+                    self.clear_viewed_secret();
+                }
+                self.close_dialog();
+                self.refresh()?;
+                self.status_banner =
+                    Some(StatusBanner::success(format!("Removed entry '{entry_name}'.")));
+                Ok(())
+            }
+            Err(err) => {
+                if let ActiveDialog::RemoveEntry { error, .. } = &mut self.active_dialog {
+                    *error = Some(err.to_string());
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Validate and atomically re-encrypt all entries under a new PIN.
+    pub fn submit_repin(&mut self, outer: &dyn OuterLayer) -> Result<(), CoreError> {
+        let res = self.try_repin(outer);
+        if let Err(ref err) = res {
+            if let ActiveDialog::Repin {
+                old_pin,
+                new_pin,
+                confirm_pin,
+                error,
+            } = &mut self.active_dialog
+            {
+                old_pin.zeroize();
+                new_pin.zeroize();
+                confirm_pin.zeroize();
+                *error = Some(err.to_string());
+            }
+        }
+        res
+    }
+
+    fn try_repin(&mut self, outer: &dyn OuterLayer) -> Result<(), CoreError> {
+        let (old_text, new_text, confirm_text) = match &mut self.active_dialog {
+            ActiveDialog::Repin {
+                old_pin,
+                new_pin,
+                confirm_pin,
+                error,
+            } => {
+                *error = None;
+                (
+                    std::mem::take(&mut *old_pin),
+                    std::mem::take(&mut *new_pin),
+                    std::mem::take(&mut *confirm_pin),
+                )
+            }
+            _ => return Ok(()),
+        };
+
+        let old_pin = PinBuffer::from_string((*old_text).clone());
+        let new_pin = PinBuffer::from_string((*new_text).clone());
+        let confirm_pin = PinBuffer::from_string((*confirm_text).clone());
+        drop(old_text);
+        drop(new_text);
+        drop(confirm_text);
+
+        if old_pin.is_empty() {
+            return Err(CoreError::AuthFailed("no current PIN given".into()));
+        }
+        if new_pin.char_count()? < MIN_NEW_PIN_CHARS {
+            return Err(CoreError::InvalidInput(format!(
+                "new PIN must be at least {MIN_NEW_PIN_CHARS} characters"
+            )));
+        }
+        if new_pin != confirm_pin {
+            return Err(CoreError::InvalidInput(
+                "new PIN confirmation does not match".into(),
+            ));
+        }
+
+        let count = repin_all(&self.vault_dir, &old_pin, &new_pin, outer)?;
+        self.close_dialog();
+        self.refresh()?;
+        self.status_banner = Some(StatusBanner::success(format!(
+            "Re-encrypted {count} entry(s) with the new PIN."
+        )));
+        Ok(())
+    }
+
+    /// Migrate legacy `pin-vault1`/`2`/`3` entries to `pin-vault4`.
+    pub fn submit_migrate(&mut self, outer: &dyn OuterLayer) -> Result<(), CoreError> {
+        let pin_text = match &mut self.active_dialog {
+            ActiveDialog::Migrate { pin, error } => {
+                *error = None;
+                std::mem::take(&mut *pin)
+            }
+            _ => return Ok(()),
+        };
+
+        if pin_text.is_empty() {
+            if let ActiveDialog::Migrate { error, .. } = &mut self.active_dialog {
+                *error = Some("Enter a PIN.".into());
+            }
+            return Err(CoreError::AuthFailed("no PIN given".into()));
+        }
+
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+
+        let res = migrate_entries(&self.vault_dir, &[], &pin, outer);
+        drop(pin);
+
+        match res {
+            Ok(report) => {
+                self.close_dialog();
+                self.refresh()?;
+                self.status_banner = Some(StatusBanner::success(format!(
+                    "Migrated {} entry(s); skipped {} already on v2.",
+                    report.migrated, report.skipped
+                )));
+                Ok(())
+            }
+            Err(err) => {
+                if let ActiveDialog::Migrate { error, .. } = &mut self.active_dialog {
+                    *error = Some(err.to_string());
+                }
+                Err(err)
+            }
+        }
+    }
+}
+
+impl Drop for VaultUiState {
+    fn drop(&mut self) {
+        self.on_exit();
+    }
+}
+
+/// Helper extension on `CoreError` summary message inside GUI state (never changes `pin-vault-core`).
+trait CoreErrorExt {
+    #[allow(non_snake_case)]
+    fn ExecutionErrorSummary(failures: usize) -> CoreError;
+}
+
+impl CoreErrorExt for CoreError {
+    fn ExecutionErrorSummary(failures: usize) -> CoreError {
+        CoreError::Io(format!("{failures} receiver(s) failed during unlock"))
+    }
+}
+
+/// Outcome of the Mode 2 graphical PIN prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinPromptOutcome {
+    Submitted,
+    Cancelled,
+}
+
+/// Headless-testable state machine for Mode 2 (`--prompt-pin`).
+pub struct PinPromptState {
+    pub title: String,
+    pub entries: Option<usize>,
+    pub pin_input: Zeroizing<String>,
+    pub error: Option<String>,
+    pub outcome: Option<PinPromptOutcome>,
+    pub exit_code: i32,
+    pub should_close: bool,
+}
+
+impl PinPromptState {
+    pub fn new(title: String, entries: Option<usize>) -> Self {
+        Self {
+            title,
+            entries,
+            pin_input: Zeroizing::new(String::new()),
+            error: None,
+            outcome: None,
+            exit_code: ExitCode::AuthFailed.as_i32(),
+            should_close: false,
+        }
+    }
+
+    /// Submit entered PIN to `writer`, flush, and immediately zeroize the buffer.
+    pub fn submit(&mut self, writer: &mut dyn Write) -> bool {
+        if self.pin_input.is_empty() {
+            self.error = Some("Enter a PIN.".to_string());
+            return false;
+        }
+        let res = (|| -> std::io::Result<()> {
+            writer.write_all(self.pin_input.as_bytes())?;
+            writer.write_all(b"\n")?;
+            writer.flush()
+        })();
+        self.pin_input.zeroize();
+
+        match res {
+            Ok(()) => {
+                self.error = None;
+                self.outcome = Some(PinPromptOutcome::Submitted);
+                self.exit_code = ExitCode::Success.as_i32();
+                self.should_close = true;
+                true
+            }
+            Err(err) => {
+                self.error = Some(format!("Failed writing PIN to stdout: {err}"));
+                self.exit_code = ExitCode::ExecutionOrIo.as_i32();
+                false
+            }
+        }
+    }
+
+    /// Cancel prompt without writing to stdout and immediately zeroize the buffer.
+    pub fn cancel(&mut self) {
+        self.pin_input.zeroize();
+        if self.outcome.is_none() {
+            self.outcome = Some(PinPromptOutcome::Cancelled);
+            self.exit_code = ExitCode::AuthFailed.as_i32();
+        }
+        self.should_close = true;
+    }
+
+    /// Ensure buffers are zeroized and unresolved exits use code `77`.
+    pub fn on_exit(&mut self) {
+        self.pin_input.zeroize();
+        if self.outcome.is_none() {
+            self.outcome = Some(PinPromptOutcome::Cancelled);
+            self.exit_code = ExitCode::AuthFailed.as_i32();
+        }
+    }
+}
+
+impl Drop for PinPromptState {
+    fn drop(&mut self) {
+        self.pin_input.zeroize();
+    }
+}
+
+/// Phase of Mode 3 (`--unlock-on-logon`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogonPhase {
+    EmptyNotice {
+        started_at: Instant,
+    },
+    PromptPin {
+        attempts_used: u8,
+        max_attempts: u8,
+        error: Option<String>,
+    },
+    Error {
+        title: String,
+        message: String,
+        exit_code: i32,
+    },
+    Done,
+}
+
+/// Headless-testable state machine for Mode 3 (`--unlock-on-logon`).
+pub struct LogonState {
+    pub vault_dir: Option<PathBuf>,
+    pub entries: Vec<VaultEntryInfo>,
+    pub pin_input: Zeroizing<String>,
+    pub phase: LogonPhase,
+    pub exit_code: i32,
+    pub should_close: bool,
+}
+
+impl LogonState {
+    /// Initialize logon unlock state from a vault directory without prompting for PIN.
+    pub fn from_vault_result(vault_res: Result<PathBuf, CoreError>, now: Instant) -> Self {
+        match vault_res {
+            Err(err) => Self {
+                vault_dir: None,
+                entries: Vec::new(),
+                pin_input: Zeroizing::new(String::new()),
+                exit_code: err.exit_code().as_i32(),
+                phase: LogonPhase::Error {
+                    title: "Vault Error".to_string(),
+                    message: err.to_string(),
+                    exit_code: err.exit_code().as_i32(),
+                },
+                should_close: false,
+            },
+            Ok(dir) => match MetaStore::list_entries(&dir) {
+                Err(err) => Self {
+                    vault_dir: Some(dir),
+                    entries: Vec::new(),
+                    pin_input: Zeroizing::new(String::new()),
+                    exit_code: err.exit_code().as_i32(),
+                    phase: LogonPhase::Error {
+                        title: "Vault Read Error".to_string(),
+                        message: err.to_string(),
+                        exit_code: err.exit_code().as_i32(),
+                    },
+                    should_close: false,
+                },
+                Ok(entries) if entries.is_empty() => Self {
+                    vault_dir: Some(dir),
+                    entries,
+                    pin_input: Zeroizing::new(String::new()),
+                    phase: LogonPhase::EmptyNotice { started_at: now },
+                    exit_code: ExitCode::Success.as_i32(),
+                    should_close: false,
+                },
+                Ok(entries) => Self {
+                    vault_dir: Some(dir),
+                    entries,
+                    pin_input: Zeroizing::new(String::new()),
+                    phase: LogonPhase::PromptPin {
+                        attempts_used: 0,
+                        max_attempts: 3,
+                        error: None,
+                    },
+                    exit_code: ExitCode::AuthFailed.as_i32(),
+                    should_close: false,
+                },
+            },
+        }
+    }
+
+    /// Advance the empty-vault auto-close timer.
+    pub fn tick(&mut self, now: Instant) {
+        if let LogonPhase::EmptyNotice { started_at } = self.phase {
+            if now.saturating_duration_since(started_at) >= LOGON_EMPTY_NOTICE_DURATION {
+                self.phase = LogonPhase::Done;
+                self.exit_code = ExitCode::Success.as_i32();
+                self.should_close = true;
+            }
+        }
+    }
+
+    /// Submit entered PIN and unlock every entry in ASCII order.
+    pub fn submit_pin(&mut self, outer: &dyn OuterLayer, deliverer: &dyn SecretDeliverer) {
+        let (attempts_used, max_attempts) = match self.phase {
+            LogonPhase::PromptPin {
+                attempts_used,
+                max_attempts,
+                ..
+            } => (attempts_used, max_attempts),
+            _ => return,
+        };
+
+        if self.pin_input.is_empty() {
+            self.phase = LogonPhase::PromptPin {
+                attempts_used,
+                max_attempts,
+                error: Some("Enter a PIN.".to_string()),
+            };
+            return;
+        }
+
+        let pin_text = std::mem::take(&mut *self.pin_input);
+        let pin = PinBuffer::from_string(pin_text);
+        let Some(ref vault_dir) = self.vault_dir else {
+            return;
+        };
+
+        let mut any_decrypted = false;
+        let mut failures: Vec<String> = Vec::new();
+
+        for entry in &self.entries {
+            match decrypt_entry(vault_dir, &entry.name, &pin, outer) {
+                Ok(rec) => {
+                    any_decrypted = true;
+                    if !rec.receiver_argv.is_empty() {
+                        if let Err(err) = deliverer.deliver(&entry.name, &rec.receiver_argv, &rec.secret) {
+                            failures.push(format!("{}: {err}", entry.name));
+                        }
+                    }
+                }
+                Err(err @ CoreError::OuterLayer(_)) => {
+                    let code = err.exit_code().as_i32();
+                    self.exit_code = code;
+                    self.phase = LogonPhase::Error {
+                        title: "Outer Layer Failed".to_string(),
+                        message: err.to_string(),
+                        exit_code: code,
+                    };
+                    return;
+                }
+                Err(err @ CoreError::AuthFailed(_)) if !any_decrypted => {
+                    let next_attempt = attempts_used.saturating_add(1);
+                    if next_attempt < max_attempts {
+                        self.phase = LogonPhase::PromptPin {
+                            attempts_used: next_attempt,
+                            max_attempts,
+                            error: Some(format!(
+                                "Wrong PIN (attempt {next_attempt} of {max_attempts})."
+                            )),
+                        };
+                    } else {
+                        let code = err.exit_code().as_i32();
+                        self.exit_code = code;
+                        self.phase = LogonPhase::Error {
+                            title: "Unlock Failed".to_string(),
+                            message: format!(
+                                "Wrong PIN after {max_attempts} attempts: {err}"
+                            ),
+                            exit_code: code,
+                        };
+                    }
+                    return;
+                }
+                Err(err) => {
+                    failures.push(format!("{}: {err}", entry.name));
+                }
+            }
+        }
+
+        if failures.is_empty() {
+            self.exit_code = ExitCode::Success.as_i32();
+            self.phase = LogonPhase::Done;
+            self.should_close = true;
+        } else {
+            let code = ExitCode::ExecutionOrIo.as_i32();
+            self.exit_code = code;
+            self.phase = LogonPhase::Error {
+                title: "Unlock Errors".to_string(),
+                message: failures.join("\n"),
+                exit_code: code,
+            };
+        }
+    }
+
+    /// Dismiss an error or notice or cancel the PIN prompt.
+    pub fn dismiss_or_cancel(&mut self) {
+        self.pin_input.zeroize();
+        match &self.phase {
+            LogonPhase::EmptyNotice { .. } | LogonPhase::Done => {
+                self.exit_code = ExitCode::Success.as_i32();
+                self.phase = LogonPhase::Done;
+            }
+            LogonPhase::Error { exit_code, .. } => {
+                self.exit_code = *exit_code;
+            }
+            LogonPhase::PromptPin { .. } => {
+                self.exit_code = ExitCode::AuthFailed.as_i32();
+            }
+        }
+        self.should_close = true;
+    }
+
+    /// Zeroize PIN input on exit.
+    pub fn on_exit(&mut self) {
+        self.pin_input.zeroize();
+    }
+}
+
+impl Drop for LogonState {
+    fn drop(&mut self) {
+        self.pin_input.zeroize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::fs;
+    use std::sync::Mutex;
+
+    use pin_vault_core::legacy::encode_legacy_v3;
+    use pin_vault_core::storage::ensure_vault_dir;
+
+    struct XorMockOuter;
+
+    impl OuterLayer for XorMockOuter {
+        fn wrap(&self, data: &[u8]) -> Result<Vec<u8>, CoreError> {
+            Ok(data.iter().map(|b| b ^ 0x5A).collect())
+        }
+
+        fn unwrap(&self, data: &[u8]) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+            Ok(Zeroizing::new(data.iter().map(|b| b ^ 0x5A).collect()))
+        }
+
+        fn layer_name(&self) -> &'static str {
+            "xor-mock"
+        }
+    }
+
+    struct FailingOuter;
+
+    impl OuterLayer for FailingOuter {
+        fn wrap(&self, _data: &[u8]) -> Result<Vec<u8>, CoreError> {
+            Err(CoreError::OuterLayer("outer layer locked".into()))
+        }
+
+        fn unwrap(&self, _data: &[u8]) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+            Err(CoreError::OuterLayer("outer layer locked".into()))
+        }
+
+        fn layer_name(&self) -> &'static str {
+            "failing-mock"
+        }
+    }
+
+    type DeliveredItem = (String, Vec<String>, Vec<u8>);
+
+    #[derive(Default)]
+    struct MockDeliverer {
+        fail_for: Option<String>,
+        delivered: Mutex<Vec<DeliveredItem>>,
+    }
+
+    impl SecretDeliverer for MockDeliverer {
+        fn deliver(
+            &self,
+            entry_name: &str,
+            argv: &[String],
+            secret: &SecretBytes,
+        ) -> Result<(), CoreError> {
+            if self.fail_for.as_deref() == Some(entry_name) {
+                return Err(CoreError::ReceiverFailed {
+                    entry: entry_name.to_string(),
+                    code: Some(3),
+                });
+            }
+            self.delivered.lock().unwrap().push((
+                entry_name.to_string(),
+                argv.to_vec(),
+                secret.as_bytes().to_vec(),
+            ));
+            Ok(())
+        }
+    }
+
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn temp_vault(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pv-gui-{label}-{}-{nanos}", std::process::id()));
+        ensure_vault_dir(&dir).unwrap();
+        dir
+    }
+
+    fn sample_receiver() -> String {
+        #[cfg(windows)]
+        {
+            r"C:\Windows\System32\cmd.exe".to_string()
+        }
+        #[cfg(not(windows))]
+        {
+            "/bin/sh".to_string()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seed_entry(
+        dir: &Path,
+        name: &str,
+        pin: &str,
+        secret: &[u8],
+        argv: &[String],
+        note: &str,
+        kind: Option<&str>,
+        desc: Option<&str>,
+        tags: &[&str],
+    ) {
+        let pin_buf = PinBuffer::from_string(pin.to_string());
+        let sec = SecretBytes::new(secret.to_vec()).unwrap();
+        let meta = EntryMetadata::new_v2(
+            !argv.is_empty(),
+            kind.map(str::to_string),
+            desc.map(str::to_string),
+            tags.iter().map(|s| (*s).to_string()).collect(),
+            Some("token on stdin".into()),
+            Some("service".into()),
+        )
+        .unwrap();
+        encrypt_and_store_entry(dir, name, &pin_buf, argv, &sec, note, &meta, &XorMockOuter).unwrap();
+    }
+
+    #[test]
+    fn filtering_and_selection_work_without_pin() {
+        let dir = temp_vault("filter");
+        seed_entry(
+            &dir,
+            "alpha",
+            "pin-1234",
+            b"sec-a",
+            &[sample_receiver()],
+            "note a",
+            Some("token"),
+            Some("GitHub runner"),
+            &["ci", "github"],
+        );
+        seed_entry(
+            &dir,
+            "beta",
+            "pin-1234",
+            b"sec-b",
+            &[],
+            "",
+            Some("password"),
+            Some("Database root"),
+            &["db"],
+        );
+
+        let mut state = VaultUiState::load(dir.clone()).unwrap();
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(state.selected_entry.as_deref(), Some("alpha"));
+        assert_eq!(state.available_tags(), vec!["ci", "db", "github"]);
+        assert_eq!(state.available_kinds(), vec!["password", "token"]);
+
+        state.search_text = "database".to_string();
+        let filtered = state.filtered_entries();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "beta");
+
+        state.search_text.clear();
+        state.tag_filter = Some("github".to_string());
+        assert_eq!(state.filtered_entries().len(), 1);
+        assert_eq!(state.filtered_entries()[0].name, "alpha");
+
+        state.tag_filter = None;
+        state.kind_filter = Some("password".to_string());
+        assert_eq!(state.filtered_entries().len(), 1);
+        assert_eq!(state.filtered_entries()[0].name, "beta");
+
+        state.kind_filter = None;
+        state.select_entry(Some("beta".to_string()));
+        assert_eq!(state.selected_entry_info().unwrap().name, "beta");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn view_secret_masked_reveal_timer_and_clipboard_wipe() {
+        let dir = temp_vault("view");
+        seed_entry(
+            &dir,
+            "alpha",
+            "pin-1234",
+            b"top-secret-value",
+            &[],
+            "my note",
+            Some("token"),
+            None,
+            &["ci"],
+        );
+
+        let mut state = VaultUiState::load(dir.clone()).unwrap();
+        let t0 = Instant::now();
+
+        state.open_view_secret_prompt();
+        if let ActiveDialog::ViewSecretPrompt { ref mut pin, .. } = state.active_dialog {
+            *pin = Zeroizing::new("wrong-pin".to_string());
+        }
+        assert!(state.submit_view_secret_prompt(&XorMockOuter, t0).is_err());
+        assert!(state.viewed_secret.is_none());
+
+        if let ActiveDialog::ViewSecretPrompt { ref mut pin, .. } = state.active_dialog {
+            *pin = Zeroizing::new("pin-1234".to_string());
+        }
+        state.submit_view_secret_prompt(&XorMockOuter, t0).unwrap();
+
+        let view = state.viewed_secret.as_ref().unwrap();
+        assert!(!view.revealed);
+        assert_eq!(view.secret_utf8.as_ref().unwrap().as_str(), "top-secret-value");
+        assert_eq!(view.note.as_str(), "my note");
+
+        // Reveal secret at t0 + 5s -> resets 30s deadline to t0 + 35s.
+        let t5 = t0 + Duration::from_secs(5);
+        state.toggle_reveal_secret(t5);
+        assert!(state.viewed_secret.as_ref().unwrap().revealed);
+
+        // Explicit Copy Secret at t0 + 10s -> sets clipboard clear at t0 + 40s.
+        let t10 = t0 + Duration::from_secs(10);
+        let copied = state.copy_viewed_secret(t10).unwrap();
+        assert_eq!(copied, "top-secret-value");
+        assert!(state.clipboard_dirty);
+        assert!(!state.take_clipboard_wipe_request());
+
+        // At t0 + 35s, viewed secret auto-clears, while clipboard still waits until t0 + 40s.
+        let t35 = t0 + Duration::from_secs(35);
+        state.tick(t35);
+        assert!(state.viewed_secret.is_none());
+        assert!(state.clipboard_dirty);
+
+        // At t0 + 40s, clipboard timer fires and requests OS clipboard wipe.
+        let t40 = t0 + Duration::from_secs(40);
+        state.tick(t40);
+        assert!(!state.clipboard_dirty);
+        assert!(state.take_clipboard_wipe_request());
+        assert!(!state.take_clipboard_wipe_request());
+        assert_eq!(state.clipboard_wipe_count, 1);
+
+        // Copy again and verify on_exit wipes clipboard and zeroizes viewed secret.
+        state.open_view_secret_prompt();
+        if let ActiveDialog::ViewSecretPrompt { ref mut pin, .. } = state.active_dialog {
+            *pin = Zeroizing::new("pin-1234".to_string());
+        }
+        state.submit_view_secret_prompt(&XorMockOuter, t40).unwrap();
+        assert_eq!(state.copy_viewed_secret(t40).unwrap(), "top-secret-value");
+        assert!(state.clipboard_dirty);
+
+        state.on_exit();
+        assert!(state.viewed_secret.is_none());
+        assert!(!state.clipboard_dirty);
+        assert!(state.take_clipboard_wipe_request());
+        assert_eq!(state.clipboard_wipe_count, 2);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn add_update_unlock_remove_repin_and_migrate_transitions() {
+        let dir = temp_vault("crud");
+        let mut state = VaultUiState::load(dir.clone()).unwrap();
+
+        // Add first entry: Step 1 validation then Step 2 PIN length and match validation.
+        state.open_add_dialog();
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            form.name = "first".into();
+            form.secret = Zeroizing::new("val-one".into());
+            form.receiver = sample_receiver();
+            form.note = Zeroizing::new("first note".into());
+            form.kind = "token".into();
+            form.tags_csv = "ci, prod".into();
+        }
+        state.advance_add_entry().unwrap();
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Pin);
+            form.pin = Zeroizing::new("123".into());
+            form.confirm_pin = Zeroizing::new("123".into());
+        }
+        assert!(state.submit_add_entry(&XorMockOuter).is_err());
+
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            assert!(form.pin.is_empty());
+            assert!(form.confirm_pin.is_empty());
+            form.pin = Zeroizing::new("pin-1234".into());
+            form.confirm_pin = Zeroizing::new("pin-9999".into());
+        }
+        assert!(state.submit_add_entry(&XorMockOuter).is_err());
+
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            form.pin = Zeroizing::new("pin-1234".into());
+            form.confirm_pin = Zeroizing::new("pin-1234".into());
+        }
+        state.submit_add_entry(&XorMockOuter).unwrap();
+        assert_eq!(state.entries.len(), 1);
+        assert_eq!(state.entries[0].tags, vec!["ci", "prod"]);
+
+        // Duplicate name rejected in Step 1 before PIN prompt.
+        state.open_add_dialog();
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            form.name = "first".into();
+            form.secret = Zeroizing::new("dup".into());
+        }
+        let dup_err = state.advance_add_entry().unwrap_err();
+        assert_eq!(dup_err.exit_code(), ExitCode::Usage);
+        if let ActiveDialog::AddEntry(ref form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Form);
+        }
+        state.close_dialog();
+
+        // Add second entry without receiver.
+        state.open_add_dialog();
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            form.name = "second".into();
+            form.secret = Zeroizing::new("val-two".into());
+            form.tags_csv = "db".into();
+        }
+        state.advance_add_entry().unwrap();
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            form.pin = Zeroizing::new("pin-1234".into());
+        }
+        state.submit_add_entry(&XorMockOuter).unwrap();
+        assert_eq!(state.entries.len(), 2);
+
+        // Update 'first' metadata + secret.
+        state.select_entry(Some("first".into()));
+        state.open_update_dialog();
+        if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
+            form.replace_secret = true;
+            form.secret = Zeroizing::new("val-one-updated".into());
+            form.description = "Updated description".into();
+        }
+        state.advance_update_entry().unwrap();
+        if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Pin);
+            form.pin = Zeroizing::new("pin-1234".into());
+        }
+        state.submit_update_entry(&XorMockOuter).unwrap();
+        assert_eq!(
+            state.selected_entry_info().unwrap().description.as_deref(),
+            Some("Updated description")
+        );
+
+        // Unlock All delivers 'first' and skips 'second'.
+        let deliverer = MockDeliverer::default();
+        state.open_unlock_dialog(UnlockScope::All);
+        if let ActiveDialog::Unlock { ref mut pin, .. } = state.active_dialog {
+            *pin = Zeroizing::new("pin-1234".into());
+        }
+        state.submit_unlock_dialog(&XorMockOuter, &deliverer).unwrap();
+        let report = state.unlock_report.as_ref().unwrap();
+        assert_eq!(report.delivered_count(), 1);
+        assert_eq!(report.skipped_count(), 1);
+        assert_eq!(report.failure_count(), 0);
+        assert_eq!(
+            deliverer.delivered.lock().unwrap()[0].2,
+            b"val-one-updated"
+        );
+
+        // Unlock by tag 'ci'.
+        state.open_unlock_dialog(UnlockScope::ByTag);
+        if let ActiveDialog::Unlock {
+            ref mut tag_input,
+            ref mut pin,
+            ..
+        } = state.active_dialog
+        {
+            *tag_input = "ci".into();
+            *pin = Zeroizing::new("pin-1234".into());
+        }
+        state.submit_unlock_dialog(&XorMockOuter, &deliverer).unwrap();
+        assert_eq!(state.unlock_report.as_ref().unwrap().delivered_count(), 1);
+
+        // Remove 'second' requires checkbox confirmation in Step 1 before advancing to Step 2.
+        state.select_entry(Some("second".into()));
+        state.open_remove_dialog();
+        assert!(state.advance_remove_entry().is_err());
+        if let ActiveDialog::RemoveEntry {
+            ref mut confirmed,
+            step,
+            ..
+        } = state.active_dialog
+        {
+            assert_eq!(step, DialogStep::Form);
+            *confirmed = true;
+        }
+        state.advance_remove_entry().unwrap();
+        if let ActiveDialog::RemoveEntry {
+            ref mut pin, step, ..
+        } = state.active_dialog
+        {
+            assert_eq!(step, DialogStep::Pin);
+            *pin = Zeroizing::new("pin-1234".into());
+        }
+        state.submit_remove_entry(&XorMockOuter).unwrap();
+        assert_eq!(state.entries.len(), 1);
+
+        // Seed a legacy v3 entry and migrate it.
+        let legacy_pin = PinBuffer::from_string("pin-1234".into());
+        let iter = pin_vault_core::legacy::active_legacy_iterations();
+        let legacy_blob =
+            encode_legacy_v3(&legacy_pin, "", b"legacy-secret", "old note", iter).unwrap();
+        let wrapped_legacy = XorMockOuter.wrap(&legacy_blob).unwrap();
+        fs::write(dir.join("legacy3.bin"), wrapped_legacy).unwrap();
+        state.refresh().unwrap();
+        assert_eq!(state.legacy_count(), 1);
+
+        state.open_migrate_dialog();
+        if let ActiveDialog::Migrate { ref mut pin, .. } = state.active_dialog {
+            *pin = Zeroizing::new("pin-1234".into());
+        }
+        state.submit_migrate(&XorMockOuter).unwrap();
+        assert_eq!(state.legacy_count(), 0);
+
+        // Repin all entries to a new PIN.
+        state.open_repin_dialog();
+        if let ActiveDialog::Repin {
+            ref mut old_pin,
+            ref mut new_pin,
+            ref mut confirm_pin,
+            ..
+        } = state.active_dialog
+        {
+            *old_pin = Zeroizing::new("pin-1234".into());
+            *new_pin = Zeroizing::new("new-pin-5678".into());
+            *confirm_pin = Zeroizing::new("new-pin-5678".into());
+        }
+        state.submit_repin(&XorMockOuter).unwrap();
+
+        let verified = decrypt_entry(
+            &dir,
+            "legacy3",
+            &PinBuffer::from_string("new-pin-5678".into()),
+            &XorMockOuter,
+        )
+        .unwrap();
+        assert_eq!(verified.secret.as_bytes(), b"legacy-secret");
+        assert_eq!(verified.note.as_str(), "old note");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pin_prompt_submit_cancel_and_io_error() {
+        // Empty PIN does not submit.
+        let mut p = PinPromptState::new("Unlock".into(), Some(2));
+        let mut out = Vec::new();
+        assert!(!p.submit(&mut out));
+        assert!(out.is_empty());
+        assert!(p.error.is_some());
+        assert!(!p.should_close);
+
+        // Valid submit writes PIN + newline, zeroizes buffer, exits 0.
+        p.pin_input = Zeroizing::new("secret-pin".into());
+        assert!(p.submit(&mut out));
+        assert_eq!(out, b"secret-pin\n");
+        assert!(p.pin_input.is_empty());
+        assert_eq!(p.outcome, Some(PinPromptOutcome::Submitted));
+        assert_eq!(p.exit_code, 0);
+        assert!(p.should_close);
+
+        // Cancel writes nothing, zeroizes buffer, exits 77.
+        let mut p2 = PinPromptState::new("Unlock".into(), None);
+        p2.pin_input = Zeroizing::new("typed-partial".into());
+        p2.cancel();
+        assert!(p2.pin_input.is_empty());
+        assert_eq!(p2.outcome, Some(PinPromptOutcome::Cancelled));
+        assert_eq!(p2.exit_code, 77);
+        assert!(p2.should_close);
+
+        // Failing writer surfaces error and keeps non-zero exit code.
+        let mut p3 = PinPromptState::new("Unlock".into(), None);
+        p3.pin_input = Zeroizing::new("secret".into());
+        let mut bad_w = FailingWriter;
+        assert!(!p3.submit(&mut bad_w));
+        assert!(p3.pin_input.is_empty());
+        assert!(p3.error.is_some());
+        assert_eq!(p3.exit_code, 1);
+    }
+
+    #[test]
+    fn logon_empty_success_wrong_pin_outer_and_receiver_failures() {
+        let empty_dir = temp_vault("logon-empty");
+        let t0 = Instant::now();
+        let mut logon_empty = LogonState::from_vault_result(Ok(empty_dir.clone()), t0);
+        assert!(matches!(logon_empty.phase, LogonPhase::EmptyNotice { .. }));
+        assert!(!logon_empty.should_close);
+        logon_empty.tick(t0 + Duration::from_millis(500));
+        assert!(!logon_empty.should_close);
+        logon_empty.tick(t0 + LOGON_EMPTY_NOTICE_DURATION);
+        assert_eq!(logon_empty.phase, LogonPhase::Done);
+        assert!(logon_empty.should_close);
+        assert_eq!(logon_empty.exit_code, 0);
+        let _ = fs::remove_dir_all(empty_dir);
+
+        // Populated vault: wrong PIN retries up to 3, then shows persistent error dialog.
+        let dir = temp_vault("logon-pop");
+        seed_entry(
+            &dir,
+            "alpha",
+            "pin-1234",
+            b"sec-a",
+            &[sample_receiver()],
+            "",
+            None,
+            None,
+            &[],
+        );
+        seed_entry(
+            &dir,
+            "beta",
+            "pin-1234",
+            b"sec-b",
+            &[sample_receiver()],
+            "",
+            None,
+            None,
+            &[],
+        );
+
+        let deliverer = RefCell::new(MockDeliverer::default());
+        let mut logon = LogonState::from_vault_result(Ok(dir.clone()), t0);
+        assert!(matches!(logon.phase, LogonPhase::PromptPin { attempts_used: 0, .. }));
+
+        for attempt in 1..=2 {
+            logon.pin_input = Zeroizing::new("wrong".into());
+            logon.submit_pin(&XorMockOuter, &*deliverer.borrow());
+            assert!(!logon.should_close);
+            assert!(logon.pin_input.is_empty());
+            assert!(matches!(
+                logon.phase,
+                LogonPhase::PromptPin { attempts_used, error: Some(_) , .. } if attempts_used == attempt
+            ));
+        }
+
+        // Third wrong attempt transitions to persistent Error dialog until dismissed.
+        logon.pin_input = Zeroizing::new("wrong".into());
+        logon.submit_pin(&XorMockOuter, &*deliverer.borrow());
+        assert!(!logon.should_close);
+        assert!(matches!(logon.phase, LogonPhase::Error { exit_code: 77, .. }));
+        logon.dismiss_or_cancel();
+        assert!(logon.should_close);
+        assert_eq!(logon.exit_code, 77);
+
+        // Outer layer failure shows persistent Error dialog with exit code 69.
+        let mut logon_outer = LogonState::from_vault_result(Ok(dir.clone()), t0);
+        logon_outer.pin_input = Zeroizing::new("pin-1234".into());
+        logon_outer.submit_pin(&FailingOuter, &*deliverer.borrow());
+        assert!(!logon_outer.should_close);
+        assert!(matches!(logon_outer.phase, LogonPhase::Error { exit_code: 69, .. }));
+
+        // Receiver failure on one entry still delivers remaining entries and keeps error dialog open.
+        let fail_deliverer = MockDeliverer {
+            fail_for: Some("alpha".into()),
+            delivered: Mutex::new(Vec::new()),
+        };
+        let mut logon_recv_fail = LogonState::from_vault_result(Ok(dir.clone()), t0);
+        logon_recv_fail.pin_input = Zeroizing::new("pin-1234".into());
+        logon_recv_fail.submit_pin(&XorMockOuter, &fail_deliverer);
+        assert!(!logon_recv_fail.should_close);
+        assert!(matches!(logon_recv_fail.phase, LogonPhase::Error { exit_code: 1, .. }));
+        assert_eq!(fail_deliverer.delivered.lock().unwrap().len(), 1);
+        assert_eq!(fail_deliverer.delivered.lock().unwrap()[0].0, "beta");
+
+        // Full success closes automatically with exit code 0.
+        let ok_deliverer = MockDeliverer::default();
+        let mut logon_ok = LogonState::from_vault_result(Ok(dir.clone()), t0);
+        logon_ok.pin_input = Zeroizing::new("pin-1234".into());
+        logon_ok.submit_pin(&XorMockOuter, &ok_deliverer);
+        assert_eq!(logon_ok.phase, LogonPhase::Done);
+        assert!(logon_ok.should_close);
+        assert_eq!(logon_ok.exit_code, 0);
+        assert_eq!(ok_deliverer.delivered.lock().unwrap().len(), 2);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_step_add_entry_validation_back_and_cancel() {
+        let dir = temp_vault("two-step-add");
+        let mut state = VaultUiState::load(dir.clone()).unwrap();
+
+        // Step 1 rejects invalid fields and stays on DialogStep::Form.
+        state.open_add_dialog();
+        assert!(state.advance_add_entry().is_err());
+        if let ActiveDialog::AddEntry(ref form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Form);
+            assert!(form.error.is_some());
+        }
+
+        // Cannot submit directly while still on Step 1.
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            form.name = "svc".into();
+            form.secret = Zeroizing::new("s3cr3t".into());
+            form.pin = Zeroizing::new("pin-1234".into());
+            form.confirm_pin = Zeroizing::new("pin-1234".into());
+        }
+        assert!(state.submit_add_entry(&XorMockOuter).is_err());
+        if let ActiveDialog::AddEntry(ref form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Form);
+            assert!(form.pin.is_empty());
+            assert!(form.confirm_pin.is_empty());
+        }
+
+        // Valid Step 1 advances to Step 2.
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            form.receiver = sample_receiver();
+            form.note = Zeroizing::new("my note".into());
+            form.kind = "token".into();
+            form.description = "API token".into();
+            form.tags_csv = "ci, prod".into();
+            form.expects = "token on stdin".into();
+            form.receiver_target = "worker".into();
+        }
+        state.advance_add_entry().unwrap();
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Pin);
+            assert!(form.error.is_none());
+            form.pin = Zeroizing::new("partial-pin".into());
+            form.confirm_pin = Zeroizing::new("partial-pin".into());
+        }
+
+        // Back returns to Step 1, preserves form fields, and zeroizes PIN buffers.
+        state.back_add_entry();
+        if let ActiveDialog::AddEntry(ref form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Form);
+            assert_eq!(form.name, "svc");
+            assert_eq!(form.secret.as_str(), "s3cr3t");
+            assert_eq!(form.receiver, sample_receiver());
+            assert_eq!(form.note.as_str(), "my note");
+            assert_eq!(form.kind, "token");
+            assert_eq!(form.description, "API token");
+            assert_eq!(form.tags_csv, "ci, prod");
+            assert_eq!(form.expects, "token on stdin");
+            assert_eq!(form.receiver_target, "worker");
+            assert!(form.pin.is_empty());
+            assert!(form.confirm_pin.is_empty());
+            assert!(form.error.is_none());
+        }
+
+        // Advance again and cancel: zeroizes all sensitive state and closes dialog.
+        state.advance_add_entry().unwrap();
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            form.pin = Zeroizing::new("pin-1234".into());
+            form.confirm_pin = Zeroizing::new("pin-1234".into());
+            form.zeroize_sensitive();
+            assert!(form.secret.is_empty());
+            assert!(form.note.is_empty());
+            assert!(form.pin.is_empty());
+            assert!(form.confirm_pin.is_empty());
+        }
+        state.close_dialog();
+        assert!(matches!(state.active_dialog, ActiveDialog::None));
+        assert!(state.entries.is_empty());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_step_update_and_remove_validation_back_and_cancel() {
+        let dir = temp_vault("two-step-upd-rm");
+        seed_entry(
+            &dir,
+            "alpha",
+            "pin-1234",
+            b"orig-secret",
+            &[],
+            "orig note",
+            Some("token"),
+            Some("orig desc"),
+            &["ci"],
+        );
+        let mut state = VaultUiState::load(dir.clone()).unwrap();
+
+        // Update Entry: Step 1 validation rejects empty replacement secret.
+        state.open_update_dialog();
+        if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
+            form.replace_secret = true;
+            form.secret = Zeroizing::new(String::new());
+            form.description = "New desc".into();
+        }
+        assert!(state.advance_update_entry().is_err());
+        if let ActiveDialog::UpdateEntry(ref form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Form);
+            assert!(form.error.is_some());
+        }
+
+        // Fix secret, advance to Step 2, enter PIN, then go Back.
+        if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
+            form.secret = Zeroizing::new("new-secret".into());
+        }
+        state.advance_update_entry().unwrap();
+        if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Pin);
+            form.pin = Zeroizing::new("typed-pin".into());
+        }
+        state.back_update_entry();
+        if let ActiveDialog::UpdateEntry(ref form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Form);
+            assert!(form.replace_secret);
+            assert_eq!(form.secret.as_str(), "new-secret");
+            assert_eq!(form.description, "New desc");
+            assert!(form.pin.is_empty());
+            assert!(form.error.is_none());
+        }
+
+        // Advance and submit with wrong PIN keeps dialog on Step 2 and clears PIN.
+        state.advance_update_entry().unwrap();
+        if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
+            form.pin = Zeroizing::new("wrong-pin".into());
+        }
+        assert!(state.submit_update_entry(&XorMockOuter).is_err());
+        if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
+            assert_eq!(form.step, DialogStep::Pin);
+            assert!(form.pin.is_empty());
+            assert!(form.error.is_some());
+            form.pin = Zeroizing::new("pin-1234".into());
+        }
+        state.submit_update_entry(&XorMockOuter).unwrap();
+        assert_eq!(
+            state.selected_entry_info().unwrap().description.as_deref(),
+            Some("New desc")
+        );
+
+        // Remove Entry: Step 1 requires checkbox, Step 2 Back preserves checkbox and clears PIN.
+        state.open_remove_dialog();
+        assert!(state.advance_remove_entry().is_err());
+        assert!(state.submit_remove_entry(&XorMockOuter).is_err());
+        if let ActiveDialog::RemoveEntry {
+            ref mut confirmed, ..
+        } = state.active_dialog
+        {
+            *confirmed = true;
+        }
+        state.advance_remove_entry().unwrap();
+        if let ActiveDialog::RemoveEntry {
+            ref mut pin, step, ..
+        } = state.active_dialog
+        {
+            assert_eq!(step, DialogStep::Pin);
+            *pin = Zeroizing::new("partial".into());
+        }
+        state.back_remove_entry();
+        if let ActiveDialog::RemoveEntry {
+            ref pin,
+            confirmed,
+            step,
+            ref error,
+            ..
+        } = state.active_dialog
+        {
+            assert_eq!(step, DialogStep::Form);
+            assert!(confirmed);
+            assert!(pin.is_empty());
+            assert!(error.is_none());
+        }
+
+        // Cancel from Remove Step 2 closes dialog and does not delete entry.
+        state.advance_remove_entry().unwrap();
+        if let ActiveDialog::RemoveEntry { ref mut pin, .. } = state.active_dialog {
+            *pin = Zeroizing::new("pin-1234".into());
+        }
+        state.close_dialog();
+        assert!(matches!(state.active_dialog, ActiveDialog::None));
+        assert_eq!(state.entries.len(), 1);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+}

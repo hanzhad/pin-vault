@@ -1,0 +1,486 @@
+use std::env;
+#[cfg(any(unix, test))]
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::error::CoreError;
+use crate::memory::SecretBytes;
+
+/// Tokenize a Unix `--receiver` command string using POSIX quote and escape rules.
+pub fn tokenize_receiver_unix(cmd: &str) -> Result<Vec<String>, CoreError> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut chars = cmd.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if c.is_ascii_whitespace() {
+            if in_token {
+                args.push(std::mem::take(&mut cur));
+                in_token = false;
+            }
+            continue;
+        }
+        in_token = true;
+        match c {
+            '\'' => {
+                let mut closed = false;
+                for sc in chars.by_ref() {
+                    if sc == '\'' {
+                        closed = true;
+                        break;
+                    }
+                    cur.push(sc);
+                }
+                if !closed {
+                    return Err(CoreError::InvalidInput(
+                        "unclosed single quote in receiver command".into(),
+                    ));
+                }
+            }
+            '"' => {
+                let mut closed = false;
+                while let Some(dc) = chars.next() {
+                    if dc == '"' {
+                        closed = true;
+                        break;
+                    }
+                    if dc == '\\' {
+                        match chars.peek().copied() {
+                            Some('"') | Some('\\') | Some('$') | Some('`') => {
+                                cur.push(chars.next().unwrap());
+                            }
+                            Some('\n') => {
+                                chars.next();
+                            }
+                            Some(_) => {
+                                cur.push('\\');
+                                cur.push(chars.next().unwrap());
+                            }
+                            None => {
+                                return Err(CoreError::InvalidInput(
+                                    "unclosed double quote in receiver command".into(),
+                                ));
+                            }
+                        }
+                    } else {
+                        cur.push(dc);
+                    }
+                }
+                if !closed {
+                    return Err(CoreError::InvalidInput(
+                        "unclosed double quote in receiver command".into(),
+                    ));
+                }
+            }
+            '\\' => match chars.next() {
+                Some('\n') => {}
+                Some(escaped) => cur.push(escaped),
+                None => {
+                    return Err(CoreError::InvalidInput(
+                        "trailing escape backslash in receiver command".into(),
+                    ));
+                }
+            },
+            other => cur.push(other),
+        }
+    }
+
+    if in_token {
+        args.push(cur);
+    }
+    Ok(args)
+}
+
+/// Tokenize a Windows `--receiver` command string using `CommandLineToArgvW`-style rules.
+pub fn tokenize_receiver_windows(cmd: &str) -> Result<Vec<String>, CoreError> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut in_quotes = false;
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        let c = chars[i];
+        if !in_quotes && c.is_ascii_whitespace() {
+            if in_token {
+                args.push(std::mem::take(&mut cur));
+                in_token = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        in_token = true;
+        if c == '\\' {
+            let mut slash_count = 0;
+            while i < chars.len() && chars[i] == '\\' {
+                slash_count += 1;
+                i += 1;
+            }
+            if i < chars.len() && chars[i] == '"' {
+                for _ in 0..(slash_count / 2) {
+                    cur.push('\\');
+                }
+                if slash_count % 2 == 1 {
+                    cur.push('"');
+                    i += 1;
+                } else {
+                    // Even backslashes followed by quote: treat quote normally.
+                    if in_quotes && i + 1 < chars.len() && chars[i + 1] == '"' {
+                        cur.push('"');
+                        i += 2;
+                    } else {
+                        in_quotes = !in_quotes;
+                        i += 1;
+                    }
+                }
+            } else {
+                for _ in 0..slash_count {
+                    cur.push('\\');
+                }
+            }
+        } else if c == '"' {
+            if in_quotes && i + 1 < chars.len() && chars[i + 1] == '"' {
+                cur.push('"');
+                i += 2;
+            } else {
+                in_quotes = !in_quotes;
+                i += 1;
+            }
+        } else {
+            cur.push(c);
+            i += 1;
+        }
+    }
+
+    if in_quotes {
+        return Err(CoreError::InvalidInput(
+            "unclosed double quote in receiver command".into(),
+        ));
+    }
+    if in_token {
+        args.push(cur);
+    }
+    Ok(args)
+}
+
+/// Tokenize `--receiver <cmd>` using the active platform's quoting rules.
+pub fn tokenize_receiver(cmd: &str) -> Result<Vec<String>, CoreError> {
+    #[cfg(windows)]
+    {
+        tokenize_receiver_windows(cmd)
+    }
+    #[cfg(not(windows))]
+    {
+        tokenize_receiver_unix(cmd)
+    }
+}
+
+#[cfg(unix)]
+fn is_executable_file_unix(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(unix)]
+fn resolve_executable_unix_with_path(
+    program: &str,
+    path_var: Option<&str>,
+) -> Result<PathBuf, CoreError> {
+    if program.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "receiver executable must not be empty".into(),
+        ));
+    }
+    if program.contains('/') {
+        let p = PathBuf::from(program);
+        if is_executable_file_unix(&p) {
+            return Ok(p);
+        }
+        return Err(CoreError::InvalidInput(format!(
+            "{program} does not exist or is not executable"
+        )));
+    }
+    let path_str = path_var.unwrap_or("");
+    for dir in path_str.split(':').filter(|s| !s.is_empty()) {
+        let candidate = Path::new(dir).join(program);
+        if is_executable_file_unix(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(CoreError::InvalidInput(format!(
+        "{program} is not on PATH: give the receiver with its full path"
+    )))
+}
+
+#[cfg(any(windows, test))]
+fn windows_pathext_candidates(program: &str, pathext: &str) -> Vec<String> {
+    let mut out = vec![program.to_string()];
+    let has_ext = Path::new(program).extension().is_some();
+    if !has_ext {
+        for ext in pathext.split(';').filter(|s| !s.is_empty()) {
+            out.push(format!("{program}{ext}"));
+        }
+    }
+    out
+}
+
+#[cfg(any(windows, test))]
+fn resolve_executable_windows_with_env(
+    program: &str,
+    path_var: Option<&str>,
+    pathext_var: Option<&str>,
+) -> Result<PathBuf, CoreError> {
+    if program.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "receiver executable must not be empty".into(),
+        ));
+    }
+    let pathext = pathext_var
+        .filter(|s| !s.is_empty())
+        .unwrap_or(".COM;.EXE;.BAT;.CMD");
+
+    if program.contains('\\') || program.contains('/') || program.contains(':') {
+        for cand in windows_pathext_candidates(program, pathext) {
+            let p = PathBuf::from(&cand);
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+        return Err(CoreError::InvalidInput(format!(
+            "{program} does not exist or is not a file"
+        )));
+    }
+
+    let path_str = path_var.unwrap_or("");
+    for dir in path_str.split(';').filter(|s| !s.is_empty()) {
+        for cand in windows_pathext_candidates(program, pathext) {
+            let p = Path::new(dir).join(&cand);
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+
+    Err(CoreError::InvalidInput(format!(
+        "{program} is not on PATH: give the receiver with its full path"
+    )))
+}
+
+/// Resolve `program` using the active platform's `PATH` (and `PATHEXT` on Windows).
+pub fn resolve_executable(program: &str) -> Result<PathBuf, CoreError> {
+    let path_var = env::var("PATH").ok();
+    #[cfg(windows)]
+    {
+        let pathext_var = env::var("PATHEXT").ok();
+        resolve_executable_windows_with_env(
+            program,
+            path_var.as_deref(),
+            pathext_var.as_deref(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        resolve_executable_unix_with_path(program, path_var.as_deref())
+    }
+}
+
+/// Validate receiver `argv` before prompting for a PIN.
+pub fn validate_receiver_argv(argv: &[String]) -> Result<(), CoreError> {
+    if let Some(program) = argv.first() {
+        resolve_executable(program)?;
+    }
+    Ok(())
+}
+
+/// Deliver secret bytes directly to `argv[0]` over `stdin` without a shell.
+pub fn deliver_secret(
+    entry_name: &str,
+    argv: &[String],
+    secret: &SecretBytes,
+) -> Result<(), CoreError> {
+    if argv.is_empty() {
+        return Ok(());
+    }
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|_| CoreError::ReceiverFailed {
+            entry: entry_name.to_string(),
+            code: None,
+        })?;
+
+    let write_res = if let Some(mut stdin) = child.stdin.take() {
+        let r = stdin.write_all(secret.as_bytes());
+        let _ = stdin.flush();
+        r
+    } else {
+        Ok(())
+    };
+
+    let status = child.wait().map_err(|_| CoreError::ReceiverFailed {
+        entry: entry_name.to_string(),
+        code: None,
+    })?;
+
+    if !status.success() {
+        return Err(CoreError::ReceiverFailed {
+            entry: entry_name.to_string(),
+            code: status.code(),
+        });
+    }
+    if write_res.is_err() {
+        return Err(CoreError::ReceiverFailed {
+            entry: entry_name.to_string(),
+            code: status.code(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ExitCode;
+
+    #[test]
+    fn unix_tokenizer_handles_quotes_escapes_and_errors() {
+        assert!(tokenize_receiver_unix("").unwrap().is_empty());
+        assert!(tokenize_receiver_unix("   \t ").unwrap().is_empty());
+        assert_eq!(
+            tokenize_receiver_unix("docker exec -i \"my container\" sh -c 'cat'")
+                .unwrap(),
+            vec!["docker", "exec", "-i", "my container", "sh", "-c", "cat"]
+        );
+        assert_eq!(
+            tokenize_receiver_unix(r#"/opt/my\ app/bin --flag="a\"b""#).unwrap(),
+            vec!["/opt/my app/bin", r#"--flag=a"b"#]
+        );
+        assert_eq!(
+            tokenize_receiver_unix("'unclosed").unwrap_err().exit_code(),
+            ExitCode::Usage
+        );
+        assert_eq!(
+            tokenize_receiver_unix("\"unclosed").unwrap_err().exit_code(),
+            ExitCode::Usage
+        );
+        assert_eq!(
+            tokenize_receiver_unix(r"trailing\").unwrap_err().exit_code(),
+            ExitCode::Usage
+        );
+    }
+
+    #[test]
+    fn windows_tokenizer_preserves_backslashes_and_handles_quotes() {
+        assert!(tokenize_receiver_windows("  \t ").unwrap().is_empty());
+        assert_eq!(
+            tokenize_receiver_windows(
+                r#""C:\Program Files\Docker\docker.exe" exec -i "a\"b" C:\tools\run.exe"#
+            )
+            .unwrap(),
+            vec![
+                r"C:\Program Files\Docker\docker.exe",
+                "exec",
+                "-i",
+                r#"a"b"#,
+                r"C:\tools\run.exe",
+            ]
+        );
+        assert_eq!(
+            tokenize_receiver_windows(r#""C:\dir\\""#).unwrap(),
+            vec![r"C:\dir\"]
+        );
+        assert_eq!(
+            tokenize_receiver_windows(r#""unclosed"#)
+                .unwrap_err()
+                .exit_code(),
+            ExitCode::Usage
+        );
+    }
+
+    #[test]
+    fn pathext_resolution_on_temp_files() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pv-deliv-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let tool_cmd = dir.join("mytool.CMD");
+        fs::write(&tool_cmd, b"@echo off\r\n").unwrap();
+
+        let resolved = resolve_executable_windows_with_env(
+            "mytool",
+            Some(dir.to_str().unwrap()),
+            Some(".EXE;.CMD"),
+        )
+        .unwrap();
+        assert_eq!(resolved, tool_cmd);
+
+        assert!(resolve_executable_windows_with_env(
+            "missingtool",
+            Some(dir.to_str().unwrap()),
+            Some(".EXE;.CMD"),
+        )
+        .is_err());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_resolve_and_deliver_secret_via_stdin() {
+        use std::os::unix::fs::PermissionsExt;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pv-deliv-u-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let out_file = dir.join("captured.bin");
+        let script = dir.join("recv.sh");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\ncat > \"{}\"\n", out_file.display()),
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o700);
+        fs::set_permissions(&script, perms).unwrap();
+
+        let resolved = resolve_executable_unix_with_path("recv.sh", Some(dir.to_str().unwrap())).unwrap();
+        assert_eq!(resolved, script);
+
+        let secret = SecretBytes::new(b"secret-payload\nline2".to_vec()).unwrap();
+        deliver_secret("demo", &[script.to_string_lossy().into_owned()], &secret).unwrap();
+        assert_eq!(fs::read(&out_file).unwrap(), b"secret-payload\nline2");
+
+        // Failing receiver exits non-zero -> ReceiverFailed (exit 1).
+        let fail_script = dir.join("fail.sh");
+        fs::write(&fail_script, "#!/bin/sh\nexit 42\n").unwrap();
+        let mut fperms = fs::metadata(&fail_script).unwrap().permissions();
+        fperms.set_mode(0o700);
+        fs::set_permissions(&fail_script, fperms).unwrap();
+
+        let err = deliver_secret(
+            "demo",
+            &[fail_script.to_string_lossy().into_owned()],
+            &secret,
+        )
+        .unwrap_err();
+        assert_eq!(err.exit_code(), ExitCode::ExecutionOrIo);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+}
