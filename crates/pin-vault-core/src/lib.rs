@@ -1,7 +1,6 @@
 pub mod crypto;
 pub mod delivery;
 pub mod error;
-pub mod legacy;
 pub mod memory;
 pub mod meta;
 pub mod outer;
@@ -21,6 +20,5 @@ pub use meta::{validate_entry_name, EntryFormat, EntryMetadata, MetaStore, Vault
 pub use outer::{DefaultOuterLayer, OuterLayer};
 pub use paths::resolve_vault_dir;
 pub use storage::{
-    decrypt_entry, encrypt_and_store_entry, migrate_entries, remove_entry, repin_all,
-    store_entry, verify_pin_any, MigrateReport,
+    decrypt_entry, encrypt_and_store_entry, remove_entry, repin_all, store_entry, verify_pin_any,
 };

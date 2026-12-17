@@ -148,7 +148,7 @@ Use `-- <argv...>` or repeatable `--receiver-arg <a>` flags when receiver argume
   "entry_count": 2,
   "entries": [
     {"name": "ci-runners", "description": "GitHub runner PAT"},
-    {"name": "legacy-entry", "description": null}
+    {"name": "local-token", "description": null}
   ]
 }
 ```
@@ -184,11 +184,6 @@ pin-vault list --name ci-runners --json
 ```
 
 `list --json` exits `0` even on an empty or missing vault.
-
-## Legacy `pin-vault3` Compatibility
-
-`pin-vault` reads existing `pin-vault1`, `pin-vault2`, and `pin-vault3` entries non-destructively during `get` and `unlock`.
-`update` and `repin` upgrade touched or all legacy entries to `pin-vault4`.
 
 ## Commands
 

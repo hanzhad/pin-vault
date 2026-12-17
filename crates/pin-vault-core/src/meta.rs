@@ -14,12 +14,6 @@ pub const MAX_DESCRIPTION_BYTES: usize = 256;
 /// Supported vault entry formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EntryFormat {
-    #[serde(rename = "pin-vault1")]
-    PinVault1,
-    #[serde(rename = "pin-vault2")]
-    PinVault2,
-    #[serde(rename = "pin-vault3")]
-    PinVault3,
     #[serde(rename = "pin-vault4")]
     PinVault4,
 }
@@ -27,18 +21,12 @@ pub enum EntryFormat {
 impl EntryFormat {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::PinVault1 => "pin-vault1",
-            Self::PinVault2 => "pin-vault2",
-            Self::PinVault3 => "pin-vault3",
             Self::PinVault4 => "pin-vault4",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "pin-vault1" => Some(Self::PinVault1),
-            "pin-vault2" => Some(Self::PinVault2),
-            "pin-vault3" => Some(Self::PinVault3),
             "pin-vault4" => Some(Self::PinVault4),
             _ => None,
         }
@@ -187,70 +175,32 @@ impl EntryMetadata {
         Ok(out)
     }
 
-    /// Parse v2 JSON or v1 INI `.meta` bytes; return `None` when malformed.
+    /// Parse schema-2 JSON `.meta` bytes; return `None` when malformed.
     pub fn parse_bytes(bytes: &[u8]) -> Option<Self> {
         let text = std::str::from_utf8(bytes).ok()?;
         let trimmed = text.trim();
-        if trimmed.starts_with('{') {
-            let mut parsed: Self = serde_json::from_str(trimmed).ok()?;
-            if parsed.schema != 2 {
-                return None;
-            }
-            if let Some(ref k) = parsed.kind {
-                validate_kind(k).ok()?;
-            }
-            if let Some(ref d) = parsed.description {
-                validate_description(d).ok()?;
-            }
-            parsed.tags = normalize_tags(parsed.tags).ok()?;
-            if let Some(ref e) = parsed.expects {
-                validate_non_empty_label(e, "expects").ok()?;
-            }
-            if let Some(ref rt) = parsed.receiver_target {
-                validate_non_empty_label(rt, "receiver_target").ok()?;
-            }
-            return Some(parsed);
+        if !trimmed.starts_with('{') {
+            return None;
         }
-
-        parse_v1_ini_meta(text)
-    }
-}
-
-fn parse_v1_ini_meta(text: &str) -> Option<EntryMetadata> {
-    let mut receiver_present: Option<bool> = None;
-    let mut format: Option<String> = None;
-
-    for raw_line in text.lines() {
-        if let Some(val) = raw_line.strip_prefix("receiver_present=") {
-            if receiver_present.is_some() {
-                return None;
-            }
-            receiver_present = match val {
-                "1" => Some(true),
-                "0" => Some(false),
-                _ => return None,
-            };
-        } else {
-            let val = raw_line.strip_prefix("format=")?;
-            if val.is_empty() {
-                return None;
-            }
-            format = Some(val.to_string());
+        let mut parsed: Self = serde_json::from_str(trimmed).ok()?;
+        if parsed.schema != 2 {
+            return None;
         }
+        if let Some(ref k) = parsed.kind {
+            validate_kind(k).ok()?;
+        }
+        if let Some(ref d) = parsed.description {
+            validate_description(d).ok()?;
+        }
+        parsed.tags = normalize_tags(parsed.tags).ok()?;
+        if let Some(ref e) = parsed.expects {
+            validate_non_empty_label(e, "expects").ok()?;
+        }
+        if let Some(ref rt) = parsed.receiver_target {
+            validate_non_empty_label(rt, "receiver_target").ok()?;
+        }
+        Some(parsed)
     }
-
-    receiver_present?;
-    Some(EntryMetadata {
-        schema: 1,
-        format,
-        receiver_present,
-        receiver_command: None,
-        kind: None,
-        description: None,
-        tags: Vec::new(),
-        expects: None,
-        receiver_target: None,
-    })
 }
 
 /// Non-secret summary for one vault entry returned by `list`.
@@ -294,11 +244,6 @@ impl VaultEntryInfo {
                 receiver_target: None,
             },
         }
-    }
-
-    /// Return true when `.meta` is missing, malformed, or not `pin-vault4`.
-    pub fn is_legacy(&self) -> bool {
-        self.format.as_deref() != Some(EntryFormat::PinVault4.as_str())
     }
 }
 
@@ -401,9 +346,9 @@ mod tests {
         assert_eq!(parsed, meta);
 
         // Existing v2 .meta without receiver_command remains valid.
-        let legacy_v2 = br#"{"schema":2,"format":"pin-vault4","receiver_present":true,"kind":"token","description":null,"tags":[],"expects":null,"receiver_target":null}"#;
-        let parsed_legacy_v2 = EntryMetadata::parse_bytes(legacy_v2).unwrap();
-        assert_eq!(parsed_legacy_v2.receiver_command, None);
+        let minimal_v2 = br#"{"schema":2,"format":"pin-vault4","receiver_present":true,"kind":"token","description":null,"tags":[],"expects":null,"receiver_target":null}"#;
+        let parsed_minimal_v2 = EntryMetadata::parse_bytes(minimal_v2).unwrap();
+        assert_eq!(parsed_minimal_v2.receiver_command, None);
 
         assert!(validate_kind("BadKind").is_err());
         assert!(validate_description(&"x".repeat(257)).is_err());
@@ -411,21 +356,10 @@ mod tests {
     }
 
     #[test]
-    fn parse_v1_and_malformed_meta_safely() {
-        let v1 = b"receiver_present=1\nformat=pin-vault3\n";
-        let parsed = EntryMetadata::parse_bytes(v1).unwrap();
-        assert_eq!(parsed.schema, 1);
-        assert_eq!(parsed.receiver_present, Some(true));
-        assert_eq!(parsed.format.as_deref(), Some("pin-vault3"));
-
-        let v1_no_recv = b"receiver_present=0\n";
-        let parsed_no_recv = EntryMetadata::parse_bytes(v1_no_recv).unwrap();
-        assert_eq!(parsed_no_recv.receiver_present, Some(false));
-        assert_eq!(parsed_no_recv.format, None);
-
+    fn reject_non_json_and_malformed_meta_safely() {
+        assert!(EntryMetadata::parse_bytes(b"receiver_present=1\n").is_none());
         assert!(EntryMetadata::parse_bytes(b"corrupt{{{").is_none());
-        assert!(EntryMetadata::parse_bytes(b"receiver_present=2\n").is_none());
-        assert!(EntryMetadata::parse_bytes(b"receiver_present=1\nunknown=x\n").is_none());
+        assert!(EntryMetadata::parse_bytes(b"{\"schema\":1}").is_none());
     }
 
     #[test]
@@ -433,17 +367,17 @@ mod tests {
         let dir = temp_dir("list");
         fs::write(dir.join("zebra.bin"), b"opaque").unwrap();
         fs::write(dir.join("alpha.bin"), b"opaque").unwrap();
-        fs::write(dir.join("alpha.meta"), b"not valid json or ini").unwrap();
+        fs::write(dir.join("alpha.meta"), b"not valid json").unwrap();
         fs::write(dir.join(".ignored.bin"), b"opaque").unwrap();
 
         let entries = MetaStore::list_entries(&dir).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].name, "alpha");
+        assert_eq!(entries[0].format, None);
         assert_eq!(entries[0].receiver_present, None);
-        assert!(entries[0].is_legacy());
         assert_eq!(entries[1].name, "zebra");
+        assert_eq!(entries[1].format, None);
         assert_eq!(entries[1].receiver_present, None);
-        assert!(entries[1].is_legacy());
 
         let _ = fs::remove_dir_all(dir);
     }

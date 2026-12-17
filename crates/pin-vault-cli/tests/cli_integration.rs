@@ -97,11 +97,11 @@ fn list_reads_metadata_without_outer_unwrap() {
     fs::write(vault.join("alpha.bin"), b"opaque-alpha").unwrap();
     fs::write(
         vault.join("alpha.meta"),
-        b"receiver_present=0\nformat=pin-vault3\n",
+        br#"{"schema":2,"format":"pin-vault4","receiver_present":false,"receiver_command":null,"kind":null,"description":null,"tags":[],"expects":null,"receiver_target":null}"#,
     )
     .unwrap();
 
-    fs::write(vault.join("legacy-no-meta.bin"), b"opaque-legacy").unwrap();
+    fs::write(vault.join("no-meta.bin"), b"opaque-entry").unwrap();
 
     // Use a non-existent PIN_VAULT_WRAP to prove list never calls outer unwrap.
     let lst = Command::new(bin_path())
@@ -124,7 +124,7 @@ fn list_reads_metadata_without_outer_unwrap() {
         .iter()
         .map(|e| e["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["alpha", "legacy-no-meta", "zeta"]);
+    assert_eq!(names, vec!["alpha", "no-meta", "zeta"]);
     assert_eq!(lst_json["entries"][0]["receiver_present"], false);
     assert!(lst_json["entries"][1]["receiver_present"].is_null());
     assert_eq!(lst_json["entries"][2]["receiver_present"], true);

@@ -11,7 +11,7 @@ On native Linux or headless servers without Windows DPAPI or macOS Keychain, set
   - `stdout`: wrapped bytes written atomically to `$PIN_VAULT_HOME/<name>.bin`.
 - **Read (`get`, `unlock`, `remove`, `repin`):** Calls `"$PIN_VAULT_WRAP" unwrap`.
   - `stdin`: contents of `$PIN_VAULT_HOME/<name>.bin`.
-  - `stdout`: unwrapped inner envelope bytes (`pin-vault4` or legacy `Salted__`).
+  - `stdout`: unwrapped inner `pin-vault4` envelope bytes (`PVLT...`).
 - Any non-zero exit status aborts the operation with exit code `69` before any secret is exposed or delivered.
 - Read-only `list` never invokes `PIN_VAULT_WRAP`.
 
@@ -68,7 +68,7 @@ esac
 
 Automated tests compile with `--features test-seams` to enable deterministic speedups and failure injection:
 
-- `PIN_VAULT_TEST_ITER`: Valid base-10 integer in `1000..600000` lowers legacy PBKDF2 iterations and selects fast Argon2id (`1024 KiB`, `t=1`, `p=1`).
+- `PIN_VAULT_TEST_ITER`: Valid base-10 integer in `1000..600000` selects fast Argon2id (`1024 KiB`, `t=1`, `p=1`).
 - `PIN_VAULT_TEST_KDF=fast`: Selects fast Argon2id (`1024 KiB`, `t=1`, `p=1`) for test vaults.
 - `PIN_VAULT_TEST_FAULT`: Injects simulated I/O failures mid-`store` and mid-`repin` to verify atomic rollback.
 
