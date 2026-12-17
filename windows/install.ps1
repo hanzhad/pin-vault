@@ -7,7 +7,7 @@
 [CmdletBinding()]
 param(
   [string]$InstallDir = "$env:LOCALAPPDATA\pin-vault\bin",
-  [string]$SourceDir = $PSScriptRoot,
+  [string]$SourceDir = '',
   [switch]$NoShortcut,
   [switch]$Uninstall
 )
@@ -76,6 +76,9 @@ if ($Uninstall) {
   exit 0
 }
 
+if ([string]::IsNullOrWhiteSpace($SourceDir)) {
+  $SourceDir = $PSScriptRoot
+}
 $sourceRoot = [System.IO.Path]::GetFullPath($SourceDir)
 foreach ($binary in $binaries) {
   $sourcePath = Join-Path $sourceRoot $binary

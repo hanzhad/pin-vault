@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pin_vault_core::crypto::validate_note;
-use pin_vault_core::delivery::{deliver_secret, tokenize_receiver, validate_receiver_argv};
+use pin_vault_core::delivery::{
+    deliver_secret, format_receiver_argv, tokenize_receiver, validate_receiver_argv,
+};
 use pin_vault_core::meta::{
     normalize_tags, validate_description, validate_kind, validate_non_empty_label, validate_tag,
     EntryFormat, EntryMetadata, MetaStore, VaultEntryInfo,
@@ -147,6 +149,7 @@ pub struct ViewedSecretState {
     pub secret_len: usize,
     pub note: Zeroizing<String>,
     pub receiver_count: usize,
+    pub receiver_command: Zeroizing<String>,
     pub revealed: bool,
     pub expires_at: Instant,
 }
@@ -162,6 +165,7 @@ impl ViewedSecretState {
         let mut note = Zeroizing::new(String::with_capacity(rec.note.len()));
         note.push_str(rec.note.as_str());
         let receiver_count = rec.receiver_argv.len();
+        let receiver_command = Zeroizing::new(format_receiver_argv(&rec.receiver_argv));
         Self {
             entry_name,
             format: rec.format,
@@ -169,6 +173,7 @@ impl ViewedSecretState {
             secret_len,
             note,
             receiver_count,
+            receiver_command,
             revealed: false,
             expires_at: now + SECRET_AUTO_CLEAR_DURATION,
         }
@@ -186,6 +191,8 @@ impl ViewedSecretState {
         }
         self.secret_utf8 = None;
         self.note.zeroize();
+        self.receiver_command.zeroize();
+        self.receiver_count = 0;
         self.revealed = false;
     }
 }
@@ -2026,6 +2033,8 @@ mod tests {
         assert!(!view.revealed);
         assert_eq!(view.secret_utf8.as_ref().unwrap().as_str(), "top-secret-value");
         assert_eq!(view.note.as_str(), "my note");
+        assert_eq!(view.receiver_count, 0);
+        assert!(view.receiver_command.is_empty());
 
         // Reveal secret at t0 + 5s -> resets 30s deadline to t0 + 35s.
         let t5 = t0 + Duration::from_secs(5);
@@ -2067,6 +2076,58 @@ mod tests {
         assert!(!state.clipboard_dirty);
         assert!(state.take_clipboard_wipe_request());
         assert_eq!(state.clipboard_wipe_count, 2);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn view_secret_exposes_formatted_receiver_command_and_zeroizes_on_clear() {
+        let dir = temp_vault("view-receiver");
+        let recv_bin = sample_receiver();
+        let receiver_argv = vec![
+            recv_bin.clone(),
+            "--flag".to_string(),
+            "arg with spaces".to_string(),
+            "quoted \"value\"".to_string(),
+        ];
+        seed_entry(
+            &dir,
+            "svc",
+            "pin-1234",
+            b"secret-payload",
+            &receiver_argv,
+            "audit note",
+            Some("token"),
+            None,
+            &[],
+        );
+
+        let mut state = VaultUiState::load(dir.clone()).unwrap();
+        let t0 = Instant::now();
+
+        state.open_view_secret_prompt();
+        if let ActiveDialog::ViewSecretPrompt { ref mut pin, .. } = state.active_dialog {
+            *pin = Zeroizing::new("pin-1234".to_string());
+        }
+        state.submit_view_secret_prompt(&XorMockOuter, t0).unwrap();
+
+        let expected = format!(
+            "{recv_bin} --flag \"arg with spaces\" \"quoted \\\"value\\\"\""
+        );
+        {
+            let view = state.viewed_secret.as_ref().unwrap();
+            assert_eq!(view.receiver_count, 4);
+            assert_eq!(view.receiver_command.as_str(), expected);
+        }
+
+        // Calling clear_secrets() zeroizes secret, note, and receiver_command.
+        let view = state.viewed_secret.as_mut().unwrap();
+        view.clear_secrets();
+        assert!(view.secret_utf8.is_none());
+        assert!(view.note.is_empty());
+        assert!(view.receiver_command.is_empty());
+        assert_eq!(view.receiver_count, 0);
+        assert!(!view.revealed);
 
         let _ = fs::remove_dir_all(dir);
     }

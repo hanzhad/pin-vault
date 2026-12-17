@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use pin_vault_core::DefaultOuterLayer;
+use zeroize::Zeroizing;
 
 use crate::state::{
     ActiveDialog, BannerKind, CoreSecretDeliverer, DialogStep, EntryUnlockOutcome, LogonPhase,
@@ -305,6 +306,18 @@ impl ManagerApp {
                     ui.label(info.receiver_target.as_deref().unwrap_or("-"));
                     ui.end_row();
 
+                    ui.strong("Receiver command:");
+                    if let Some(ref cmd) = info.receiver_command {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(cmd).monospace())
+                                .wrap()
+                                .selectable(true),
+                        );
+                    } else {
+                        ui.label("-");
+                    }
+                    ui.end_row();
+
                     ui.strong("Kind:");
                     ui.label(info.kind.as_deref().unwrap_or("-"));
                     ui.end_row();
@@ -355,8 +368,8 @@ impl ManagerApp {
             let remaining = view.remaining_secs(now);
             let revealed = view.revealed;
             let secret_len = view.secret_len;
-            let note_str = view.note.as_str().to_string();
-            let receiver_count = view.receiver_count;
+            let note_str = Zeroizing::new(view.note.as_str().to_string());
+            let receiver_cmd = Zeroizing::new(view.receiver_command.as_str().to_string());
             let display_secret = if revealed {
                 view.secret_utf8
                     .as_ref()
@@ -370,9 +383,20 @@ impl ManagerApp {
             ui.add_space(14.0);
             ui.separator();
             ui.heading(format!("Viewed Secret: {entry_name} (clears in {remaining}s)"));
-            ui.label(format!("Receiver arguments: {receiver_count}"));
+            if receiver_cmd.is_empty() {
+                ui.label("Receiver: none");
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Receiver:");
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(receiver_cmd.as_str()).monospace())
+                            .wrap()
+                            .selectable(true),
+                    );
+                });
+            }
             if !note_str.is_empty() {
-                ui.label(format!("Note: {note_str}"));
+                ui.label(format!("Note: {}", note_str.as_str()));
             }
             ui.add_space(4.0);
             ui.monospace(display_secret);

@@ -112,6 +112,11 @@ fn cmd_list(args: ListArgs) -> Result<(), CliError> {
             "{:<24} {:<12} {:<18} {:<8} {:<16} {}",
             entry.name, kind, tags, recv, target, desc
         );
+        if let Some(ref cmd) = entry.receiver_command {
+            if !cmd.is_empty() {
+                println!("  receiver: {cmd}");
+            }
+        }
     }
     Ok(())
 }

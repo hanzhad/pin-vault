@@ -295,6 +295,50 @@ pub fn resolve_executable(program: &str) -> Result<PathBuf, CoreError> {
     }
 }
 
+/// Format a receiver argument vector as a readable display command string.
+pub fn format_receiver_argv(argv: &[String]) -> String {
+    let mut out = String::new();
+    for (idx, arg) in argv.iter().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        let needs_quotes = arg.is_empty()
+            || arg
+                .chars()
+                .any(|c| c.is_whitespace() || c == '"' || c == '\'');
+        if !needs_quotes {
+            out.push_str(arg);
+            continue;
+        }
+        out.push('"');
+        let mut pending_slashes = 0usize;
+        for ch in arg.chars() {
+            match ch {
+                '\\' => pending_slashes += 1,
+                '"' => {
+                    for _ in 0..(pending_slashes * 2 + 1) {
+                        out.push('\\');
+                    }
+                    pending_slashes = 0;
+                    out.push('"');
+                }
+                other => {
+                    for _ in 0..pending_slashes {
+                        out.push('\\');
+                    }
+                    pending_slashes = 0;
+                    out.push(other);
+                }
+            }
+        }
+        for _ in 0..(pending_slashes * 2) {
+            out.push('\\');
+        }
+        out.push('"');
+    }
+    out
+}
+
 /// Validate receiver `argv` before prompting for a PIN.
 pub fn validate_receiver_argv(argv: &[String]) -> Result<(), CoreError> {
     if let Some(program) = argv.first() {
