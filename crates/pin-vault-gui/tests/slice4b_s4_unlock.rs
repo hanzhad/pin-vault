@@ -296,9 +296,11 @@ fn s4_unlock_wrong_pin_preserves_submit_and_renders_clean_across_themes() {
     }
 }
 
+type DeliveryCall = (String, Vec<String>);
+
 #[derive(Default, Clone)]
 struct RecordingDeliverer {
-    calls: Arc<Mutex<Vec<(String, Vec<String>)>>>,
+    calls: Arc<Mutex<Vec<DeliveryCall>>>,
 }
 
 impl SecretDeliverer for RecordingDeliverer {
