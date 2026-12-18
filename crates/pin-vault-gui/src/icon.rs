@@ -1,11 +1,11 @@
-use eframe::egui::{self, Color32, Pos2, Stroke};
+use eframe::egui::{self, Color32, Pos2};
 
 use crate::theme::ThemePalette;
 
 /// Square pixel dimension of the primary application window icon.
 pub const APP_ICON_SIZE: usize = 64;
 
-const ICO_SIZES: &[usize] = &[16, 32, 48, 64];
+const ICO_SIZES: &[usize] = &[16, 32, 48, 64, 256];
 
 fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
@@ -39,68 +39,35 @@ fn sd_rounded_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
     out_d + in_d - r
 }
 
-fn sd_shield(x: f32, y: f32) -> f32 {
-    // Normalized coordinates in [-1, 1], with shield centered near (0, 0).
-    let base = sd_rounded_box(x, y + 0.08, 0.72, 0.70, 0.18);
-    // Taper bottom into a clean shield point below y = 0.05.
-    let taper_y = (y - 0.05).max(0.0);
-    let half_w = (0.72 - taper_y * 0.85).max(0.04);
-    let lower = (x.abs() - half_w).max(y - 0.82);
-    if y > 0.05 {
-        base.max(lower)
-    } else {
-        base
-    }
-}
-
 fn sample_icon_pixel(nx: f32, ny: f32, pixel_step: f32) -> [f32; 4] {
-    let aa = pixel_step * 0.9;
+    let sx = (nx + 1.0) * 32.0;
+    let sy = (ny + 1.0) * 32.0;
+    let aa = pixel_step * 32.0 * 0.75;
     let mut color = [0.0_f32; 4];
 
-    // Shield body (#2563EB top -> #1E40AF bottom) with subtle #60A5FA rim.
-    let d_shield = sd_shield(nx, ny);
-    let shield_cov = 1.0 - smoothstep(-aa, aa, d_shield);
-    if shield_cov > 0.0 {
-        let grad = clamp01((ny + 0.80) / 1.60);
-        let r = (37.0 + (30.0 - 37.0) * grad) / 255.0;
-        let g = (99.0 + (64.0 - 99.0) * grad) / 255.0;
-        let b = (235.0 + (175.0 - 235.0) * grad) / 255.0;
-        color = blend_rgba(color, [r, g, b, shield_cov]);
+    // Option B M3 squircle tile: rect(4, 4, 56, 56, rx=16) in #0B57D0.
+    let d_tile = sd_rounded_box(sx - 32.0, sy - 32.0, 28.0, 28.0, 16.0);
+    let tile_cov = 1.0 - smoothstep(-aa, aa, d_tile);
+    if tile_cov > 0.0 {
+        color = blend_rgba(
+            color,
+            [11.0 / 255.0, 87.0 / 255.0, 208.0 / 255.0, tile_cov],
+        );
+    }
 
-        let rim = smoothstep(-0.10 - aa, -0.10 + aa, d_shield) * shield_cov;
-        if rim > 0.0 {
-            color = blend_rgba(color, [96.0 / 255.0, 165.0 / 255.0, 250.0 / 255.0, rim * 0.75]);
+    // 2x2 PIN grid dots (r=6.5): 3x #FFFFFF + bottom-right accent #A8C7FA.
+    const DOTS: [(f32, f32, [f32; 3]); 4] = [
+        (22.5, 22.5, [1.0, 1.0, 1.0]),
+        (41.5, 22.5, [1.0, 1.0, 1.0]),
+        (22.5, 41.5, [1.0, 1.0, 1.0]),
+        (41.5, 41.5, [168.0 / 255.0, 199.0 / 255.0, 250.0 / 255.0]),
+    ];
+    for (cx, cy, rgb) in DOTS {
+        let d_dot = (sx - cx).hypot(sy - cy) - 6.5;
+        let cov = 1.0 - smoothstep(-aa, aa, d_dot);
+        if cov > 0.0 {
+            color = blend_rgba(color, [rgb[0], rgb[1], rgb[2], cov]);
         }
-    }
-
-    // White keyhole/pin silhouette (#F8FAFC).
-    let d_head = nx.hypot(ny + 0.14) - 0.21;
-    let stem_half = 0.085 + clamp01((ny - 0.02) / 0.36) * 0.04;
-    let d_stem = sd_rounded_box(nx, ny - 0.20, stem_half, 0.24, 0.04);
-    let d_keyhole = d_head.min(d_stem);
-    let key_cov = 1.0 - smoothstep(-aa, aa, d_keyhole);
-    if key_cov > 0.0 {
-        color = blend_rgba(
-            color,
-            [248.0 / 255.0, 250.0 / 255.0, 252.0 / 255.0, key_cov],
-        );
-    }
-
-    // Emerald status accent badge (#10B981) at bottom-right with dark ring (#0F172A).
-    let d_dot_center = (nx - 0.48).hypot(ny - 0.48);
-    let ring_cov = 1.0 - smoothstep(-aa, aa, d_dot_center - 0.24);
-    if ring_cov > 0.0 {
-        color = blend_rgba(
-            color,
-            [15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, ring_cov * 0.90],
-        );
-    }
-    let dot_cov = 1.0 - smoothstep(-aa, aa, d_dot_center - 0.17);
-    if dot_cov > 0.0 {
-        color = blend_rgba(
-            color,
-            [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0, dot_cov],
-        );
     }
 
     color
@@ -195,7 +162,7 @@ fn encode_bmp_icon_entry(size: usize, rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Encode a multi-size (`16`, `32`, `48`, `64`) Windows `.ico` payload in pure Rust.
+/// Encode a multi-size (`16`, `32`, `48`, `64`, `256`) Windows `.ico` payload in pure Rust.
 pub fn encode_ico_bytes() -> Vec<u8> {
     let entries: Vec<(usize, Vec<u8>)> = ICO_SIZES
         .iter()
@@ -231,42 +198,32 @@ pub fn encode_ico_bytes() -> Vec<u8> {
     out
 }
 
-/// Draw the matching PinVault vector shield emblem inside an `egui::Ui`.
-pub fn draw_brand_emblem(ui: &mut egui::Ui, size: f32, palette: &ThemePalette) -> egui::Response {
+/// Draw the Option B PIN Grid Vault brand emblem inside an `egui::Ui`.
+pub fn draw_brand_emblem(ui: &mut egui::Ui, size: f32, _palette: &ThemePalette) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let w = rect.width();
-        let h = rect.height();
-        let shield_pts = vec![
-            Pos2::new(rect.left() + w * 0.14, rect.top() + h * 0.14),
-            Pos2::new(rect.right() - w * 0.14, rect.top() + h * 0.14),
-            Pos2::new(rect.right() - w * 0.14, rect.top() + h * 0.56),
-            Pos2::new(rect.center().x, rect.bottom() - h * 0.08),
-            Pos2::new(rect.left() + w * 0.14, rect.top() + h * 0.56),
-        ];
-        let shield_fill = Color32::from_rgb(37, 99, 235);
-        let shield_rim = Color32::from_rgb(96, 165, 250);
-        p.add(egui::Shape::convex_polygon(
-            shield_pts,
-            shield_fill,
-            Stroke::new((size * 0.06).max(1.0), shield_rim),
-        ));
-
-        // White keyhole silhouette.
-        let key_color = Color32::from_rgb(248, 250, 252);
-        let head_center = Pos2::new(rect.center().x, rect.top() + h * 0.42);
-        p.circle_filled(head_center, size * 0.12, key_color);
-        let stem = egui::Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.top() + h * 0.59),
-            egui::vec2(size * 0.11, size * 0.22),
+        let s = size / 64.0;
+        let tile = egui::Rect::from_min_size(
+            Pos2::new(rect.left() + 4.0 * s, rect.top() + 4.0 * s),
+            egui::vec2(56.0 * s, 56.0 * s),
         );
-        p.rect_filled(stem, size * 0.03, key_color);
+        p.rect_filled(tile, 16.0 * s, Color32::from_rgb(11, 87, 208));
 
-        // Emerald status accent dot.
-        let dot_center = Pos2::new(rect.right() - w * 0.22, rect.bottom() - h * 0.22);
-        p.circle_filled(dot_center, size * 0.14, palette.bg_card);
-        p.circle_filled(dot_center, size * 0.10, Color32::from_rgb(16, 185, 129));
+        let r = 6.5 * s;
+        let accent = Color32::from_rgb(168, 199, 250);
+        for (cx, cy, color) in [
+            (22.5, 22.5, Color32::WHITE),
+            (41.5, 22.5, Color32::WHITE),
+            (22.5, 41.5, Color32::WHITE),
+            (41.5, 41.5, accent),
+        ] {
+            p.circle_filled(
+                Pos2::new(rect.left() + cx * s, rect.top() + cy * s),
+                r,
+                color,
+            );
+        }
     }
     response
 }
@@ -290,13 +247,18 @@ mod tests {
     #[test]
     fn encode_ico_bytes_produces_valid_multi_size_ico() {
         let bytes = encode_ico_bytes();
-        assert_eq!(&bytes[0..6], &[0, 0, 1, 0, 4, 0]);
+        assert_eq!(&bytes[0..6], &[0, 0, 1, 0, 5, 0]);
 
-        let mut total_expected = 6 + 4 * 16;
+        let mut total_expected = 6 + 5 * 16;
         for (idx, &expected_size) in ICO_SIZES.iter().enumerate() {
             let entry = &bytes[6 + idx * 16..6 + (idx + 1) * 16];
-            assert_eq!(entry[0], expected_size as u8);
-            assert_eq!(entry[1], expected_size as u8);
+            let expected_dim = if expected_size >= 256 {
+                0u8
+            } else {
+                expected_size as u8
+            };
+            assert_eq!(entry[0], expected_dim);
+            assert_eq!(entry[1], expected_dim);
             let byte_len = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
             let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
             assert_eq!(offset, total_expected);

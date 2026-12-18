@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const ICO_SIZES: &[usize] = &[16, 32, 48, 64];
+const ICO_SIZES: &[usize] = &[16, 32, 48, 64, 256];
 
 fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
@@ -37,62 +37,33 @@ fn sd_rounded_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
     out_d + in_d - r
 }
 
-fn sd_shield(x: f32, y: f32) -> f32 {
-    let base = sd_rounded_box(x, y + 0.08, 0.72, 0.70, 0.18);
-    let taper_y = (y - 0.05).max(0.0);
-    let half_w = (0.72 - taper_y * 0.85).max(0.04);
-    let lower = (x.abs() - half_w).max(y - 0.82);
-    if y > 0.05 {
-        base.max(lower)
-    } else {
-        base
-    }
-}
-
 fn sample_icon_pixel(nx: f32, ny: f32, pixel_step: f32) -> [f32; 4] {
-    let aa = pixel_step * 0.9;
+    let sx = (nx + 1.0) * 32.0;
+    let sy = (ny + 1.0) * 32.0;
+    let aa = pixel_step * 32.0 * 0.75;
     let mut color = [0.0_f32; 4];
 
-    let d_shield = sd_shield(nx, ny);
-    let shield_cov = 1.0 - smoothstep(-aa, aa, d_shield);
-    if shield_cov > 0.0 {
-        let grad = clamp01((ny + 0.80) / 1.60);
-        let r = (37.0 + (30.0 - 37.0) * grad) / 255.0;
-        let g = (99.0 + (64.0 - 99.0) * grad) / 255.0;
-        let b = (235.0 + (175.0 - 235.0) * grad) / 255.0;
-        color = blend_rgba(color, [r, g, b, shield_cov]);
+    let d_tile = sd_rounded_box(sx - 32.0, sy - 32.0, 28.0, 28.0, 16.0);
+    let tile_cov = 1.0 - smoothstep(-aa, aa, d_tile);
+    if tile_cov > 0.0 {
+        color = blend_rgba(
+            color,
+            [11.0 / 255.0, 87.0 / 255.0, 208.0 / 255.0, tile_cov],
+        );
+    }
 
-        let rim = smoothstep(-0.10 - aa, -0.10 + aa, d_shield) * shield_cov;
-        if rim > 0.0 {
-            color = blend_rgba(color, [96.0 / 255.0, 165.0 / 255.0, 250.0 / 255.0, rim * 0.75]);
+    const DOTS: [(f32, f32, [f32; 3]); 4] = [
+        (22.5, 22.5, [1.0, 1.0, 1.0]),
+        (41.5, 22.5, [1.0, 1.0, 1.0]),
+        (22.5, 41.5, [1.0, 1.0, 1.0]),
+        (41.5, 41.5, [168.0 / 255.0, 199.0 / 255.0, 250.0 / 255.0]),
+    ];
+    for (cx, cy, rgb) in DOTS {
+        let d_dot = (sx - cx).hypot(sy - cy) - 6.5;
+        let cov = 1.0 - smoothstep(-aa, aa, d_dot);
+        if cov > 0.0 {
+            color = blend_rgba(color, [rgb[0], rgb[1], rgb[2], cov]);
         }
-    }
-
-    let d_head = nx.hypot(ny + 0.14) - 0.21;
-    let stem_half = 0.085 + clamp01((ny - 0.02) / 0.36) * 0.04;
-    let d_stem = sd_rounded_box(nx, ny - 0.20, stem_half, 0.24, 0.04);
-    let key_cov = 1.0 - smoothstep(-aa, aa, d_head.min(d_stem));
-    if key_cov > 0.0 {
-        color = blend_rgba(
-            color,
-            [248.0 / 255.0, 250.0 / 255.0, 252.0 / 255.0, key_cov],
-        );
-    }
-
-    let d_dot_center = (nx - 0.48).hypot(ny - 0.48);
-    let ring_cov = 1.0 - smoothstep(-aa, aa, d_dot_center - 0.24);
-    if ring_cov > 0.0 {
-        color = blend_rgba(
-            color,
-            [15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, ring_cov * 0.90],
-        );
-    }
-    let dot_cov = 1.0 - smoothstep(-aa, aa, d_dot_center - 0.17);
-    if dot_cov > 0.0 {
-        color = blend_rgba(
-            color,
-            [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0, dot_cov],
-        );
     }
 
     color

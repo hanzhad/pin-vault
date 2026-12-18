@@ -1,356 +1,232 @@
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, Stroke};
-use pin_vault_core::memory::MAX_SECRET_BYTES;
-use pin_vault_core::meta::MAX_DESCRIPTION_BYTES;
+use eframe::egui::{self, Color32, CornerRadius, Stroke};
 use pin_vault_core::OuterLayer;
 
 use crate::app::FrameLayoutReport;
+use crate::s3_dialogs::{m3_modal_sheet, text_btn};
 use crate::state::{
-    ActiveDialog, DialogStep, ReceiverDraft, ReceiverPreset, SecretDeliverer, UnlockScope,
+    ActiveDialog, DialogStep, LogonDeliveryStatus, ReceiverPreset, SecretDeliverer, UnlockScope,
     VaultUiState, MIN_NEW_PIN_CHARS,
 };
 use crate::theme::{
-    ThemePalette, BODY_SIZE, CAPTION_SIZE, CONTROL_HEIGHT, SECTION_HEADING_SIZE, SPACE_SM,
-    SPACE_XS,
+    ThemePalette, BODY_SMALL_SIZE, LABEL_LARGE_SIZE, RADIUS_PILL, RADIUS_SMALL, SPACE_1, SPACE_2,
+    TITLE_MEDIUM_SIZE,
 };
 use crate::widgets::{
-    badge_pill, clear_egui_sensitive_memory, error_alert, field_error_text, receiver_builder_ui,
-    show_sensitive_singleline, warning_alert,
+    clear_egui_sensitive_memory, collapsible_output_box, error_alert, filled_button, filter_chip,
+    indeterminate_bar, status_badge, tactile_pin_field, warning_alert, StatusTone,
 };
 
-const QUICK_KINDS: &[&str] = &["token", "password", "api-key", "ssh-key", "env"];
-
-#[allow(clippy::too_many_arguments)]
-fn render_receiver_section_ui(
+fn danger_filled_button(
     ui: &mut egui::Ui,
-    palette: &ThemePalette,
-    receivers: &mut Vec<ReceiverDraft>,
-    receiver: &mut String,
-    receiver_target: &str,
-    receiver_mode: &mut crate::state::ReceiverMode,
-    receiver_preset: &mut ReceiverPreset,
-    probe_cache: &mut crate::state::ReceiverProbeCache,
-    error: Option<&str>,
-    prefix: &str,
-    report: &mut FrameLayoutReport,
-) {
-    if receivers.is_empty() {
-        receiver_builder_ui(ui, palette, receiver, receiver_mode, receiver_preset, probe_cache, error);
-        let add_btn = ui.button("+ Add Receiver");
-        report.record_control(ui, &format!("{prefix}:recv_add"), add_btn.rect, true);
-        if add_btn.clicked() {
-            if !receiver.trim().is_empty() {
-                receivers.push(ReceiverDraft {
-                    target: receiver_target.trim().to_string(),
-                    command: receiver.trim().to_string(),
-                    tags_csv: String::new(),
-                });
-            }
-            receivers.push(ReceiverDraft::default());
-        }
-        return;
-    }
-    let mut remove_idx = None;
-    for (idx, draft) in receivers.iter_mut().enumerate() {
-        ui.push_id((prefix, idx), |ui| {
-            ui.horizontal(|ui| {
-                let t = ui.add(egui::TextEdit::singleline(&mut draft.target).hint_text("target").desired_width(120.0));
-                report.record_control(ui, &format!("{prefix}:recv_target_{idx}"), t.rect, true);
-                let tags = ui.add(egui::TextEdit::singleline(&mut draft.tags_csv).hint_text("tags (csv)").desired_width(120.0));
-                report.record_control(ui, &format!("{prefix}:recv_tags_{idx}"), tags.rect, true);
-                let rm = ui.button("Remove");
-                report.record_control(ui, &format!("{prefix}:recv_rm_{idx}"), rm.rect, true);
-                if rm.clicked() {
-                    remove_idx = Some(idx);
-                }
-            });
-            let cmd = ui.add(egui::TextEdit::singleline(&mut draft.command).hint_text("receiver command").code_editor().desired_width(f32::INFINITY));
-            report.record_control(ui, &format!("{prefix}:recv_cmd_{idx}"), cmd.rect, true);
-            ui.add_space(SPACE_XS);
-        });
-    }
-    if let Some(idx) = remove_idx {
-        receivers.remove(idx);
-    }
-    let add_btn = ui.button("+ Add Receiver");
-    report.record_control(ui, &format!("{prefix}:recv_add"), add_btn.rect, true);
-    if add_btn.clicked() {
-        receivers.push(ReceiverDraft::default());
-    }
-    field_error_text(ui, palette, error);
-}
-
-fn modal_bounds(ctx: &egui::Context) -> (f32, f32, f32, egui::Rect, egui::Pos2) {
-    let screen = ctx.screen_rect();
-    let avail = ctx.available_rect();
-    let max_w = (screen.width() - 32.0).clamp(240.0, 560.0);
-    let max_h = (avail.height() - 24.0).max(160.0);
-    let scroll_max_h = (max_h - 170.0).max(80.0);
-    let top_pos = egui::pos2(screen.center().x, avail.top() + 8.0);
-    (max_w, max_h, scroll_max_h, screen, top_pos)
-}
-
-fn primary_button(ui: &mut egui::Ui, palette: &ThemePalette, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).color(Color32::WHITE).strong())
-            .fill(palette.accent_primary)
-            .stroke(Stroke::new(1.0_f32, palette.accent_primary)),
-    )
-}
-
-fn danger_button(ui: &mut egui::Ui, palette: &ThemePalette, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).color(palette.danger_fg).strong())
-            .fill(palette.danger_bg)
-            .stroke(Stroke::new(1.0_f32, palette.danger)),
-    )
-}
-
-fn field_label(ui: &mut egui::Ui, palette: &ThemePalette, text: &str) {
-    ui.label(
-        egui::RichText::new(text)
-            .size(BODY_SIZE)
-            .strong()
-            .color(palette.text_secondary),
-    );
-}
-
-fn render_kind_chips(ui: &mut egui::Ui, palette: &ThemePalette, kind: &mut String) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            egui::RichText::new("Quick kind:")
-                .size(CAPTION_SIZE)
-                .color(palette.text_muted),
-        );
-        for candidate in QUICK_KINDS {
-            let active = kind.trim() == *candidate;
-            if ui.selectable_label(active, *candidate).clicked() {
-                *kind = (*candidate).to_string();
-            }
-        }
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_pin_row(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    pin_buf: &mut String,
-    hint: &str,
-    auto_focus: bool,
-    revealed: &mut bool,
-    report: &mut FrameLayoutReport,
-    control_label: &str,
-    inside_scroll: bool,
+    p: &ThemePalette,
+    label: &str,
+    enabled: bool,
 ) -> egui::Response {
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), CONTROL_HEIGHT),
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            let toggle_label = if *revealed { "Hide" } else { "Show" };
-            let toggle_resp = ui.button(toggle_label);
-            report.record_control(
-                ui,
-                &format!("{control_label}:toggle"),
-                toggle_resp.rect,
-                inside_scroll,
-            );
-            if toggle_resp.clicked() {
-                *revealed = !*revealed;
-            }
-            let input_w = (ui.available_width() - 2.0).max(60.0);
-            let input_resp = show_sensitive_singleline(
-                ui,
-                id,
-                pin_buf,
-                hint,
-                auto_focus,
-                !*revealed,
-                Some(input_w),
-            );
-            report.record_control(ui, control_label, input_resp.rect, inside_scroll);
-            input_resp
-        },
-    )
-    .inner
+    let bg = if enabled { p.error } else { p.surface_container_highest };
+    let fg = if enabled {
+        if p.is_dark { p.on_primary } else { Color32::WHITE }
+    } else {
+        p.on_surface_muted
+    };
+    let btn = egui::Button::new(egui::RichText::new(label).size(LABEL_LARGE_SIZE).strong().color(fg))
+        .fill(bg)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(RADIUS_PILL))
+        .min_size(egui::vec2(0.0, 36.0));
+    ui.add_enabled(enabled, btn)
+}
+
+fn render_live_statuses(ui: &mut egui::Ui, p: &ThemePalette, rows: &[(String, LogonDeliveryStatus)]) {
+    let fill = if p.is_dark { p.surface_container } else { p.surface_container_low };
+    for (lbl, st) in rows {
+        egui::Frame::NONE
+            .fill(fill)
+            .corner_radius(egui::CornerRadius::same(RADIUS_SMALL))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(lbl).size(BODY_SMALL_SIZE).color(p.on_surface));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (txt, tone) = match st {
+                            LogonDeliveryStatus::Delivering => ("Delivering", StatusTone::Neutral),
+                            LogonDeliveryStatus::Delivered => ("Delivered", StatusTone::Success),
+                            LogonDeliveryStatus::Skipped => ("Skipped", StatusTone::Neutral),
+                            LogonDeliveryStatus::Failed(_) => ("Failed", StatusTone::Error),
+                        };
+                        status_badge(ui, p, txt, tone);
+                    });
+                });
+            });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_unlock_dialog(
     ctx: &egui::Context,
     state: &mut VaultUiState,
-    palette: &ThemePalette,
+    p: &ThemePalette,
     outer: &dyn OuterLayer,
     deliverer: &dyn SecretDeliverer,
     take_focus: bool,
     dialog_focus_armed: &mut bool,
     report: &mut FrameLayoutReport,
 ) {
-    let (max_w, max_h, scroll_max_h, screen, top_pos) = modal_bounds(ctx);
+    let busy = state.is_dialog_busy();
+    let busy_msg = state.dialog_busy_message().map(str::to_string);
     let available_tags = state.available_tags();
-    let entries_snapshot = state.entries.clone();
-    let mut submit = false;
-    let mut close = false;
+    let entry_count = state.entries.len();
+    let (mut submit, mut close) = (false, false);
 
-    let win_resp = egui::Window::new("Unlock Entries")
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(top_pos)
-        .constrain_to(screen.shrink(8.0))
-        .default_width(max_w)
-        .min_width(max_w)
-        .max_size(egui::vec2(max_w, max_h))
-        .show(ctx, |ui| {
-            ui.set_max_width((max_w - 32.0).max(200.0));
-            if let ActiveDialog::Unlock {
-                ref scope,
-                ref mut tag_input,
-                ref mut pin,
-                ref error,
-            } = state.active_dialog
-            {
-                let mut enter_pressed = false;
-                let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("unlock_modal_scroll")
-                    .max_height(scroll_max_h)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(scroll_w));
-                        match scope {
-                            UnlockScope::All => {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "Unlock and deliver all {} entry(s) in the vault.",
-                                            entries_snapshot.len()
-                                        ))
-                                        .size(BODY_SIZE)
-                                        .color(palette.text_primary),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                            UnlockScope::Selected(name) => {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "Unlock and deliver entry '{name}'."
-                                        ))
-                                        .size(BODY_SIZE)
-                                        .color(palette.text_primary),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                            UnlockScope::ByTag => {
-                                field_label(ui, palette, "Tag:");
-                                let tag_resp = ui.add(
-                                    egui::TextEdit::singleline(tag_input)
-                                        .hint_text("Enter tag name")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(ui, "modal:unlock:tag_input", tag_resp.rect, true);
-
-                                if !available_tags.is_empty() {
-                                    ui.add_space(SPACE_XS);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(
-                                            egui::RichText::new("Existing tags:")
-                                                .size(CAPTION_SIZE)
-                                                .color(palette.text_muted),
-                                        );
-                                        for tag in &available_tags {
-                                            let active = tag_input.trim() == tag;
-                                            let chip = ui.selectable_label(active, tag);
-                                            report.record_control(
-                                                ui,
-                                                &format!("modal:unlock:tag_chip:{tag}"),
-                                                chip.rect,
-                                                true,
-                                            );
-                                            if chip.clicked() {
-                                                *tag_input = tag.clone();
-                                            }
-                                        }
-                                    });
-                                }
-
-                                ui.add_space(SPACE_XS);
-                                let match_count = crate::state::tag_match_count(&entries_snapshot, tag_input);
-                                let match_text = if match_count == 1 {
-                                    "1 matching entry".to_string()
-                                } else {
-                                    format!("{match_count} matching entries")
-                                };
-                                badge_pill(
-                                    ui,
-                                    &match_text,
-                                    if match_count > 0 {
-                                        palette.info_bg
-                                    } else {
-                                        palette.bg_elevated
-                                    },
-                                    if match_count > 0 {
-                                        palette.info_fg
-                                    } else {
-                                        palette.text_secondary
-                                    },
-                                );
-                            }
-                        }
-
-                        ui.add_space(SPACE_SM);
-                        field_label(ui, palette, "Vault PIN:");
-                        let pin_resp = render_pin_row(
-                            ui,
-                            egui::Id::new("unlock_pin_input"),
-                            &mut *pin,
-                            "Enter vault PIN",
-                            take_focus,
-                            &mut state.dialog_pin_revealed,
-                            report,
-                            "modal:unlock:pin",
-                            true,
-                        );
-                        if pin_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            enter_pressed = true;
-                        }
-                        if let Some(ref err) = error {
-                            ui.add_space(SPACE_XS);
-                            error_alert(ui, palette, err);
-                        }
-                    });
-
-                ui.add_space(SPACE_SM);
-                ui.separator();
+    let esc = m3_modal_sheet(ctx, p, "modal:Unlock", 420.0, busy, report, |ui, scroll_h, report| {
+        if state.unlock_live.summary.is_some() {
+            ui.label(egui::RichText::new("Unlock summary").size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+            if let Some(ref s) = state.unlock_live.summary {
                 ui.horizontal_wrapped(|ui| {
-                    let unlock_resp = primary_button(ui, palette, "Unlock");
-                    report.record_control(ui, "modal:unlock:Unlock", unlock_resp.rect, false);
-                    if unlock_resp.clicked() || enter_pressed {
-                        submit = true;
+                    status_badge(ui, p, &format!("Delivered {}", s.delivered_count()), StatusTone::Success);
+                    if s.skipped_count() > 0 {
+                        status_badge(ui, p, &format!("Skipped {}", s.skipped_count()), StatusTone::Neutral);
                     }
-                    let cancel_resp = ui.button("Cancel");
-                    report.record_control(ui, "modal:unlock:Cancel", cancel_resp.rect, false);
-                    if cancel_resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        close = true;
+                    if s.failed_count() > 0 {
+                        status_badge(ui, p, &format!("Failed {}", s.failed_count()), StatusTone::Error);
                     }
                 });
             }
+            egui::ScrollArea::vertical().id_salt("s4b_summary_scroll").max_height(scroll_h).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = SPACE_1;
+                render_live_statuses(ui, p, &state.unlock_live.statuses);
+                if let Some(copied) = collapsible_output_box(
+                    ui,
+                    p,
+                    "s4b_out",
+                    state.unlock_live.output.lines(),
+                    &mut state.unlock_live.output_filter,
+                    &mut state.unlock_live.output_expanded,
+                ) {
+                    ctx.copy_text(copied);
+                }
+            });
+            ui.add_space(SPACE_2);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let done = filled_button(ui, p, "Done", true);
+                report.record_control(ui, "modal:unlock:Done", done.rect, false);
+                if done.clicked() { close = true; }
+            });
+            return;
+        }
+
+        let (title, submit_lbl) = match &state.active_dialog {
+            ActiveDialog::Unlock { scope: UnlockScope::Selected(n), .. } => (format!("Unlock \"{n}\""), "Unlock & deliver"),
+            ActiveDialog::Unlock { scope: UnlockScope::EntryTarget { entry, target }, .. } => (format!("Deliver \"{entry}\" → {target}"), "Deliver"),
+            _ => ("Unlock vault".to_string(), "Unlock"),
+        };
+        ui.label(egui::RichText::new(title).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+
+        egui::ScrollArea::vertical().id_salt("s4a_unlock_scroll").max_height(scroll_h).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = SPACE_2;
+            let entries = &state.entries;
+            let target_in = &mut state.unlock_live.target_input;
+            let pin_rev = &mut state.dialog_pin_revealed;
+            if let ActiveDialog::Unlock { ref mut scope, ref mut tag_input, ref mut pin, ref error } = state.active_dialog {
+                let is_batch = matches!(scope, UnlockScope::All | UnlockScope::ByTag | UnlockScope::ByTarget);
+                if is_batch {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if filter_chip(ui, p, &format!("All ({entry_count})"), matches!(scope, UnlockScope::All)).clicked() {
+                                *scope = UnlockScope::All;
+                            }
+                            if filter_chip(ui, p, "By tag", matches!(scope, UnlockScope::ByTag)).clicked() {
+                                *scope = UnlockScope::ByTag;
+                            }
+                            if filter_chip(ui, p, "By target", matches!(scope, UnlockScope::ByTarget)).clicked() {
+                                *scope = UnlockScope::ByTarget;
+                            }
+                        });
+                    });
+                }
+                match scope {
+                    UnlockScope::ByTag => {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            let r = ui.add(egui::TextEdit::singleline(tag_input).hint_text("Tag name").desired_width(f32::INFINITY));
+                            report.record_control(ui, "modal:unlock:tag", r.rect, true);
+                            if !available_tags.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    for t in available_tags.iter().take(6) {
+                                        if filter_chip(ui, p, t, tag_input.trim() == t.as_str()).clicked() {
+                                            *tag_input = t.clone();
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        let matched = entries.iter().filter(|e| !tag_input.trim().is_empty() && e.matches_tag(tag_input.trim())).count();
+                        status_badge(ui, p, &format!("Matches: {matched} entries"), StatusTone::Neutral);
+                    }
+                    UnlockScope::ByTarget => {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            let r = ui.add(egui::TextEdit::singleline(target_in).hint_text("Receiver target name").desired_width(f32::INFINITY));
+                            report.record_control(ui, "modal:unlock:target", r.rect, true);
+                        });
+                        let t = target_in.trim();
+                        let matched = entries.iter().filter(|e| !t.is_empty() && e.receivers.iter().any(|r| r.target == t)).count();
+                        status_badge(ui, p, &format!("Matches: {matched} entries"), StatusTone::Neutral);
+                    }
+                    UnlockScope::Selected(name) => {
+                        let has_recv = entries.iter().find(|e| e.name == *name).is_some_and(|e| e.receiver_present != Some(false));
+                        let sub = if has_recv {
+                            "Enter PIN to decrypt and deliver to configured receivers."
+                        } else {
+                            "Verify encrypted payload and run any configured receiver."
+                        };
+                        ui.label(egui::RichText::new(sub).size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+                    }
+                    UnlockScope::EntryTarget { target, .. } => {
+                        ui.label(egui::RichText::new(format!("Deliver to target \"{target}\" only.")).size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+                    }
+                    UnlockScope::All => {}
+                }
+
+                ui.add_enabled_ui(!busy, |ui| {
+                    let pr = tactile_pin_field(ui, p, egui::Id::new("s4_unlock_pin"), pin, pin_rev, "Vault PIN", take_focus, error.is_some());
+                    report.record_control(ui, "modal:unlock:pin", pr.rect, true);
+                    if pr.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                });
+                if let Some(ref err) = error {
+                    error_alert(ui, p, err);
+                }
+            }
+            if busy {
+                indeterminate_bar(ui, p, true);
+                ui.label(egui::RichText::new(busy_msg.as_deref().unwrap_or("Unlocking...")).size(BODY_SMALL_SIZE).color(p.on_surface_muted));
+                render_live_statuses(ui, p, &state.unlock_live.statuses);
+            }
         });
 
-    if let Some(resp) = win_resp {
-        report.record_modal("modal:Unlock", resp.response.rect);
-    }
+        ui.add_space(SPACE_2);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let lbl = if busy { "Unlocking..." } else { submit_lbl };
+            let ok = filled_button(ui, p, lbl, !busy);
+            report.record_control(ui, "modal:unlock:Unlock", ok.rect, false);
+            let cancel = text_btn(ui, p, "Cancel", !busy);
+            report.record_control(ui, "modal:unlock:Cancel", cancel.rect, false);
+            if !busy && ok.clicked() { submit = true; }
+            if !busy && cancel.clicked() { close = true; }
+        });
+    });
 
-    if submit {
-        if state.submit_unlock_dialog(outer, deliverer).is_err() {
+    if submit && !busy {
+        clear_egui_sensitive_memory(ctx);
+        if state.has_async_outer() {
+            if !state.start_unlock_async(Some(ctx.clone())) {
+                *dialog_focus_armed = true;
+            }
+        } else if state.submit_unlock_dialog(outer, deliverer).is_err() {
             *dialog_focus_armed = true;
         }
-        clear_egui_sensitive_memory(ctx);
-    } else if close {
+    } else if (close || esc) && !busy {
         state.close_dialog();
         clear_egui_sensitive_memory(ctx);
     }
@@ -360,928 +236,60 @@ fn render_unlock_dialog(
 fn render_view_secret_prompt_dialog(
     ctx: &egui::Context,
     state: &mut VaultUiState,
-    palette: &ThemePalette,
+    p: &ThemePalette,
     outer: &dyn OuterLayer,
     now: Instant,
     take_focus: bool,
     dialog_focus_armed: &mut bool,
     report: &mut FrameLayoutReport,
 ) {
-    let (max_w, max_h, scroll_max_h, screen, top_pos) = modal_bounds(ctx);
-    let mut submit = false;
-    let mut close = false;
+    let busy = state.is_dialog_busy();
+    let busy_msg = state.dialog_busy_message().map(str::to_string);
+    let (mut submit, mut close) = (false, false);
 
-    let win_resp = egui::Window::new("View Secret")
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(top_pos)
-        .constrain_to(screen.shrink(8.0))
-        .default_width(max_w)
-        .min_width(max_w)
-        .max_size(egui::vec2(max_w, max_h))
-        .show(ctx, |ui| {
-            ui.set_max_width((max_w - 32.0).max(200.0));
-            if let ActiveDialog::ViewSecretPrompt {
-                ref entry_name,
-                ref mut pin,
-                ref error,
-            } = state.active_dialog
-            {
-                let mut enter_pressed = false;
-                let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("view_secret_modal_scroll")
-                    .max_height(scroll_max_h)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(scroll_w));
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "Enter the vault PIN to decrypt '{entry_name}'."
-                                ))
-                                .size(BODY_SIZE)
-                                .color(palette.text_primary),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(SPACE_SM);
-                        field_label(ui, palette, "Vault PIN:");
-                        let pin_resp = render_pin_row(
-                            ui,
-                            egui::Id::new("view_secret_pin_input"),
-                            &mut *pin,
-                            "Enter vault PIN",
-                            take_focus,
-                            &mut state.dialog_pin_revealed,
-                            report,
-                            "modal:view_secret:pin",
-                            true,
-                        );
-                        if pin_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            enter_pressed = true;
-                        }
-                        if let Some(ref err) = error {
-                            ui.add_space(SPACE_XS);
-                            error_alert(ui, palette, err);
-                        }
-                    });
-
-                ui.add_space(SPACE_SM);
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    let decrypt_resp = primary_button(ui, palette, "Decrypt");
-                    report.record_control(
-                        ui,
-                        "modal:view_secret:Decrypt",
-                        decrypt_resp.rect,
-                        false,
-                    );
-                    if decrypt_resp.clicked() || enter_pressed {
-                        submit = true;
-                    }
-                    let cancel_resp = ui.button("Cancel");
-                    report.record_control(ui, "modal:view_secret:Cancel", cancel_resp.rect, false);
-                    if cancel_resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        close = true;
-                    }
-                });
+    let esc = m3_modal_sheet(ctx, p, "modal:ViewSecretPrompt", 420.0, busy, report, |ui, _, report| {
+        let pin_rev = &mut state.dialog_pin_revealed;
+        if let ActiveDialog::ViewSecretPrompt { ref entry_name, ref mut pin, ref error } = state.active_dialog {
+            ui.label(egui::RichText::new(format!("View \"{entry_name}\"")).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+            ui.label(egui::RichText::new("Enter PIN to decrypt secret for 30 seconds.").size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+            ui.add_enabled_ui(!busy, |ui| {
+                let pr = tactile_pin_field(ui, p, egui::Id::new("s4_view_pin"), pin, pin_rev, "Vault PIN", take_focus, error.is_some());
+                report.record_control(ui, "modal:view_secret:pin", pr.rect, false);
+                if pr.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submit = true;
+                }
+            });
+            if busy {
+                indeterminate_bar(ui, p, true);
+                ui.label(egui::RichText::new(busy_msg.as_deref().unwrap_or("Decrypting...")).size(BODY_SMALL_SIZE).color(p.on_surface_muted));
             }
+            if let Some(ref err) = error {
+                error_alert(ui, p, err);
+            }
+        }
+        ui.add_space(SPACE_2);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let ok = filled_button(ui, p, if busy { "Decrypting..." } else { "Decrypt" }, !busy);
+            report.record_control(ui, "modal:view_secret:Decrypt", ok.rect, false);
+            let cancel = text_btn(ui, p, "Cancel", !busy);
+            report.record_control(ui, "modal:view_secret:Cancel", cancel.rect, false);
+            if !busy && ok.clicked() { submit = true; }
+            if !busy && cancel.clicked() { close = true; }
         });
+    });
 
-    if let Some(resp) = win_resp {
-        report.record_modal("modal:ViewSecretPrompt", resp.response.rect);
-    }
-
-    if submit {
-        if state.submit_view_secret_prompt(outer, now).is_err() {
+    if submit && !busy {
+        clear_egui_sensitive_memory(ctx);
+        if state.has_async_outer() {
+            if !state.start_reveal_async(Some(ctx.clone())) {
+                *dialog_focus_armed = true;
+            }
+        } else if state.submit_view_secret_prompt(outer, now).is_err() {
             *dialog_focus_armed = true;
         }
-        clear_egui_sensitive_memory(ctx);
-    } else if close {
+    } else if (close || esc) && !busy {
         state.close_dialog();
         clear_egui_sensitive_memory(ctx);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_add_entry_dialog(
-    ctx: &egui::Context,
-    state: &mut VaultUiState,
-    palette: &ThemePalette,
-    outer: &dyn OuterLayer,
-    step: DialogStep,
-    take_focus: bool,
-    dialog_focus_armed: &mut bool,
-    receiver_preset: &mut ReceiverPreset,
-    report: &mut FrameLayoutReport,
-) {
-    let (max_w, max_h, scroll_max_h, screen, top_pos) = modal_bounds(ctx);
-    let is_empty_vault = state.entries.is_empty();
-
-    match step {
-        DialogStep::Form => {
-            let mut next = false;
-            let mut close = false;
-            let win_resp = egui::Window::new("Add Secret — Step 1 of 2: Entry Details")
-                .collapsible(false)
-                .resizable(false)
-                .pivot(egui::Align2::CENTER_TOP)
-                .fixed_pos(top_pos)
-                .constrain_to(screen.shrink(8.0))
-                .default_width(max_w)
-                .min_width(max_w)
-                .max_size(egui::vec2(max_w, max_h))
-                .show(ctx, |ui| {
-                    ui.set_max_width((max_w - 32.0).max(200.0));
-                    let mut probe_cache = std::mem::take(&mut state.receiver_probe_cache);
-                    if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
-                        let summary_error = form.error.clone();
-                        let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("add_entry_step1_scroll")
-                            .max_height(scroll_max_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.set_max_width(ui.available_width().min(scroll_w));
-                                if let Some(ref err) = summary_error {
-                                    error_alert(ui, palette, err);
-                                    ui.add_space(SPACE_XS);
-                                }
-                                field_label(ui, palette, "Entry Name *");
-                                let name_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.name)
-                                        .hint_text("e.g. github-pat")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(ui, "modal:add:name", name_resp.rect, true);
-                                if take_focus {
-                                    name_resp.request_focus();
-                                }
-                                field_error_text(ui, palette, form.field_errors.name.as_deref());
-
-                                ui.add_space(SPACE_SM);
-                                ui.horizontal_wrapped(|ui| {
-                                    field_label(ui, palette, "Secret Value *");
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} / {} bytes",
-                                            form.secret.len(),
-                                            MAX_SECRET_BYTES
-                                        ))
-                                        .size(CAPTION_SIZE)
-                                        .color(if form.secret.len() > MAX_SECRET_BYTES {
-                                            palette.danger
-                                        } else {
-                                            palette.text_muted
-                                        }),
-                                    );
-                                });
-                                let _ = render_pin_row(
-                                    ui,
-                                    egui::Id::new("add_secret_input"),
-                                    &mut form.secret,
-                                    "Secret value",
-                                    false,
-                                    &mut form.secret_revealed,
-                                    report,
-                                    "modal:add:secret",
-                                    true,
-                                );
-                                field_error_text(ui, palette, form.field_errors.secret.as_deref());
-
-                                ui.add_space(SPACE_SM);
-                                field_label(ui, palette, "Note (optional, single line)");
-                                let note_resp = show_sensitive_singleline(
-                                    ui,
-                                    egui::Id::new("add_note_input"),
-                                    &mut form.note,
-                                    "Optional single-line note",
-                                    false,
-                                    false,
-                                    None,
-                                );
-                                report.record_control(ui, "modal:add:note", note_resp.rect, true);
-                                field_error_text(ui, palette, form.field_errors.note.as_deref());
-
-                                ui.add_space(SPACE_SM);
-                                field_label(ui, palette, "Receiver Command");
-                                render_receiver_section_ui(
-                                    ui, palette, &mut form.receivers, &mut form.receiver,
-                                    &form.receiver_target, &mut form.receiver_mode, receiver_preset,
-                                    &mut probe_cache, form.field_errors.receiver.as_deref(),
-                                    "modal:add", report,
-                                );
-
-                                ui.add_space(SPACE_XS);
-                                ui.label(
-                                    egui::RichText::new("Metadata (optional)")
-                                        .size(SECTION_HEADING_SIZE)
-                                        .strong()
-                                        .color(palette.text_primary),
-                                );
-                                ui.add_space(SPACE_XS);
-
-                                field_label(ui, palette, "Kind");
-                                render_kind_chips(ui, palette, &mut form.kind);
-                                let kind_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.kind)
-                                        .hint_text("e.g. token, api-key")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(ui, "modal:add:kind", kind_resp.rect, true);
-                                field_error_text(ui, palette, form.field_errors.kind.as_deref());
-
-                                ui.add_space(SPACE_XS);
-                                field_label(ui, palette, "Tags (comma-separated)");
-                                let tags_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.tags_csv)
-                                        .hint_text("e.g. work, ci, github")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(ui, "modal:add:tags", tags_resp.rect, true);
-                                field_error_text(ui, palette, form.field_errors.tags.as_deref());
-
-                                ui.add_space(SPACE_XS);
-                                ui.horizontal_wrapped(|ui| {
-                                    field_label(ui, palette, "Description");
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} / {} bytes",
-                                            form.description.len(),
-                                            MAX_DESCRIPTION_BYTES
-                                        ))
-                                        .size(CAPTION_SIZE)
-                                        .color(if form.description.len() > MAX_DESCRIPTION_BYTES {
-                                            palette.danger
-                                        } else {
-                                            palette.text_muted
-                                        }),
-                                    );
-                                });
-                                let desc_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.description)
-                                        .hint_text("Short non-secret description")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(
-                                    ui,
-                                    "modal:add:description",
-                                    desc_resp.rect,
-                                    true,
-                                );
-                                field_error_text(
-                                    ui,
-                                    palette,
-                                    form.field_errors.description.as_deref(),
-                                );
-
-                                ui.add_space(SPACE_XS);
-                                field_label(ui, palette, "Expects");
-                                let expects_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.expects)
-                                        .hint_text("Expected secret format")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(
-                                    ui,
-                                    "modal:add:expects",
-                                    expects_resp.rect,
-                                    true,
-                                );
-                                field_error_text(ui, palette, form.field_errors.expects.as_deref());
-
-                                ui.add_space(SPACE_XS);
-                                field_label(ui, palette, "Receiver Target");
-                                let target_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.receiver_target)
-                                        .hint_text("Display target label")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(
-                                    ui,
-                                    "modal:add:receiver_target",
-                                    target_resp.rect,
-                                    true,
-                                );
-                                field_error_text(
-                                    ui,
-                                    palette,
-                                    form.field_errors.receiver_target.as_deref(),
-                                );
-                            });
-
-                        ui.add_space(SPACE_SM);
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            let next_resp = primary_button(ui, palette, "Continue to PIN ->");
-                            report.record_control(
-                                ui,
-                                "modal:add:Continue to PIN ->",
-                                next_resp.rect,
-                                false,
-                            );
-                            if next_resp.clicked() {
-                                next = true;
-                            }
-                            let cancel_resp = ui.button("Cancel");
-                            report.record_control(ui, "modal:add:Cancel", cancel_resp.rect, false);
-                            if cancel_resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            {
-                                close = true;
-                            }
-                        });
-                    }
-                    state.receiver_probe_cache = probe_cache;
-                });
-
-            if let Some(resp) = win_resp {
-                report.record_modal("modal:AddEntry:Step1", resp.response.rect);
-            }
-
-            if next {
-                let res = state.advance_add_entry();
-                clear_egui_sensitive_memory(ctx);
-                if res.is_ok() {
-                    *dialog_focus_armed = true;
-                }
-            } else if close {
-                state.close_dialog();
-                clear_egui_sensitive_memory(ctx);
-            }
-        }
-        DialogStep::Pin => {
-            let mut submit = false;
-            let mut back = false;
-            let mut close = false;
-            let title = if is_empty_vault {
-                "Add Secret — Step 2 of 2: Set Vault PIN"
-            } else {
-                "Add Secret — Step 2 of 2: Protect with Vault PIN"
-            };
-
-            let win_resp = egui::Window::new(title)
-                .collapsible(false)
-                .resizable(false)
-                .pivot(egui::Align2::CENTER_TOP)
-                .fixed_pos(top_pos)
-                .constrain_to(screen.shrink(8.0))
-                .default_width(max_w)
-                .min_width(max_w)
-                .max_size(egui::vec2(max_w, max_h))
-                .show(ctx, |ui| {
-                    ui.set_max_width((max_w - 32.0).max(200.0));
-                    if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
-                        let mut enter_pressed = false;
-                        let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("add_entry_step2_scroll")
-                            .max_height(scroll_max_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.set_max_width(ui.available_width().min(scroll_w));
-                                if is_empty_vault {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(format!(
-                                                "Set a Vault PIN (at least {MIN_NEW_PIN_CHARS} characters). All entries in this vault share this PIN."
-                                            ))
-                                            .size(BODY_SIZE)
-                                            .color(palette.text_primary),
-                                        )
-                                        .wrap(),
-                                    );
-                                } else {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(format!(
-                                                "Enter your Vault PIN to encrypt and save '{}'.",
-                                                form.name.trim()
-                                            ))
-                                            .size(BODY_SIZE)
-                                            .color(palette.text_primary),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-
-                                ui.add_space(SPACE_SM);
-                                ui.horizontal_wrapped(|ui| {
-                                    field_label(ui, palette, "Vault PIN *");
-                                    if is_empty_vault {
-                                        let chars = form.pin.chars().count();
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{chars} chars (min {MIN_NEW_PIN_CHARS})"
-                                            ))
-                                            .size(CAPTION_SIZE)
-                                            .color(if chars >= MIN_NEW_PIN_CHARS {
-                                                palette.success
-                                            } else {
-                                                palette.text_muted
-                                            }),
-                                        );
-                                    }
-                                });
-                                let pin_resp = render_pin_row(
-                                    ui,
-                                    egui::Id::new("add_pin_input"),
-                                    &mut form.pin,
-                                    "Vault PIN",
-                                    take_focus,
-                                    &mut form.pin_revealed,
-                                    report,
-                                    "modal:add:pin",
-                                    true,
-                                );
-                                field_error_text(ui, palette, form.field_errors.pin.as_deref());
-
-                                if is_empty_vault {
-                                    ui.add_space(SPACE_SM);
-                                    field_label(ui, palette, "Confirm PIN *");
-                                    let confirm_resp = show_sensitive_singleline(
-                                        ui,
-                                        egui::Id::new("add_confirm_pin_input"),
-                                        &mut form.confirm_pin,
-                                        "Repeat Vault PIN",
-                                        false,
-                                        !form.pin_revealed,
-                                        None,
-                                    );
-                                    report.record_control(
-                                        ui,
-                                        "modal:add:confirm_pin",
-                                        confirm_resp.rect,
-                                        true,
-                                    );
-                                    field_error_text(
-                                        ui,
-                                        palette,
-                                        form.field_errors.confirm_pin.as_deref(),
-                                    );
-                                    if confirm_resp.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                    {
-                                        enter_pressed = true;
-                                    }
-                                } else if pin_resp.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                {
-                                    enter_pressed = true;
-                                }
-                                if let Some(ref err) = form.error {
-                                    ui.add_space(SPACE_XS);
-                                    error_alert(ui, palette, err);
-                                }
-                            });
-
-                        ui.add_space(SPACE_SM);
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            let save_resp = primary_button(ui, palette, "Save Entry");
-                            report.record_control(
-                                ui,
-                                "modal:add:Save Entry",
-                                save_resp.rect,
-                                false,
-                            );
-                            if save_resp.clicked() || enter_pressed {
-                                submit = true;
-                            }
-                            let back_resp = ui.button("<- Back");
-                            report.record_control(ui, "modal:add:<- Back", back_resp.rect, false);
-                            if back_resp.clicked() {
-                                back = true;
-                            }
-                            let cancel_resp = ui.button("Cancel");
-                            report.record_control(ui, "modal:add:Cancel2", cancel_resp.rect, false);
-                            if cancel_resp.clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            {
-                                close = true;
-                            }
-                        });
-                    }
-                });
-
-            if let Some(resp) = win_resp {
-                report.record_modal("modal:AddEntry:Step2", resp.response.rect);
-            }
-
-            if submit {
-                let res = state.submit_add_entry(outer);
-                clear_egui_sensitive_memory(ctx);
-                if res.is_err() {
-                    *dialog_focus_armed = true;
-                }
-            } else if back {
-                state.back_add_entry();
-                clear_egui_sensitive_memory(ctx);
-                *dialog_focus_armed = true;
-            } else if close {
-                state.close_dialog();
-                clear_egui_sensitive_memory(ctx);
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_update_entry_dialog(
-    ctx: &egui::Context,
-    state: &mut VaultUiState,
-    palette: &ThemePalette,
-    outer: &dyn OuterLayer,
-    step: DialogStep,
-    take_focus: bool,
-    dialog_focus_armed: &mut bool,
-    receiver_preset: &mut ReceiverPreset,
-    report: &mut FrameLayoutReport,
-) {
-    let (max_w, max_h, scroll_max_h, screen, top_pos) = modal_bounds(ctx);
-
-    match step {
-        DialogStep::Form => {
-            let mut next = false;
-            let mut close = false;
-            let win_resp = egui::Window::new("Edit Entry — Step 1 of 2: Update Fields")
-                .collapsible(false)
-                .resizable(false)
-                .pivot(egui::Align2::CENTER_TOP)
-                .fixed_pos(top_pos)
-                .constrain_to(screen.shrink(8.0))
-                .default_width(max_w)
-                .min_width(max_w)
-                .max_size(egui::vec2(max_w, max_h))
-                .show(ctx, |ui| {
-                    ui.set_max_width((max_w - 32.0).max(200.0));
-                    let mut probe_cache = std::mem::take(&mut state.receiver_probe_cache);
-                    if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
-                        let summary_error = form.error.clone();
-                        let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("update_entry_step1_scroll")
-                            .max_height(scroll_max_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.set_max_width(ui.available_width().min(scroll_w));
-                                if let Some(ref err) = summary_error {
-                                    error_alert(ui, palette, err);
-                                    ui.add_space(SPACE_XS);
-                                }
-                                ui.label(
-                                    egui::RichText::new(format!("Entry: {}", form.entry_name))
-                                        .size(SECTION_HEADING_SIZE)
-                                        .strong()
-                                        .color(palette.text_primary),
-                                );
-                                ui.add_space(SPACE_SM);
-
-                                let sec_cb = ui.checkbox(&mut form.replace_secret, "Rotate Secret Value");
-                                report.record_control(
-                                    ui,
-                                    "modal:update:replace_secret",
-                                    sec_cb.rect,
-                                    true,
-                                );
-                                if form.replace_secret {
-                                    ui.horizontal_wrapped(|ui| {
-                                        field_label(ui, palette, "New Secret Value *");
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{} / {} bytes",
-                                                form.secret.len(),
-                                                MAX_SECRET_BYTES
-                                            ))
-                                            .size(CAPTION_SIZE)
-                                            .color(palette.text_muted),
-                                        );
-                                    });
-                                    let _ = render_pin_row(
-                                        ui,
-                                        egui::Id::new("upd_secret_input"),
-                                        &mut form.secret,
-                                        "New secret value",
-                                        false,
-                                        &mut form.secret_revealed,
-                                        report,
-                                        "modal:update:secret",
-                                        true,
-                                    );
-                                    field_error_text(
-                                        ui,
-                                        palette,
-                                        form.field_errors.secret.as_deref(),
-                                    );
-                                }
-
-                                ui.add_space(SPACE_XS);
-                                let rec_cb = ui.checkbox(
-                                    &mut form.replace_receiver,
-                                    "Change Receiver Command",
-                                );
-                                report.record_control(
-                                    ui,
-                                    "modal:update:replace_receiver",
-                                    rec_cb.rect,
-                                    true,
-                                );
-                                if form.replace_receiver {
-                                    render_receiver_section_ui(
-                                        ui, palette, &mut form.receivers, &mut form.receiver,
-                                        &form.receiver_target, &mut form.receiver_mode, receiver_preset,
-                                        &mut probe_cache, form.field_errors.receiver.as_deref(),
-                                        "modal:update", report,
-                                    );
-                                }
-
-                                ui.add_space(SPACE_XS);
-                                let note_cb = ui.checkbox(&mut form.replace_note, "Replace Note");
-                                report.record_control(
-                                    ui,
-                                    "modal:update:replace_note",
-                                    note_cb.rect,
-                                    true,
-                                );
-                                if form.replace_note {
-                                    let note_resp = show_sensitive_singleline(
-                                        ui,
-                                        egui::Id::new("upd_note_input"),
-                                        &mut form.note,
-                                        "New single-line note (empty clears)",
-                                        false,
-                                        false,
-                                        None,
-                                    );
-                                    report.record_control(
-                                        ui,
-                                        "modal:update:note",
-                                        note_resp.rect,
-                                        true,
-                                    );
-                                    field_error_text(
-                                        ui,
-                                        palette,
-                                        form.field_errors.note.as_deref(),
-                                    );
-                                }
-
-                                ui.add_space(SPACE_SM);
-                                ui.label(
-                                    egui::RichText::new("Metadata")
-                                        .size(SECTION_HEADING_SIZE)
-                                        .strong()
-                                        .color(palette.text_primary),
-                                );
-                                ui.add_space(SPACE_XS);
-
-                                field_label(ui, palette, "Kind");
-                                render_kind_chips(ui, palette, &mut form.kind);
-                                let kind_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.kind)
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(ui, "modal:update:kind", kind_resp.rect, true);
-                                if take_focus {
-                                    kind_resp.request_focus();
-                                }
-                                field_error_text(ui, palette, form.field_errors.kind.as_deref());
-
-                                ui.add_space(SPACE_XS);
-                                field_label(ui, palette, "Tags (comma-separated)");
-                                let tags_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.tags_csv)
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(ui, "modal:update:tags", tags_resp.rect, true);
-                                field_error_text(ui, palette, form.field_errors.tags.as_deref());
-
-                                ui.add_space(SPACE_XS);
-                                ui.horizontal_wrapped(|ui| {
-                                    field_label(ui, palette, "Description");
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} / {} bytes",
-                                            form.description.len(),
-                                            MAX_DESCRIPTION_BYTES
-                                        ))
-                                        .size(CAPTION_SIZE)
-                                        .color(palette.text_muted),
-                                    );
-                                });
-                                let desc_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.description)
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(
-                                    ui,
-                                    "modal:update:description",
-                                    desc_resp.rect,
-                                    true,
-                                );
-                                field_error_text(
-                                    ui,
-                                    palette,
-                                    form.field_errors.description.as_deref(),
-                                );
-
-                                ui.add_space(SPACE_XS);
-                                field_label(ui, palette, "Expects");
-                                let exp_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.expects)
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(
-                                    ui,
-                                    "modal:update:expects",
-                                    exp_resp.rect,
-                                    true,
-                                );
-                                field_error_text(ui, palette, form.field_errors.expects.as_deref());
-
-                                ui.add_space(SPACE_XS);
-                                field_label(ui, palette, "Receiver Target");
-                                let tgt_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut form.receiver_target)
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(
-                                    ui,
-                                    "modal:update:receiver_target",
-                                    tgt_resp.rect,
-                                    true,
-                                );
-                                field_error_text(
-                                    ui,
-                                    palette,
-                                    form.field_errors.receiver_target.as_deref(),
-                                );
-                            });
-
-                        ui.add_space(SPACE_SM);
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            let next_resp = primary_button(ui, palette, "Continue to PIN ->");
-                            report.record_control(
-                                ui,
-                                "modal:update:Continue to PIN ->",
-                                next_resp.rect,
-                                false,
-                            );
-                            if next_resp.clicked() {
-                                next = true;
-                            }
-                            let cancel_resp = ui.button("Cancel");
-                            report.record_control(
-                                ui,
-                                "modal:update:Cancel",
-                                cancel_resp.rect,
-                                false,
-                            );
-                            if cancel_resp.clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            {
-                                close = true;
-                            }
-                        });
-                    }
-                    state.receiver_probe_cache = probe_cache;
-                });
-
-            if let Some(resp) = win_resp {
-                report.record_modal("modal:UpdateEntry:Step1", resp.response.rect);
-            }
-
-            if next {
-                let res = state.advance_update_entry();
-                clear_egui_sensitive_memory(ctx);
-                if res.is_ok() {
-                    *dialog_focus_armed = true;
-                }
-            } else if close {
-                state.close_dialog();
-                clear_egui_sensitive_memory(ctx);
-            }
-        }
-        DialogStep::Pin => {
-            let mut submit = false;
-            let mut back = false;
-            let mut close = false;
-            let win_resp = egui::Window::new("Edit Entry — Step 2 of 2: Vault PIN")
-                .collapsible(false)
-                .resizable(false)
-                .pivot(egui::Align2::CENTER_TOP)
-                .fixed_pos(top_pos)
-                .constrain_to(screen.shrink(8.0))
-                .default_width(max_w)
-                .min_width(max_w)
-                .max_size(egui::vec2(max_w, max_h))
-                .show(ctx, |ui| {
-                    ui.set_max_width((max_w - 32.0).max(200.0));
-                    if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
-                        let mut enter_pressed = false;
-                        let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("update_entry_step2_scroll")
-                            .max_height(scroll_max_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.set_max_width(ui.available_width().min(scroll_w));
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "Enter the Vault PIN to update '{}'.",
-                                            form.entry_name
-                                        ))
-                                        .size(BODY_SIZE)
-                                        .color(palette.text_primary),
-                                    )
-                                    .wrap(),
-                                );
-                                ui.add_space(SPACE_SM);
-                                field_label(ui, palette, "Vault PIN *");
-                                let pin_resp = render_pin_row(
-                                    ui,
-                                    egui::Id::new("upd_pin_input"),
-                                    &mut form.pin,
-                                    "Vault PIN",
-                                    take_focus,
-                                    &mut form.pin_revealed,
-                                    report,
-                                    "modal:update:pin",
-                                    true,
-                                );
-                                field_error_text(ui, palette, form.field_errors.pin.as_deref());
-                                if pin_resp.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                {
-                                    enter_pressed = true;
-                                }
-                                if let Some(ref err) = form.error {
-                                    ui.add_space(SPACE_XS);
-                                    error_alert(ui, palette, err);
-                                }
-                            });
-
-                        ui.add_space(SPACE_SM);
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            let upd_resp = primary_button(ui, palette, "Update Entry");
-                            report.record_control(
-                                ui,
-                                "modal:update:Update Entry",
-                                upd_resp.rect,
-                                false,
-                            );
-                            if upd_resp.clicked() || enter_pressed {
-                                submit = true;
-                            }
-                            let back_resp = ui.button("<- Back");
-                            report.record_control(
-                                ui,
-                                "modal:update:<- Back",
-                                back_resp.rect,
-                                false,
-                            );
-                            if back_resp.clicked() {
-                                back = true;
-                            }
-                            let cancel_resp = ui.button("Cancel");
-                            report.record_control(
-                                ui,
-                                "modal:update:Cancel2",
-                                cancel_resp.rect,
-                                false,
-                            );
-                            if cancel_resp.clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            {
-                                close = true;
-                            }
-                        });
-                    }
-                });
-
-            if let Some(resp) = win_resp {
-                report.record_modal("modal:UpdateEntry:Step2", resp.response.rect);
-            }
-
-            if submit {
-                let res = state.submit_update_entry(outer);
-                clear_egui_sensitive_memory(ctx);
-                if res.is_err() {
-                    *dialog_focus_armed = true;
-                }
-            } else if back {
-                state.back_update_entry();
-                clear_egui_sensitive_memory(ctx);
-                *dialog_focus_armed = true;
-            } else if close {
-                state.close_dialog();
-                clear_egui_sensitive_memory(ctx);
-            }
-        }
     }
 }
 
@@ -1289,384 +297,150 @@ fn render_update_entry_dialog(
 fn render_remove_entry_dialog(
     ctx: &egui::Context,
     state: &mut VaultUiState,
-    palette: &ThemePalette,
+    p: &ThemePalette,
     outer: &dyn OuterLayer,
     step: DialogStep,
     take_focus: bool,
     dialog_focus_armed: &mut bool,
     report: &mut FrameLayoutReport,
 ) {
-    let (max_w, max_h, scroll_max_h, screen, top_pos) = modal_bounds(ctx);
-
+    let busy = state.is_dialog_busy();
+    let busy_msg = state.dialog_busy_message().map(str::to_string);
     match step {
         DialogStep::Form => {
-            let mut next = false;
-            let mut close = false;
-            let win_resp = egui::Window::new("Delete Entry — Step 1 of 2: Confirm")
-                .collapsible(false)
-                .resizable(false)
-                .pivot(egui::Align2::CENTER_TOP)
-                .fixed_pos(top_pos)
-                .constrain_to(screen.shrink(8.0))
-                .default_width(max_w)
-                .min_width(max_w)
-                .max_size(egui::vec2(max_w, max_h))
-                .show(ctx, |ui| {
-                    ui.set_max_width((max_w - 32.0).max(200.0));
-                    if let ActiveDialog::RemoveEntry {
-                        ref entry_name,
-                        ref mut confirmed,
-                        ref error,
-                        ..
-                    } = state.active_dialog
-                    {
-                        let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("remove_entry_step1_scroll")
-                            .max_height(scroll_max_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.set_max_width(ui.available_width().min(scroll_w));
-                                warning_alert(
-                                    ui,
-                                    palette,
-                                    &format!(
-                                        "This permanently deletes '{entry_name}.bin' and '{entry_name}.meta'. This action cannot be undone."
-                                    ),
-                                );
-                                ui.add_space(SPACE_SM);
-                                let cb = ui.checkbox(
-                                    confirmed,
-                                    "I understand this permanently deletes the encrypted entry.",
-                                );
-                                report.record_control(ui, "modal:remove:confirm_cb", cb.rect, true);
-                                if let Some(ref err) = error {
-                                    ui.add_space(SPACE_XS);
-                                    error_alert(ui, palette, err);
-                                }
-                            });
-
-                        ui.add_space(SPACE_SM);
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            let cont_resp = danger_button(ui, palette, "Continue ->");
-                            report.record_control(
-                                ui,
-                                "modal:remove:Continue ->",
-                                cont_resp.rect,
-                                false,
-                            );
-                            if cont_resp.clicked() {
-                                next = true;
-                            }
-                            let cancel_resp = ui.button("Cancel");
-                            report.record_control(
-                                ui,
-                                "modal:remove:Cancel",
-                                cancel_resp.rect,
-                                false,
-                            );
-                            if cancel_resp.clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            {
-                                close = true;
-                            }
-                        });
-                    }
-                });
-
-            if let Some(resp) = win_resp {
-                report.record_modal("modal:RemoveEntry:Step1", resp.response.rect);
-            }
-
-            if next {
+            let (mut cont, mut close) = (false, false);
+            let esc = m3_modal_sheet(ctx, p, "modal:RemoveEntry:Step1", 420.0, false, report, |ui, _, report| {
+                if let ActiveDialog::RemoveEntry { ref entry_name, ref mut confirmed, ref error, .. } = state.active_dialog {
+                    ui.label(egui::RichText::new(format!("Delete \"{entry_name}\"?")).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+                    warning_alert(ui, p, &format!("This permanently removes \"{entry_name}\" and its encrypted data from this device."));
+                    let cb = ui.checkbox(confirmed, "I understand this cannot be undone");
+                    report.record_control(ui, "modal:remove:confirm", cb.rect, false);
+                    if let Some(ref err) = error { error_alert(ui, p, err); }
+                    ui.add_space(SPACE_2);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let c = danger_filled_button(ui, p, "Continue", *confirmed);
+                        report.record_control(ui, "modal:remove:Continue", c.rect, false);
+                        let cancel = text_btn(ui, p, "Cancel", true);
+                        report.record_control(ui, "modal:remove:Cancel", cancel.rect, false);
+                        if c.clicked() { cont = true; }
+                        if cancel.clicked() { close = true; }
+                    });
+                }
+            });
+            if cont {
                 if state.advance_remove_entry().is_ok() {
                     clear_egui_sensitive_memory(ctx);
                     *dialog_focus_armed = true;
                 }
-            } else if close {
+            } else if close || esc {
                 state.close_dialog();
                 clear_egui_sensitive_memory(ctx);
             }
         }
         DialogStep::Pin => {
-            let mut submit = false;
-            let mut back = false;
-            let mut close = false;
-            let win_resp = egui::Window::new("Delete Entry — Step 2 of 2: Vault PIN")
-                .collapsible(false)
-                .resizable(false)
-                .pivot(egui::Align2::CENTER_TOP)
-                .fixed_pos(top_pos)
-                .constrain_to(screen.shrink(8.0))
-                .default_width(max_w)
-                .min_width(max_w)
-                .max_size(egui::vec2(max_w, max_h))
-                .show(ctx, |ui| {
-                    ui.set_max_width((max_w - 32.0).max(200.0));
-                    if let ActiveDialog::RemoveEntry {
-                        ref entry_name,
-                        ref mut pin,
-                        ref error,
-                        ..
-                    } = state.active_dialog
-                    {
-                        let mut enter_pressed = false;
-                        let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("remove_entry_step2_scroll")
-                            .max_height(scroll_max_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.set_max_width(ui.available_width().min(scroll_w));
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "Enter the Vault PIN to permanently delete '{entry_name}'."
-                                        ))
-                                        .size(BODY_SIZE)
-                                        .color(palette.text_primary),
-                                    )
-                                    .wrap(),
-                                );
-                                ui.add_space(SPACE_SM);
-                                field_label(ui, palette, "Vault PIN *");
-                                let pin_resp = render_pin_row(
-                                    ui,
-                                    egui::Id::new("rm_pin_input"),
-                                    &mut *pin,
-                                    "Vault PIN",
-                                    take_focus,
-                                    &mut state.dialog_pin_revealed,
-                                    report,
-                                    "modal:remove:pin",
-                                    true,
-                                );
-                                if pin_resp.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                {
-                                    enter_pressed = true;
-                                }
-                                if let Some(ref err) = error {
-                                    ui.add_space(SPACE_XS);
-                                    error_alert(ui, palette, err);
-                                }
-                            });
-
-                        ui.add_space(SPACE_SM);
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            let del_resp = danger_button(ui, palette, "Delete Entry");
-                            report.record_control(
-                                ui,
-                                "modal:remove:Delete Entry",
-                                del_resp.rect,
-                                false,
-                            );
-                            if del_resp.clicked() || enter_pressed {
-                                submit = true;
-                            }
-                            let back_resp = ui.button("<- Back");
-                            report.record_control(
-                                ui,
-                                "modal:remove:<- Back",
-                                back_resp.rect,
-                                false,
-                            );
-                            if back_resp.clicked() {
-                                back = true;
-                            }
-                            let cancel_resp = ui.button("Cancel");
-                            report.record_control(
-                                ui,
-                                "modal:remove:Cancel2",
-                                cancel_resp.rect,
-                                false,
-                            );
-                            if cancel_resp.clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            {
-                                close = true;
-                            }
-                        });
+            let (mut submit, mut back) = (false, false);
+            let esc = m3_modal_sheet(ctx, p, "modal:RemoveEntry:Step2", 420.0, busy, report, |ui, _, report| {
+                let pin_rev = &mut state.dialog_pin_revealed;
+                if let ActiveDialog::RemoveEntry { ref entry_name, ref mut pin, ref error, .. } = state.active_dialog {
+                    ui.label(egui::RichText::new(format!("Delete \"{entry_name}\"?")).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+                    ui.label(egui::RichText::new("Enter vault PIN to confirm permanent deletion.").size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+                    ui.add_enabled_ui(!busy, |ui| {
+                        let pr = tactile_pin_field(ui, p, egui::Id::new("s4_rm_pin"), pin, pin_rev, "Vault PIN", take_focus, error.is_some());
+                        report.record_control(ui, "modal:remove:pin", pr.rect, false);
+                        if pr.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { submit = true; }
+                    });
+                    if busy {
+                        indeterminate_bar(ui, p, true);
+                        ui.label(egui::RichText::new(busy_msg.as_deref().unwrap_or("Deleting...")).size(BODY_SMALL_SIZE).color(p.on_surface_muted));
                     }
+                    if let Some(ref err) = error { error_alert(ui, p, err); }
+                }
+                ui.add_space(SPACE_2);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let del = danger_filled_button(ui, p, if busy { "Deleting..." } else { "Delete permanently" }, !busy);
+                    report.record_control(ui, "modal:remove:Delete", del.rect, false);
+                    let b = text_btn(ui, p, "Back", !busy);
+                    report.record_control(ui, "modal:remove:Back", b.rect, false);
+                    if !busy && del.clicked() { submit = true; }
+                    if !busy && b.clicked() { back = true; }
                 });
-
-            if let Some(resp) = win_resp {
-                report.record_modal("modal:RemoveEntry:Step2", resp.response.rect);
-            }
-
-            if submit {
-                let res = state.submit_remove_entry(outer);
+            });
+            if submit && !busy {
                 clear_egui_sensitive_memory(ctx);
-                if res.is_err() {
+                if state.has_async_outer() {
+                    if !state.start_delete_async(Some(ctx.clone())) { *dialog_focus_armed = true; }
+                } else if state.submit_remove_entry(outer).is_err() {
                     *dialog_focus_armed = true;
                 }
-            } else if back {
+            } else if (back || esc) && !busy {
                 state.back_remove_entry();
                 clear_egui_sensitive_memory(ctx);
                 *dialog_focus_armed = true;
-            } else if close {
-                state.close_dialog();
-                clear_egui_sensitive_memory(ctx);
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_repin_dialog(
     ctx: &egui::Context,
     state: &mut VaultUiState,
-    palette: &ThemePalette,
+    p: &ThemePalette,
     outer: &dyn OuterLayer,
     take_focus: bool,
     dialog_focus_armed: &mut bool,
     report: &mut FrameLayoutReport,
 ) {
-    let (max_w, max_h, scroll_max_h, screen, top_pos) = modal_bounds(ctx);
-    let mut submit = false;
-    let mut close = false;
+    let busy = state.is_dialog_busy();
+    let busy_msg = state.dialog_busy_message().map(str::to_string);
+    let (mut submit, mut close) = (false, false);
 
-    let win_resp = egui::Window::new("Repin Vault")
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(top_pos)
-        .constrain_to(screen.shrink(8.0))
-        .default_width(max_w)
-        .min_width(max_w)
-        .max_size(egui::vec2(max_w, max_h))
-        .show(ctx, |ui| {
-            ui.set_max_width((max_w - 32.0).max(200.0));
-            if let ActiveDialog::Repin {
-                ref mut old_pin,
-                ref mut new_pin,
-                ref mut confirm_pin,
-                ref error,
-            } = state.active_dialog
-            {
-                let mut enter_pressed = false;
-                let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("repin_modal_scroll")
-                    .max_height(scroll_max_h)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(scroll_w));
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "Re-encrypt all entries atomically under a new Vault PIN (min {MIN_NEW_PIN_CHARS} characters)."
-                                ))
-                                .size(BODY_SIZE)
-                                .color(palette.text_primary),
-                            )
-                            .wrap(),
-                        );
-
-                        ui.add_space(SPACE_SM);
-                        field_label(ui, palette, "Current PIN *");
-                        let old_resp = render_pin_row(
-                            ui,
-                            egui::Id::new("repin_old_input"),
-                            &mut *old_pin,
-                            "Current PIN",
-                            take_focus,
-                            &mut state.dialog_pin_revealed,
-                            report,
-                            "modal:repin:old_pin",
-                            true,
-                        );
-                        let _ = old_resp;
-
-                        ui.add_space(SPACE_SM);
-                        ui.horizontal_wrapped(|ui| {
-                            field_label(ui, palette, "New PIN *");
-                            let chars = new_pin.chars().count();
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{chars} chars (min {MIN_NEW_PIN_CHARS})"
-                                ))
-                                .size(CAPTION_SIZE)
-                                .color(if chars >= MIN_NEW_PIN_CHARS {
-                                    palette.success
-                                } else {
-                                    palette.text_muted
-                                }),
-                            );
-                        });
-                        let new_resp = show_sensitive_singleline(
-                            ui,
-                            egui::Id::new("repin_new_input"),
-                            &mut *new_pin,
-                            "New PIN",
-                            false,
-                            !state.dialog_pin_revealed,
-                            None,
-                        );
-                        report.record_control(ui, "modal:repin:new_pin", new_resp.rect, true);
-
-                        ui.add_space(SPACE_SM);
-                        field_label(ui, palette, "Confirm New PIN *");
-                        let confirm_resp = show_sensitive_singleline(
-                            ui,
-                            egui::Id::new("repin_confirm_input"),
-                            &mut *confirm_pin,
-                            "Repeat new PIN",
-                            false,
-                            !state.dialog_pin_revealed,
-                            None,
-                        );
-                        report.record_control(
-                            ui,
-                            "modal:repin:confirm_pin",
-                            confirm_resp.rect,
-                            true,
-                        );
-                        if confirm_resp.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        {
-                            enter_pressed = true;
-                        }
-                        if let Some(ref err) = error {
-                            ui.add_space(SPACE_XS);
-                            error_alert(ui, palette, err);
-                        }
-                    });
-
-                ui.add_space(SPACE_SM);
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    let change_resp = primary_button(ui, palette, "Change PIN");
-                    report.record_control(ui, "modal:repin:Change PIN", change_resp.rect, false);
-                    if change_resp.clicked() || enter_pressed {
-                        submit = true;
-                    }
-                    let cancel_resp = ui.button("Cancel");
-                    report.record_control(ui, "modal:repin:Cancel", cancel_resp.rect, false);
-                    if cancel_resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        close = true;
-                    }
-                });
+    let esc = m3_modal_sheet(ctx, p, "modal:Repin", 420.0, busy, report, |ui, _, report| {
+        ui.label(egui::RichText::new("Change vault PIN").size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+        ui.label(egui::RichText::new("Atomically re-encrypt all vault entries with a new PIN.").size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+        let pin_rev = &mut state.dialog_pin_revealed;
+        if let ActiveDialog::Repin { ref mut old_pin, ref mut new_pin, ref mut confirm_pin, ref error } = state.active_dialog {
+            ui.add_enabled_ui(!busy, |ui| {
+                let r1 = tactile_pin_field(ui, p, egui::Id::new("s4_repin_old"), old_pin, pin_rev, "Current PIN", take_focus, error.is_some());
+                report.record_control(ui, "modal:repin:old_pin", r1.rect, false);
+                let r2 = tactile_pin_field(ui, p, egui::Id::new("s4_repin_new"), new_pin, pin_rev, "New PIN", false, false);
+                report.record_control(ui, "modal:repin:new_pin", r2.rect, false);
+                let tone = if new_pin.chars().count() >= MIN_NEW_PIN_CHARS { StatusTone::Success } else { StatusTone::Neutral };
+                status_badge(ui, p, &format!("Minimum {MIN_NEW_PIN_CHARS} characters"), tone);
+                let r3 = tactile_pin_field(ui, p, egui::Id::new("s4_repin_confirm"), confirm_pin, pin_rev, "Confirm new PIN", false, false);
+                report.record_control(ui, "modal:repin:confirm_pin", r3.rect, false);
+                if r3.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { submit = true; }
+            });
+            if busy {
+                indeterminate_bar(ui, p, true);
+                ui.label(egui::RichText::new(busy_msg.as_deref().unwrap_or("Re-encrypting...")).size(BODY_SMALL_SIZE).color(p.on_surface_muted));
             }
+            if let Some(ref err) = error { error_alert(ui, p, err); }
+        }
+        ui.add_space(SPACE_2);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let ok = filled_button(ui, p, if busy { "Re-encrypting..." } else { "Update PIN" }, !busy);
+            report.record_control(ui, "modal:repin:Update PIN", ok.rect, false);
+            let cancel = text_btn(ui, p, "Cancel", !busy);
+            report.record_control(ui, "modal:repin:Cancel", cancel.rect, false);
+            if !busy && ok.clicked() { submit = true; }
+            if !busy && cancel.clicked() { close = true; }
         });
+    });
 
-    if let Some(resp) = win_resp {
-        report.record_modal("modal:Repin", resp.response.rect);
-    }
-
-    if submit {
-        if state.submit_repin(outer).is_err() {
+    if submit && !busy {
+        clear_egui_sensitive_memory(ctx);
+        if state.has_async_outer() {
+            if !state.start_repin_async(Some(ctx.clone())) { *dialog_focus_armed = true; }
+        } else if state.submit_repin(outer).is_err() {
             *dialog_focus_armed = true;
         }
-        clear_egui_sensitive_memory(ctx);
-    } else if close {
+    } else if (close || esc) && !busy {
         state.close_dialog();
         clear_egui_sensitive_memory(ctx);
     }
 }
 
-/// Render the active modal dialog for Mode 1 and record layout telemetry.
 #[allow(clippy::too_many_arguments)]
 pub fn render_active_dialog(
     ctx: &egui::Context,
@@ -1676,7 +450,7 @@ pub fn render_active_dialog(
     deliverer: &dyn SecretDeliverer,
     now: Instant,
     dialog_focus_armed: &mut bool,
-    receiver_preset: &mut ReceiverPreset,
+    _receiver_preset: &mut ReceiverPreset,
     report: &mut FrameLayoutReport,
 ) {
     let take_focus = std::mem::take(dialog_focus_armed);
@@ -1702,27 +476,11 @@ pub fn render_active_dialog(
             dialog_focus_armed,
             report,
         ),
-        ActiveDialog::AddEntry(ref form) => render_add_entry_dialog(
-            ctx,
-            state,
-            palette,
-            outer,
-            form.step,
-            take_focus,
-            dialog_focus_armed,
-            receiver_preset,
-            report,
+        ActiveDialog::AddEntry(ref form) => crate::s3_dialogs::render_add_entry_dialog(
+            ctx, state, palette, outer, form.step, take_focus, dialog_focus_armed, report,
         ),
-        ActiveDialog::UpdateEntry(ref form) => render_update_entry_dialog(
-            ctx,
-            state,
-            palette,
-            outer,
-            form.step,
-            take_focus,
-            dialog_focus_armed,
-            receiver_preset,
-            report,
+        ActiveDialog::UpdateEntry(ref form) => crate::s3_dialogs::render_update_entry_dialog(
+            ctx, state, palette, outer, form.step, take_focus, dialog_focus_armed, report,
         ),
         ActiveDialog::RemoveEntry { step, .. } => render_remove_entry_dialog(
             ctx,
