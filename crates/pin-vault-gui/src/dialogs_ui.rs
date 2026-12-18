@@ -15,7 +15,7 @@ use crate::theme::{
 };
 use crate::widgets::{
     clear_egui_sensitive_memory, collapsible_output_box, error_alert, filled_button, filter_chip,
-    indeterminate_bar, status_badge, tactile_pin_field, warning_alert, StatusTone,
+    indeterminate_bar, m3_text_input, status_badge, tactile_pin_field, warning_alert, StatusTone,
 };
 
 fn danger_filled_button(
@@ -118,7 +118,7 @@ fn render_unlock_dialog(
 
         let (title, submit_lbl) = match &state.active_dialog {
             ActiveDialog::Unlock { scope: UnlockScope::Selected(n), .. } => (format!("Unlock \"{n}\""), "Unlock & deliver"),
-            ActiveDialog::Unlock { scope: UnlockScope::EntryTarget { entry, target }, .. } => (format!("Deliver \"{entry}\" → {target}"), "Deliver"),
+            ActiveDialog::Unlock { scope: UnlockScope::EntryTarget { entry, target }, .. } => (format!("Deliver \"{entry}\" to {target}"), "Deliver"),
             _ => ("Unlock vault".to_string(), "Unlock"),
         };
         ui.label(egui::RichText::new(title).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
@@ -148,7 +148,7 @@ fn render_unlock_dialog(
                 match scope {
                     UnlockScope::ByTag => {
                         ui.add_enabled_ui(!busy, |ui| {
-                            let r = ui.add(egui::TextEdit::singleline(tag_input).hint_text("Tag name").desired_width(f32::INFINITY));
+                            let r = m3_text_input(ui, p, egui::Id::new("modal:unlock:tag"), tag_input, "Tag name", false, false, false, None);
                             report.record_control(ui, "modal:unlock:tag", r.rect, true);
                             if !available_tags.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
@@ -165,7 +165,7 @@ fn render_unlock_dialog(
                     }
                     UnlockScope::ByTarget => {
                         ui.add_enabled_ui(!busy, |ui| {
-                            let r = ui.add(egui::TextEdit::singleline(target_in).hint_text("Receiver target name").desired_width(f32::INFINITY));
+                            let r = m3_text_input(ui, p, egui::Id::new("modal:unlock:target"), target_in, "Receiver target name", false, false, false, None);
                             report.record_control(ui, "modal:unlock:target", r.rect, true);
                         });
                         let t = target_in.trim();

@@ -63,11 +63,11 @@ fn run() -> i32 {
                     .with_inner_size([460.0, 260.0])
                     .with_min_inner_size([360.0, 200.0])
                     .with_icon(Arc::new(app_icon_data()))
-                    .with_title("pin-vault unlock"),
+                    .with_title("PinVault Unlock"),
                 ..Default::default()
             };
             let res = eframe::run_native(
-                "pin-vault unlock",
+                "PinVault Unlock",
                 options,
                 Box::new(move |cc| Ok(Box::new(LogonUnlockApp::new(cc, state, exit_code_app)))),
             );
@@ -100,11 +100,11 @@ fn run() -> i32 {
                     .with_inner_size([960.0, 620.0])
                     .with_min_inner_size([700.0, 440.0])
                     .with_icon(Arc::new(app_icon_data()))
-                    .with_title("pin-vault"),
+                    .with_title("PinVault"),
                 ..Default::default()
             };
             let res = eframe::run_native(
-                "pin-vault",
+                "PinVault",
                 options,
                 Box::new(move |cc| Ok(Box::new(ManagerApp::new(cc, state, exit_code_app)))),
             );
