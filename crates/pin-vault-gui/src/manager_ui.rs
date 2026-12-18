@@ -1087,7 +1087,7 @@ fn render_entries_detail(
     report: &mut FrameLayoutReport,
 ) {
     let frame = egui::Frame::NONE.fill(palette.surface_container_lowest).inner_margin(Margin::same(14));
-    let mut draw = |ui: &mut egui::Ui| {
+    let draw = |ui: &mut egui::Ui| {
         let pw = ui.available_width();
         egui::ScrollArea::vertical().id_salt("detail_scroll").min_scrolled_height(24.0).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width((ui.available_width().min(pw) - 14.0).max(160.0));
