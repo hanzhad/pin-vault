@@ -210,7 +210,7 @@ impl ManagerApp {
     pub fn render_manager_frame(&mut self, ctx: &egui::Context, now: Instant) -> FrameLayoutReport {
         let mut report = FrameLayoutReport::new(ctx.screen_rect());
         self.state.tick(now);
-        self.state.poll_dialog_worker();
+        self.state.poll_dialog_worker_at(now);
 
         if self.state.take_clipboard_wipe_request() {
             ctx.copy_text(String::new());
