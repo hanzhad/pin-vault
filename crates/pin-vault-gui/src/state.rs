@@ -1122,6 +1122,9 @@ enum DialogWorkerKind {
     Add { name: String },
     Update { name: String },
     Unlock,
+    Reveal { name: String },
+    Delete { name: String },
+    Repin,
 }
 
 pub struct VaultUiState {
@@ -1468,8 +1471,114 @@ impl VaultUiState {
         true
     }
 
+    /// Start a non-blocking reveal worker for `ViewSecretPrompt`.
+    pub fn start_reveal_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::spawn_reveal_entry;
+        let Some(outer) = self.async_outer.clone() else { return false; };
+        if self.dialog_worker.is_some() { return true; }
+        self.dialog_pin_revealed = false;
+        let (entry_name, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::ViewSecretPrompt { entry_name, pin, error } => {
+                *error = None;
+                (entry_name.clone(), std::mem::take(pin))
+            }
+            _ => return false,
+        };
+        if pin_text.is_empty() {
+            if let ActiveDialog::ViewSecretPrompt { error, .. } = &mut self.active_dialog {
+                *error = Some("Enter a PIN.".into());
+            }
+            return false;
+        }
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+        self.dialog_worker_kind = Some(DialogWorkerKind::Reveal { name: entry_name.clone() });
+        self.dialog_busy_message = Some(format!("Decrypting {entry_name}..."));
+        self.dialog_worker = Some(spawn_reveal_entry(self.vault_dir.clone(), entry_name, pin, outer, ctx));
+        true
+    }
+
+    /// Start a non-blocking delete worker for `RemoveEntry` Step 2.
+    pub fn start_delete_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::spawn_delete_entry;
+        let Some(outer) = self.async_outer.clone() else { return false; };
+        if self.dialog_worker.is_some() { return true; }
+        self.dialog_pin_revealed = false;
+        let (entry_name, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::RemoveEntry { entry_name, step, pin, confirmed, error } => {
+                *error = None;
+                if !*confirmed {
+                    *error = Some("Check confirmation before removing this entry.".into());
+                    return false;
+                }
+                if *step != DialogStep::Pin {
+                    *step = DialogStep::Pin;
+                }
+                (entry_name.clone(), std::mem::take(pin))
+            }
+            _ => return false,
+        };
+        if pin_text.is_empty() {
+            if let ActiveDialog::RemoveEntry { error, .. } = &mut self.active_dialog {
+                *error = Some("Enter a PIN.".into());
+            }
+            return false;
+        }
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+        self.dialog_worker_kind = Some(DialogWorkerKind::Delete { name: entry_name.clone() });
+        self.dialog_busy_message = Some(format!("Deleting {entry_name}..."));
+        self.dialog_worker = Some(spawn_delete_entry(self.vault_dir.clone(), entry_name, pin, outer, ctx));
+        true
+    }
+
+    /// Start a non-blocking atomic repin worker for `Repin`.
+    pub fn start_repin_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::spawn_repin_all;
+        let Some(outer) = self.async_outer.clone() else { return false; };
+        if self.dialog_worker.is_some() { return true; }
+        self.dialog_pin_revealed = false;
+        let (old_text, new_text, confirm_text) = match &mut self.active_dialog {
+            ActiveDialog::Repin { old_pin, new_pin, confirm_pin, error } => {
+                *error = None;
+                (std::mem::take(old_pin), std::mem::take(new_pin), std::mem::take(confirm_pin))
+            }
+            _ => return false,
+        };
+        let old_pin = PinBuffer::from_string((*old_text).clone());
+        let new_pin = PinBuffer::from_string((*new_text).clone());
+        let confirm = PinBuffer::from_string((*confirm_text).clone());
+        drop(old_text);
+        drop(new_text);
+        drop(confirm_text);
+        let err_msg = if old_pin.is_empty() {
+            Some("Enter the current vault PIN.".to_string())
+        } else if new_pin.char_count().unwrap_or(0) < MIN_NEW_PIN_CHARS {
+            Some(format!("New PIN must be at least {MIN_NEW_PIN_CHARS} characters."))
+        } else if new_pin != confirm {
+            Some("New PIN confirmation does not match.".to_string())
+        } else {
+            None
+        };
+        if let Some(msg) = err_msg {
+            if let ActiveDialog::Repin { error, .. } = &mut self.active_dialog {
+                *error = Some(msg);
+            }
+            return false;
+        }
+        self.dialog_worker_kind = Some(DialogWorkerKind::Repin);
+        self.dialog_busy_message = Some("Re-encrypting vault entries...".into());
+        self.dialog_worker = Some(spawn_repin_all(self.vault_dir.clone(), old_pin, new_pin, outer, ctx));
+        true
+    }
+
     /// Poll any active non-blocking dialog worker without blocking the UI thread.
     pub fn poll_dialog_worker(&mut self) {
+        self.poll_dialog_worker_at(Instant::now());
+    }
+
+    /// Poll any active non-blocking dialog worker using the supplied timestamp.
+    pub fn poll_dialog_worker_at(&mut self, now: Instant) {
         use crate::worker::{WorkerResult, WorkerUpdate};
         use pin_vault_core::delivery::DeliveryEvent;
         let updates = match self.dialog_worker.as_mut() {
@@ -1532,6 +1641,43 @@ impl VaultUiState {
             (Some(DialogWorkerKind::Unlock), Some(WorkerResult::Unlock(Err(err)))) => {
                 let msg = friendly_error_message(&err);
                 if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                    *error = Some(msg);
+                }
+            }
+            (Some(DialogWorkerKind::Reveal { name }), Some(WorkerResult::Reveal(Ok(rec)))) => {
+                self.clear_viewed_secret();
+                self.viewed_secret = Some(ViewedSecretState::from_record(name.clone(), rec, now));
+                self.close_dialog();
+                self.status_banner = Some(StatusBanner::info(format!("Decrypted '{name}' (masked). Auto-clears in 30 seconds.")));
+            }
+            (Some(DialogWorkerKind::Reveal { .. }), Some(WorkerResult::Reveal(Err(err)))) => {
+                let msg = friendly_error_message(&err);
+                if let ActiveDialog::ViewSecretPrompt { error, .. } = &mut self.active_dialog {
+                    *error = Some(msg);
+                }
+            }
+            (Some(DialogWorkerKind::Delete { name }), Some(WorkerResult::Delete(Ok(())))) => {
+                if self.viewed_secret.as_ref().is_some_and(|v| v.entry_name == name) {
+                    self.clear_viewed_secret();
+                }
+                self.close_dialog();
+                let _ = self.refresh();
+                self.status_banner = Some(StatusBanner::success(format!("Removed entry '{name}'.")));
+            }
+            (Some(DialogWorkerKind::Delete { .. }), Some(WorkerResult::Delete(Err(err)))) => {
+                let msg = friendly_error_message(&err);
+                if let ActiveDialog::RemoveEntry { error, .. } = &mut self.active_dialog {
+                    *error = Some(msg);
+                }
+            }
+            (Some(DialogWorkerKind::Repin), Some(WorkerResult::Repin(Ok(count)))) => {
+                self.close_dialog();
+                let _ = self.refresh();
+                self.status_banner = Some(StatusBanner::success(format!("Re-encrypted {count} entry(s) with the new PIN.")));
+            }
+            (Some(DialogWorkerKind::Repin), Some(WorkerResult::Repin(Err(err)))) => {
+                let msg = friendly_error_message(&err);
+                if let ActiveDialog::Repin { error, .. } = &mut self.active_dialog {
                     *error = Some(msg);
                 }
             }
