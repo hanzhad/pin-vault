@@ -162,7 +162,7 @@ fn encode_bmp_icon_entry(size: usize, rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Encode a multi-size (`16`, `32`, `48`, `64`) Windows `.ico` payload in pure Rust.
+/// Encode a multi-size (`16`, `32`, `48`, `64`, `256`) Windows `.ico` payload in pure Rust.
 pub fn encode_ico_bytes() -> Vec<u8> {
     let entries: Vec<(usize, Vec<u8>)> = ICO_SIZES
         .iter()
