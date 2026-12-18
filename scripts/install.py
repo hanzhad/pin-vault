@@ -245,6 +245,8 @@ def main(argv=None):
     """CLI entry point for pin-vault cross-platform installer and updater."""
     parser = argparse.ArgumentParser(description="Install or update pin-vault from GitHub Releases.")
     parser.add_argument("--check", action="store_true", help="Check latest release tag and update update-check.json.")
+    parser.add_argument("--current", default=None, help="Installed version string to compare against the latest release.")
+    parser.add_argument("--force", action="store_true", help="Install even when --current is already up to date.")
     parser.add_argument("--with-gui", action="store_true", help="Download GUI build on Linux x86_64.")
     parser.add_argument("--install-dir", default=None, help="Target directory for installed binaries.")
     args = parser.parse_args(argv)
@@ -258,7 +260,16 @@ def main(argv=None):
 
     if args.check:
         write_update_cache(tag)
-        print(tag)
+        if args.current:
+            status = "update available" if is_newer_version(args.current, tag) else "up to date"
+            print(f"{tag} ({status})")
+        else:
+            print(tag)
+        return 0
+
+    if args.current and not args.force and not is_newer_version(args.current, tag):
+        write_update_cache(tag)
+        print(f"pin-vault is already up to date ({args.current})")
         return 0
 
     asset_name = select_asset_name(tag, with_gui=args.with_gui)
