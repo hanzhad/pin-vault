@@ -3,15 +3,18 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
 use pin_vault_core::crypto::validate_note;
-use pin_vault_core::delivery::{deliver_secret, tokenize_receiver, validate_receiver_argv};
+use pin_vault_core::delivery::{
+    deliver_to_receivers, filter_receivers, tokenize_receiver, validate_receiver_argv,
+};
 use pin_vault_core::meta::VaultEntryInfo;
 use pin_vault_core::paths::resolve_vault_dir;
 use pin_vault_core::storage::{
-    decrypt_entry, encrypt_and_store_entry, remove_entry, repin_all, verify_pin_any,
+    decrypt_entry, encrypt_and_store_entry, encrypt_and_store_entry_receivers, remove_entry,
+    repin_all, verify_pin_any,
 };
 use pin_vault_core::{
-    CoreError, DecryptedRecord, DefaultOuterLayer, EntryMetadata, ExitCode, MetaStore, OuterLayer,
-    PinBuffer,
+    validate_receivers, CoreError, DecryptedRecord, DefaultOuterLayer, EntryMetadata, ExitCode,
+    MetaStore, OuterLayer, PinBuffer, ReceiverSpec, SecretBytes,
 };
 use serde_json::json;
 
@@ -63,7 +66,7 @@ fn cmd_list(args: ListArgs) -> Result<(), CliError> {
         .iter()
         .filter(|entry| {
             let name_ok = args.names.is_empty() || args.names.iter().any(|n| n == &entry.name);
-            let tag_ok = args.tags.is_empty() || args.tags.iter().any(|t| entry.tags.contains(t));
+            let tag_ok = args.tags.is_empty() || args.tags.iter().any(|t| entry.matches_tag(t));
             let kind_ok = match args.kind {
                 Some(ref k) => entry.kind.as_deref() == Some(k.as_str()),
                 None => true,
@@ -144,7 +147,20 @@ fn cmd_list(args: ListArgs) -> Result<(), CliError> {
             "{:<24} {:<12} {:<18} {:<8} {:<16} {}",
             entry.name, kind, tags, recv, target, desc
         );
-        if let Some(ref cmd) = entry.receiver_command {
+        if entry.receivers.len() > 1 {
+            for r in &entry.receivers {
+                if r.tags.is_empty() {
+                    println!("  receiver [{}]: {}", r.target, r.command);
+                } else {
+                    println!(
+                        "  receiver [{}] ({}): {}",
+                        r.target,
+                        r.tags.join(","),
+                        r.command
+                    );
+                }
+            }
+        } else if let Some(ref cmd) = entry.receiver_command {
             if !cmd.is_empty() {
                 println!("  receiver: {cmd}");
             }
@@ -215,6 +231,32 @@ fn ensure_entry_exists(vault_dir: &Path, name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn store_entry_auto(
+    vault_dir: &Path,
+    name: &str,
+    pin: &PinBuffer,
+    receivers: &[ReceiverSpec],
+    secret: &SecretBytes,
+    note: &str,
+    meta: &EntryMetadata,
+    outer: &dyn OuterLayer,
+) -> Result<(), CliError> {
+    let use_multi = receivers.len() > 1
+        || receivers
+            .first()
+            .is_some_and(|r| !r.target.is_empty() || !r.tags.is_empty());
+    if use_multi {
+        encrypt_and_store_entry_receivers(
+            vault_dir, name, pin, receivers, secret, note, meta, outer,
+        )?;
+    } else {
+        let argv: &[String] = receivers.first().map(|r| r.argv.as_slice()).unwrap_or(&[]);
+        encrypt_and_store_entry(vault_dir, name, pin, argv, secret, note, meta, outer)?;
+    }
+    Ok(())
+}
+
 fn cmd_add(args: AddArgs) -> Result<(), CliError> {
     let vault_dir = resolve_vault_dir(args.wsl_distro.as_deref())?;
     if vault_dir.join(format!("{}.bin", args.name)).exists() {
@@ -238,15 +280,24 @@ fn cmd_add(args: AddArgs) -> Result<(), CliError> {
         need_pin(&mut io, &vault_dir, &names, &outer)?.0
     };
 
-    let receiver_argv = match args.receiver_argv {
-        Some(argv) => argv,
+    let receivers = match args.receivers {
+        Some(list) => list,
         None => {
             let line = io.ask_visible_line("receiver command, full path (empty for none): ")?;
             let argv = tokenize_receiver(&line)?;
             validate_receiver_argv(&argv)?;
-            argv
+            if argv.is_empty() {
+                Vec::new()
+            } else {
+                vec![ReceiverSpec::new(
+                    args.receiver_target.clone().unwrap_or_default(),
+                    argv,
+                    args.receiver_tags,
+                )?]
+            }
         }
     };
+    validate_receivers(&receivers)?;
 
     let note = match args.note {
         Some(n) => n,
@@ -264,7 +315,7 @@ fn cmd_add(args: AddArgs) -> Result<(), CliError> {
     };
 
     let meta = EntryMetadata::new_v2(
-        !receiver_argv.is_empty(),
+        !receivers.is_empty(),
         args.kind,
         args.description,
         args.tags,
@@ -272,11 +323,11 @@ fn cmd_add(args: AddArgs) -> Result<(), CliError> {
         args.receiver_target,
     )?;
 
-    encrypt_and_store_entry(
+    store_entry_auto(
         &vault_dir,
         &args.name,
         &pin,
-        &receiver_argv,
+        &receivers,
         &secret,
         &note,
         &meta,
@@ -381,9 +432,26 @@ fn cmd_update(args: UpdateArgs) -> Result<(), CliError> {
         None => Some(io.pick_update_part()?),
     };
 
-    let (pin, _matched, rec) = need_pin(&mut io, &vault_dir, std::slice::from_ref(&name), &outer)?;
+    let (pin, _matched, rec) =
+        need_pin(&mut io, &vault_dir, std::slice::from_ref(&name), &outer)?;
 
-    let mut final_argv = rec.receiver_argv.clone();
+    let existing_meta = MetaStore::read_entry_meta(&vault_dir, &name);
+    let (cur_kind, cur_desc, cur_tags, cur_expects, cur_target) = match existing_meta {
+        Some(m) => (m.kind, m.description, m.tags, m.expects, m.receiver_target),
+        None => (None, None, Vec::new(), None, None),
+    };
+
+    let mut final_receivers = rec.receivers.clone();
+    if final_receivers.len() == 1 && final_receivers[0].target.is_empty() {
+        if let Some(ref rt) = cur_target {
+            if matches!(
+                part,
+                Some(UpdatePart::AddReceiver | UpdatePart::RemoveReceiver)
+            ) {
+                final_receivers[0].target = rt.clone();
+            }
+        }
+    }
     let mut final_secret = rec.secret.clone();
     let mut final_note = rec.note.as_str().to_string();
 
@@ -397,13 +465,13 @@ fn cmd_update(args: UpdateArgs) -> Result<(), CliError> {
                 };
             }
             UpdatePart::Receiver => {
-                if let Some(argv) = args.receiver_argv {
-                    final_argv = argv;
+                let argv = if let Some(argv) = args.receiver_argv {
+                    argv
                 } else {
-                    let current = if final_argv.is_empty() {
+                    let current = if rec.receiver_argv.is_empty() {
                         "none".to_string()
                     } else {
-                        final_argv.join(" ")
+                        rec.receiver_argv.join(" ")
                     };
                     eprintln!("current receiver: {current}");
                     let line = io.ask_visible_line(
@@ -411,7 +479,36 @@ fn cmd_update(args: UpdateArgs) -> Result<(), CliError> {
                     )?;
                     let argv = tokenize_receiver(&line)?;
                     validate_receiver_argv(&argv)?;
-                    final_argv = argv;
+                    argv
+                };
+                if argv.is_empty() {
+                    final_receivers.clear();
+                } else {
+                    let target = match &args.receiver_target {
+                        FieldPatch::Set(t) => t.clone(),
+                        FieldPatch::Clear => String::new(),
+                        FieldPatch::Keep => cur_target.clone().unwrap_or_default(),
+                    };
+                    final_receivers = vec![ReceiverSpec::new(target, argv, args.receiver_tags)?];
+                }
+            }
+            UpdatePart::AddReceiver => {
+                let spec = args
+                    .add_receiver
+                    .ok_or_else(|| CliError::usage("--add-receiver requires a receiver command"))?;
+                final_receivers.push(spec);
+                validate_receivers(&final_receivers)?;
+            }
+            UpdatePart::RemoveReceiver => {
+                let target = args
+                    .remove_receiver_target
+                    .ok_or_else(|| CliError::usage("--remove-receiver requires a target"))?;
+                let before = final_receivers.len();
+                final_receivers.retain(|r| r.target != target);
+                if final_receivers.len() == before {
+                    return Err(CliError::from_core(CoreError::NotFound(format!(
+                        "no receiver target {target} in {name}"
+                    ))));
                 }
             }
             UpdatePart::Note => {
@@ -424,28 +521,37 @@ fn cmd_update(args: UpdateArgs) -> Result<(), CliError> {
                 }
             }
         }
+    } else if final_receivers.len() == 1 {
+        match &args.receiver_target {
+            FieldPatch::Clear => final_receivers[0].target.clear(),
+            FieldPatch::Set(t) => final_receivers[0].target = t.clone(),
+            FieldPatch::Keep => {}
+        }
     }
 
-    let existing_meta = MetaStore::read_entry_meta(&vault_dir, &name);
-    let (cur_kind, cur_desc, cur_tags, cur_expects, cur_target) = match existing_meta {
-        Some(m) => (m.kind, m.description, m.tags, m.expects, m.receiver_target),
-        None => (None, None, Vec::new(), None, None),
+    let meta_target = match part {
+        Some(UpdatePart::AddReceiver) => cur_target,
+        Some(UpdatePart::RemoveReceiver) => final_receivers
+            .first()
+            .filter(|r| !r.target.is_empty())
+            .map(|r| r.target.clone()),
+        _ => apply_field_patch(cur_target, args.receiver_target),
     };
 
     let new_meta = EntryMetadata::new_v2(
-        !final_argv.is_empty(),
+        !final_receivers.is_empty(),
         apply_field_patch(cur_kind, args.kind),
         apply_field_patch(cur_desc, args.description),
         args.tags.unwrap_or(cur_tags),
         apply_field_patch(cur_expects, args.expects),
-        apply_field_patch(cur_target, args.receiver_target),
+        meta_target,
     )?;
 
-    encrypt_and_store_entry(
+    store_entry_auto(
         &vault_dir,
         &name,
         &pin,
-        &final_argv,
+        &final_receivers,
         &final_secret,
         &final_note,
         &new_meta,
@@ -509,7 +615,7 @@ fn resolve_unlock_targets(
             if tags.is_empty() {
                 selected.push(name.clone());
             } else if let Some(info) = by_name.get(name.as_str()) {
-                if tags.iter().any(|t| info.tags.contains(t)) {
+                if tags.iter().any(|t| info.matches_tag(t)) {
                     selected.push(name.clone());
                 }
             }
@@ -524,7 +630,7 @@ fn resolve_unlock_targets(
 
     let selected: Vec<String> = all_entries
         .iter()
-        .filter(|e| tags.iter().any(|t| e.tags.contains(t)))
+        .filter(|e| tags.iter().any(|t| e.matches_tag(t)))
         .map(|e| e.name.clone())
         .collect();
     if selected.is_empty() {
@@ -551,7 +657,13 @@ fn cmd_unlock(args: UnlockArgs) -> Result<(), CliError> {
         need_pin(&mut io, &vault_dir, &targets, &outer)?
     };
 
+    let entry_tags_by_name: HashMap<&str, &[String]> = all_entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.tags.as_slice()))
+        .collect();
+
     let mut failed = false;
+    let mut matched_any_receiver = false;
     let mut ok_rec = Some(ok_rec);
 
     for name in &targets {
@@ -570,23 +682,48 @@ fn cmd_unlock(args: UnlockArgs) -> Result<(), CliError> {
             }
         };
 
-        if rec.receiver_argv.is_empty() {
-            println!("- {name}: no receiver, skipped");
+        if rec.receivers.is_empty() {
+            if args.targets.is_empty() {
+                println!("- {name}: no receiver, skipped");
+            }
             continue;
         }
 
-        match deliver_secret(name, &rec.receiver_argv, &rec.secret) {
-            Ok(()) => println!("✓ {name}"),
-            Err(_) => {
-                eprintln!(
-                    "✗ {name}: its receiver failed ({}), see above. pin-vault unlock {name} repeats it",
-                    rec.receiver_argv.join(" ")
-                );
-                failed = true;
+        let entry_tags = entry_tags_by_name.get(name.as_str()).copied().unwrap_or(&[]);
+        let matched = filter_receivers(&rec.receivers, entry_tags, &args.targets, &args.tags);
+        if matched.is_empty() {
+            continue;
+        }
+        matched_any_receiver = true;
+
+        let specs: Vec<ReceiverSpec> = matched.iter().map(|r| (*r).clone()).collect();
+        let results = deliver_to_receivers(name, &specs, &rec.secret);
+        let show_target = rec.receivers.len() > 1 || !args.targets.is_empty();
+
+        for (spec, res) in specs.iter().zip(results) {
+            let label = if show_target && !res.target.is_empty() {
+                format!("{name} ({})", res.target)
+            } else {
+                name.to_string()
+            };
+            match res.result {
+                Ok(()) => println!("✓ {label}"),
+                Err(_) => {
+                    eprintln!(
+                        "✗ {label}: its receiver failed ({}), see above. pin-vault unlock {name} repeats it",
+                        spec.argv.join(" ")
+                    );
+                    failed = true;
+                }
             }
         }
     }
 
+    if !args.targets.is_empty() && !matched_any_receiver && !failed {
+        return Err(CliError::from_core(CoreError::NotFound(
+            "no receivers match the requested targets".into(),
+        )));
+    }
     if failed {
         return Err(CliError {
             code: ExitCode::ExecutionOrIo,

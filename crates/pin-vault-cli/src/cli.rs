@@ -4,7 +4,7 @@ use pin_vault_core::meta::{
     normalize_tags, validate_description, validate_entry_name, validate_kind,
     validate_non_empty_label, validate_tag,
 };
-use pin_vault_core::{CoreError, ExitCode};
+use pin_vault_core::{validate_receivers, CoreError, ExitCode, ReceiverSpec};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliError {
@@ -64,13 +64,14 @@ pub struct ListArgs {
 pub struct AddArgs {
     pub name: String,
     pub from_stdin: bool,
-    pub receiver_argv: Option<Vec<String>>,
+    pub receivers: Option<Vec<ReceiverSpec>>,
     pub note: Option<String>,
     pub kind: Option<String>,
     pub description: Option<String>,
     pub tags: Vec<String>,
     pub expects: Option<String>,
     pub receiver_target: Option<String>,
+    pub receiver_tags: Vec<String>,
     pub wsl_distro: Option<String>,
 }
 
@@ -84,6 +85,8 @@ pub struct GetArgs {
 pub enum UpdatePart {
     Token,
     Receiver,
+    AddReceiver,
+    RemoveReceiver,
     Note,
 }
 
@@ -92,6 +95,7 @@ impl UpdatePart {
         match self {
             Self::Token => "token",
             Self::Receiver => "receiver",
+            Self::AddReceiver | Self::RemoveReceiver => "receivers",
             Self::Note => "note",
         }
     }
@@ -110,12 +114,15 @@ pub struct UpdateArgs {
     pub part: Option<UpdatePart>,
     pub from_stdin: bool,
     pub receiver_argv: Option<Vec<String>>,
+    pub add_receiver: Option<ReceiverSpec>,
+    pub remove_receiver_target: Option<String>,
     pub note: Option<String>,
     pub kind: FieldPatch,
     pub description: FieldPatch,
     pub tags: Option<Vec<String>>,
     pub expects: FieldPatch,
     pub receiver_target: FieldPatch,
+    pub receiver_tags: Vec<String>,
     pub wsl_distro: Option<String>,
 }
 
@@ -129,6 +136,7 @@ pub struct RemoveArgs {
 pub struct UnlockArgs {
     pub names: Vec<String>,
     pub tags: Vec<String>,
+    pub targets: Vec<String>,
     pub gui: bool,
     pub wsl_distro: Option<String>,
 }
@@ -148,19 +156,35 @@ pub fn usage_text() -> &'static str {
 usage: pin-vault <command>
   list [--detailed] [--json] [--name <n>]... [--tag <t>]... [--kind <k>]
                                               list non-secret entry metadata without a PIN
-  add <name> [--stdin] [--receiver <cmd> | --receiver-arg <a>... | -- <argv...>] [--note <text>]
-      [--kind <k>] [--description <d>] [--tag <t>]... [--expects <e>] [--receiver-target <rt>]
-                                              store a secret, receiver, note, and metadata
+  add <name> [--stdin] [--receiver <cmd|target=cmd>]... [--receiver-arg <a>...] [-- <argv...>]
+      [--note <text>] [--kind <k>] [--description <d>] [--tag <t>]... [--expects <e>]
+      [--receiver-target <rt>] [--receiver-tag <t>]...
+                                              store a secret, receivers, note, and metadata
   get [name]                                  display a secret and its note
-  update [name] [--token [--stdin] | --receiver <cmd> | --receiver-arg <a>... | -- <argv...> | --note <text>]
-      [--kind <k>] [--description <d>] [--tag <t>]... [--clear-tags] [--expects <e>] [--receiver-target <rt>]
+  update [name] [--token [--stdin] | --receiver <cmd> | --receiver-arg <a>... | -- <argv...>
+      | --add-receiver [<cmd>] | --remove-receiver <target> | --note <text>]
+      [--kind <k>] [--description <d>] [--tag <t>]... [--clear-tags] [--expects <e>]
+      [--receiver-target <rt>] [--receiver-tag <t>]...
                                               change one payload part or update metadata
   remove <name>                               delete an entry after PIN verification
-  unlock [names...] [--tag <t>]... [--group <t>]... [--gui]
+  unlock [names...] [--tag <t>]... [--group <t>]... [--target <t>]... [--gui]
                                               deliver secrets to receivers via stdin
   repin                                       re-encrypt all entries under a new PIN
   gui                                         launch the desktop vault application
 "
+}
+
+fn split_target_receiver(spec: &str) -> Option<(&str, &str)> {
+    let (lhs, rhs) = spec.split_once('=')?;
+    if lhs.is_empty()
+        || lhs.starts_with('-')
+        || lhs
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '"' | '\''))
+    {
+        return None;
+    }
+    Some((lhs, rhs))
 }
 
 fn take_flag_value<'a>(
@@ -291,7 +315,7 @@ fn parse_list(args: &[String]) -> Result<ListArgs, CliError> {
 fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
     let mut name: Option<String> = None;
     let mut from_stdin = false;
-    let mut raw_receiver: Option<String> = None;
+    let mut raw_receivers: Vec<String> = Vec::new();
     let mut receiver_args: Vec<String> = Vec::new();
     let mut has_receiver_arg = false;
     let mut dashdash_receiver: Option<Vec<String>> = None;
@@ -301,6 +325,7 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
     let mut tags: Vec<String> = Vec::new();
     let mut expects: Option<String> = None;
     let mut receiver_target: Option<String> = None;
+    let mut receiver_tags: Vec<String> = Vec::new();
     let mut wsl_distro: Option<String> = None;
 
     let mut i = 0;
@@ -319,7 +344,7 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
             "--stdin" => from_stdin = true,
             "--receiver" => {
                 let val = take_flag_value(args, &mut i, "--receiver")?;
-                raw_receiver = Some(val.to_string());
+                raw_receivers.push(val.to_string());
             }
             "--receiver-arg" => {
                 let val = take_flag_value(args, &mut i, "--receiver-arg")?;
@@ -350,6 +375,11 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
                 let val = take_flag_value(args, &mut i, "--receiver-target")?;
                 receiver_target = Some(val.to_string());
             }
+            "--receiver-tag" => {
+                let val = take_flag_value(args, &mut i, "--receiver-tag")?;
+                validate_tag(val)?;
+                receiver_tags.push(val.to_string());
+            }
             "--wsl-distro" => {
                 let val = take_flag_value(args, &mut i, "--wsl-distro")?;
                 if val.trim().is_empty() {
@@ -363,7 +393,7 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
             positional => {
                 if name.is_some() {
                     return Err(CliError::usage(
-                        "usage: pin-vault add <name> [--stdin] [--receiver <cmd> | --receiver-arg <a>... | -- <argv...>] [--note <text>]",
+                        "usage: pin-vault add <name> [--stdin] [--receiver <cmd|target=cmd>]... [--receiver-arg <a>...] [-- <argv...>] [--note <text>]",
                     ));
                 }
                 name = Some(positional.to_string());
@@ -374,12 +404,12 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
 
     let name = name.ok_or_else(|| {
         CliError::usage(
-            "usage: pin-vault add <name> [--stdin] [--receiver <cmd> | --receiver-arg <a>... | -- <argv...>] [--note <text>]",
+            "usage: pin-vault add <name> [--stdin] [--receiver <cmd|target=cmd>]... [--receiver-arg <a>...] [-- <argv...>] [--note <text>]",
         )
     })?;
     validate_entry_name(&name)?;
 
-    let receiver_sources = usize::from(raw_receiver.is_some())
+    let receiver_sources = usize::from(!raw_receivers.is_empty())
         + usize::from(has_receiver_arg)
         + usize::from(dashdash_receiver.is_some());
     if receiver_sources > 1 {
@@ -398,6 +428,7 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
         validate_description(d)?;
     }
     let tags = normalize_tags(tags)?;
+    let receiver_tags = normalize_tags(receiver_tags)?;
     if let Some(ref e) = expects {
         validate_non_empty_label(e, "expects")?;
     }
@@ -405,22 +436,79 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
         validate_non_empty_label(rt, "receiver_target")?;
     }
 
-    let receiver_argv = if let Some(cmd) = raw_receiver {
-        let argv = tokenize_receiver(&cmd)?;
-        validate_receiver_argv(&argv)?;
-        Some(argv)
+    let receivers = if raw_receivers.len() > 1 {
+        if receiver_target.is_some() || !receiver_tags.is_empty() {
+            return Err(CliError::usage(
+                "cannot combine --receiver-target or --receiver-tag with multiple --receiver values",
+            ));
+        }
+        let mut list = Vec::with_capacity(raw_receivers.len());
+        for spec in &raw_receivers {
+            let Some((target, cmd)) = split_target_receiver(spec) else {
+                return Err(CliError::usage(
+                    "multiple --receiver values require <target>=<cmd> format",
+                ));
+            };
+            let argv = tokenize_receiver(cmd)?;
+            if argv.is_empty() {
+                return Err(CliError::usage("receiver command must not be empty"));
+            }
+            validate_receiver_argv(&argv)?;
+            list.push(ReceiverSpec::new(target.to_string(), argv, Vec::new())?);
+        }
+        validate_receivers(&list)?;
+        Some(list)
+    } else if raw_receivers.len() == 1 {
+        let spec = &raw_receivers[0];
+        if let Some((target, cmd)) = split_target_receiver(spec) {
+            if receiver_target.is_some() {
+                return Err(CliError::usage(
+                    "cannot combine --receiver <target>=<cmd> with --receiver-target",
+                ));
+            }
+            let argv = tokenize_receiver(cmd)?;
+            if argv.is_empty() {
+                return Err(CliError::usage("receiver command must not be empty"));
+            }
+            validate_receiver_argv(&argv)?;
+            Some(vec![ReceiverSpec::new(
+                target.to_string(),
+                argv,
+                receiver_tags.clone(),
+            )?])
+        } else {
+            let argv = tokenize_receiver(spec)?;
+            validate_receiver_argv(&argv)?;
+            if argv.is_empty() {
+                Some(Vec::new())
+            } else {
+                Some(vec![ReceiverSpec::new(
+                    receiver_target.clone().unwrap_or_default(),
+                    argv,
+                    receiver_tags.clone(),
+                )?])
+            }
+        }
     } else if has_receiver_arg {
         if receiver_args.first().is_some_and(|s| s.is_empty()) {
             return Err(CliError::usage("receiver executable must not be empty"));
         }
         validate_receiver_argv(&receiver_args)?;
-        Some(receiver_args)
+        Some(vec![ReceiverSpec::new(
+            receiver_target.clone().unwrap_or_default(),
+            receiver_args,
+            receiver_tags.clone(),
+        )?])
     } else if let Some(argv) = dashdash_receiver {
         if argv.first().is_some_and(|s| s.is_empty()) {
             return Err(CliError::usage("receiver executable must not be empty"));
         }
         validate_receiver_argv(&argv)?;
-        Some(argv)
+        Some(vec![ReceiverSpec::new(
+            receiver_target.clone().unwrap_or_default(),
+            argv,
+            receiver_tags.clone(),
+        )?])
     } else {
         None
     };
@@ -428,13 +516,14 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
     Ok(AddArgs {
         name,
         from_stdin,
-        receiver_argv,
+        receivers,
         note,
         kind,
         description,
         tags,
         expects,
         receiver_target,
+        receiver_tags,
         wsl_distro,
     })
 }
@@ -485,6 +574,9 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
     let mut parts_count = 0usize;
     let mut from_stdin = false;
     let mut raw_receiver: Option<String> = None;
+    let mut has_add_receiver = false;
+    let mut raw_add_receiver: Option<String> = None;
+    let mut remove_receiver_target: Option<String> = None;
     let mut receiver_args: Vec<String> = Vec::new();
     let mut has_receiver_arg = false;
     let mut dashdash_receiver: Option<Vec<String>> = None;
@@ -496,6 +588,7 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
     let mut clear_tags = false;
     let mut expects = FieldPatch::Keep;
     let mut receiver_target = FieldPatch::Keep;
+    let mut receiver_tags: Vec<String> = Vec::new();
     let mut wsl_distro: Option<String> = None;
 
     let mut i = 0;
@@ -509,8 +602,10 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
                     ));
                 }
                 dashdash_receiver = Some(tail.to_vec());
-                part = Some(UpdatePart::Receiver);
-                parts_count += 1;
+                if !has_add_receiver {
+                    part = Some(UpdatePart::Receiver);
+                    parts_count += 1;
+                }
                 break;
             }
             "--token" => {
@@ -524,9 +619,28 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
                 part = Some(UpdatePart::Receiver);
                 parts_count += 1;
             }
+            "--add-receiver" => {
+                if has_add_receiver {
+                    return Err(CliError::usage("one --add-receiver at a time"));
+                }
+                has_add_receiver = true;
+                part = Some(UpdatePart::AddReceiver);
+                parts_count += 1;
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    i += 1;
+                    raw_add_receiver = Some(args[i].clone());
+                }
+            }
+            "--remove-receiver" => {
+                let val = take_flag_value(args, &mut i, "--remove-receiver")?;
+                validate_non_empty_label(val, "receiver_target")?;
+                remove_receiver_target = Some(val.to_string());
+                part = Some(UpdatePart::RemoveReceiver);
+                parts_count += 1;
+            }
             "--receiver-arg" => {
                 let val = take_flag_value(args, &mut i, "--receiver-arg")?;
-                if !has_receiver_arg {
+                if !has_receiver_arg && !has_add_receiver {
                     part = Some(UpdatePart::Receiver);
                     parts_count += 1;
                 }
@@ -563,6 +677,11 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
                 receiver_target =
                     parse_field_patch(val, |v| validate_non_empty_label(v, "receiver_target"))?;
             }
+            "--receiver-tag" => {
+                let val = take_flag_value(args, &mut i, "--receiver-tag")?;
+                validate_tag(val)?;
+                receiver_tags.push(val.to_string());
+            }
             "--wsl-distro" => {
                 let val = take_flag_value(args, &mut i, "--wsl-distro")?;
                 if val.trim().is_empty() {
@@ -589,16 +708,17 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
     }
 
     let receiver_sources = usize::from(raw_receiver.is_some())
+        + usize::from(raw_add_receiver.is_some())
         + usize::from(has_receiver_arg)
         + usize::from(dashdash_receiver.is_some());
     if receiver_sources > 1 {
         return Err(CliError::usage(
-            "cannot combine --receiver, --receiver-arg, and --",
+            "cannot combine --receiver, --add-receiver <cmd>, --receiver-arg, and --",
         ));
     }
     if parts_count > 1 {
         return Err(CliError::usage(
-            "one part at a time: --receiver, --note or --token",
+            "one part at a time: --receiver, --add-receiver, --remove-receiver, --note or --token",
         ));
     }
     if from_stdin && part != Some(UpdatePart::Token) {
@@ -611,26 +731,72 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
     if let Some(ref n) = note {
         validate_note(n)?;
     }
+    let receiver_tags = normalize_tags(receiver_tags)?;
 
-    let receiver_argv = if let Some(cmd) = raw_receiver {
+    let mut receiver_argv = None;
+    let mut add_receiver = None;
+    if part == Some(UpdatePart::AddReceiver) {
+        let (explicit_target, argv) = if let Some(spec) = raw_add_receiver {
+            if let Some((target, cmd)) = split_target_receiver(&spec) {
+                if receiver_target != FieldPatch::Keep {
+                    return Err(CliError::usage(
+                        "cannot combine --add-receiver <target>=<cmd> with --receiver-target",
+                    ));
+                }
+                (Some(target.to_string()), tokenize_receiver(cmd)?)
+            } else {
+                (None, tokenize_receiver(&spec)?)
+            }
+        } else if has_receiver_arg {
+            if receiver_args.first().is_some_and(|s| s.is_empty()) {
+                return Err(CliError::usage("receiver executable must not be empty"));
+            }
+            (None, receiver_args)
+        } else if let Some(argv) = dashdash_receiver {
+            if argv.first().is_some_and(|s| s.is_empty()) {
+                return Err(CliError::usage("receiver executable must not be empty"));
+            }
+            (None, argv)
+        } else {
+            return Err(CliError::usage(
+                "--add-receiver requires a receiver command, --receiver-arg, or -- <argv...>",
+            ));
+        };
+        if argv.is_empty() {
+            return Err(CliError::usage("receiver command must not be empty"));
+        }
+        validate_receiver_argv(&argv)?;
+        let target = if let Some(t) = explicit_target {
+            t
+        } else {
+            match &receiver_target {
+                FieldPatch::Set(t) => t.clone(),
+                FieldPatch::Clear => {
+                    return Err(CliError::usage(
+                        "--receiver-target must not be empty with --add-receiver",
+                    ));
+                }
+                FieldPatch::Keep => String::new(),
+            }
+        };
+        add_receiver = Some(ReceiverSpec::new(target, argv, receiver_tags.clone())?);
+    } else if let Some(cmd) = raw_receiver {
         let argv = tokenize_receiver(&cmd)?;
         validate_receiver_argv(&argv)?;
-        Some(argv)
+        receiver_argv = Some(argv);
     } else if has_receiver_arg {
         if receiver_args.first().is_some_and(|s| s.is_empty()) {
             return Err(CliError::usage("receiver executable must not be empty"));
         }
         validate_receiver_argv(&receiver_args)?;
-        Some(receiver_args)
+        receiver_argv = Some(receiver_args);
     } else if let Some(argv) = dashdash_receiver {
         if argv.first().is_some_and(|s| s.is_empty()) {
             return Err(CliError::usage("receiver executable must not be empty"));
         }
         validate_receiver_argv(&argv)?;
-        Some(argv)
-    } else {
-        None
-    };
+        receiver_argv = Some(argv);
+    }
 
     let tags_patch = if clear_tags {
         Some(Vec::new())
@@ -645,12 +811,15 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
         part,
         from_stdin,
         receiver_argv,
+        add_receiver,
+        remove_receiver_target,
         note,
         kind,
         description,
         tags: tags_patch,
         expects,
         receiver_target,
+        receiver_tags,
         wsl_distro,
     })
 }
@@ -692,6 +861,7 @@ fn parse_remove(args: &[String]) -> Result<RemoveArgs, CliError> {
 fn parse_unlock(args: &[String]) -> Result<UnlockArgs, CliError> {
     let mut names = Vec::new();
     let mut tags = Vec::new();
+    let mut targets = Vec::new();
     let mut gui = false;
     let mut wsl_distro = None;
 
@@ -703,6 +873,11 @@ fn parse_unlock(args: &[String]) -> Result<UnlockArgs, CliError> {
                 let val = take_flag_value(args, &mut i, &flag)?;
                 validate_tag(val)?;
                 tags.push(val.to_string());
+            }
+            "--target" => {
+                let val = take_flag_value(args, &mut i, "--target")?;
+                validate_non_empty_label(val, "target")?;
+                targets.push(val.to_string());
             }
             "--gui" => gui = true,
             "--wsl-distro" => {
@@ -725,9 +900,13 @@ fn parse_unlock(args: &[String]) -> Result<UnlockArgs, CliError> {
         i += 1;
     }
 
+    targets.sort();
+    targets.dedup();
+
     Ok(UnlockArgs {
         names,
         tags: normalize_tags(tags)?,
+        targets,
         gui,
         wsl_distro,
     })
@@ -918,12 +1097,15 @@ mod tests {
                 part: None,
                 from_stdin: false,
                 receiver_argv: None,
+                add_receiver: None,
+                remove_receiver_target: None,
                 note: None,
                 kind: FieldPatch::Clear,
                 description: FieldPatch::Clear,
                 tags: Some(vec![]),
                 expects: FieldPatch::Clear,
                 receiver_target: FieldPatch::Clear,
+                receiver_tags: vec![],
                 wsl_distro: None,
             })
         );
