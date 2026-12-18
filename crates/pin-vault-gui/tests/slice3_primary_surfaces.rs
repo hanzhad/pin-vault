@@ -1,0 +1,348 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use eframe::egui;
+use pin_vault_core::{
+    encrypt_and_store_entry, CoreError, EntryMetadata, OuterLayer, PinBuffer, SecretBytes,
+};
+use pin_vault_gui::app::{FrameLayoutReport, ManagerApp};
+use pin_vault_gui::state::{ActiveDialog, ManagerView, SecretDeliverer, ThemePreference, VaultUiState};
+use zeroize::Zeroizing;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+const THEMES: [ThemePreference; 2] = [ThemePreference::Light, ThemePreference::Dark];
+const SIZES: [(f32, f32); 2] = [(700.0, 440.0), (1080.0, 720.0)];
+
+struct TempVault {
+    path: PathBuf,
+}
+
+impl TempVault {
+    fn new(label: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "pv-s3-{label}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempVault {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct MockOuter {
+    name: &'static str,
+}
+
+impl OuterLayer for MockOuter {
+    fn wrap(&self, data: &[u8]) -> Result<Vec<u8>, CoreError> {
+        Ok(data.to_vec())
+    }
+    fn unwrap(&self, data: &[u8]) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+        Ok(Zeroizing::new(data.to_vec()))
+    }
+    fn layer_name(&self) -> &'static str {
+        self.name
+    }
+}
+
+struct MockDeliverer;
+
+impl SecretDeliverer for MockDeliverer {
+    fn deliver(
+        &self,
+        _entry_name: &str,
+        _argv: &[String],
+        _secret: &SecretBytes,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+}
+
+fn raw_input(width: f32, height: f32) -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, height),
+        )),
+        ..Default::default()
+    }
+}
+
+fn collect_shapes_text(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
+    fn visit(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(ts) => out.push(ts.galley.text().to_string()),
+            egui::epaint::Shape::Vec(children) => {
+                for child in children {
+                    visit(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for clipped in shapes {
+        visit(&clipped.shape, out);
+    }
+}
+
+fn rendered_text(ctx: &egui::Context, output: &egui::FullOutput) -> String {
+    let mut texts = Vec::new();
+    collect_shapes_text(&output.shapes, &mut texts);
+    let _ = ctx;
+    texts.join("\n")
+}
+
+fn run_settled(
+    ctx: &egui::Context,
+    app: &mut ManagerApp,
+    width: f32,
+    height: f32,
+    now: Instant,
+) -> (FrameLayoutReport, egui::FullOutput) {
+    let mut report = FrameLayoutReport::default();
+    let mut out = egui::FullOutput::default();
+    for _ in 0..2 {
+        out = ctx.run(raw_input(width, height), |ctx| {
+            report = app.render_manager_frame(ctx, now);
+        });
+    }
+    (report, out)
+}
+
+fn click_at(
+    ctx: &egui::Context,
+    app: &mut ManagerApp,
+    width: f32,
+    height: f32,
+    pos: egui::Pos2,
+    now: Instant,
+) -> FrameLayoutReport {
+    let mut report = FrameLayoutReport::default();
+    let mut down = raw_input(width, height);
+    down.events.push(egui::Event::PointerMoved(pos));
+    down.events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = ctx.run(down, |ctx| {
+        report = app.render_manager_frame(ctx, now);
+    });
+    let mut up = raw_input(width, height);
+    up.events.push(egui::Event::PointerMoved(pos));
+    up.events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = ctx.run(up, |ctx| {
+        report = app.render_manager_frame(ctx, now);
+    });
+    report
+}
+
+fn press_key(
+    ctx: &egui::Context,
+    app: &mut ManagerApp,
+    width: f32,
+    height: f32,
+    key: egui::Key,
+    now: Instant,
+) -> FrameLayoutReport {
+    let mut report = FrameLayoutReport::default();
+    let mut inp = raw_input(width, height);
+    inp.events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = ctx.run(inp, |ctx| {
+        report = app.render_manager_frame(ctx, now);
+    });
+    report
+}
+
+fn find_control(report: &FrameLayoutReport, name: &str) -> egui::Pos2 {
+    report
+        .interactive_rects
+        .iter()
+        .find(|(label, _)| label == name)
+        .map(|(_, rect)| rect.center())
+        .unwrap_or_else(|| {
+            panic!(
+                "missing control '{name}' in {:?}",
+                report
+                    .interactive_rects
+                    .iter()
+                    .map(|(l, _)| l.as_str())
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+fn has_control(report: &FrameLayoutReport, name: &str) -> bool {
+    report.interactive_rects.iter().any(|(label, _)| label == name)
+}
+
+fn seed_entry(vault_dir: &Path, name: &str, pin: &str, secret: &[u8]) {
+    let outer = MockOuter { name: "mock-outer" };
+    let pin_buf = PinBuffer::from_string(pin.to_string());
+    let sec = SecretBytes::new(secret.to_vec()).unwrap();
+    let meta = EntryMetadata::new_v2(
+        false,
+        Some("token".into()),
+        Some("Sample token".into()),
+        vec!["prod".into()],
+        None,
+        None,
+    )
+    .unwrap();
+    encrypt_and_store_entry(vault_dir, name, &pin_buf, &[], &sec, "", &meta, &outer).unwrap();
+}
+
+#[test]
+fn s1a_empty_vault_shows_sole_cta_and_hides_topbar_add_and_unlock() {
+    let vault = TempVault::new("s1a-empty");
+    let now = Instant::now();
+
+    for theme in THEMES {
+        for (w, h) in SIZES {
+            let mut state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+            state.theme = theme;
+            let mut app = ManagerApp::new_headless(
+                state,
+                Box::new(MockOuter { name: "mock-outer" }),
+                Box::new(MockDeliverer),
+            );
+            let ctx = egui::Context::default();
+            let (report, out) = run_settled(&ctx, &mut app, w, h, now);
+
+            assert!(
+                report.clipped_or_empty_controls.is_empty(),
+                "clipped controls at {w}x{h} {theme:?}: {:?}",
+                report.clipped_or_empty_controls
+            );
+            assert!(has_control(&report, "header:Settings"));
+            assert!(!has_control(&report, "header:+ Add"));
+            assert!(!has_control(&report, "header:Unlock all"));
+            assert!(!has_control(&report, "onboarding:Refresh Vault"));
+            assert!(!has_control(&report, "onboarding:Vault & Settings"));
+
+            let text = rendered_text(&ctx, &out);
+            assert!(text.contains("PinVault"), "missing brand in:\n{text}");
+            assert!(text.contains("No secrets yet"), "missing S1a headline in:\n{text}");
+            assert!(
+                text.contains("Add first secret"),
+                "missing sole CTA in:\n{text}"
+            );
+            for forbidden in [
+                "Encrypted on disk",
+                "Local encrypted vault",
+                "Encrypted secret",
+                "Zeroized on lock",
+                "Outer:",
+                "WSL",
+                "Native",
+            ] {
+                assert!(
+                    !text.contains(forbidden),
+                    "forbidden copy '{forbidden}' found in S1a:\n{text}"
+                );
+            }
+
+            let cta = find_control(&report, "onboarding:Add first secret");
+            let _ = click_at(&ctx, &mut app, w, h, cta, now);
+            assert!(matches!(app.state.active_dialog, ActiveDialog::AddEntry(_)));
+        }
+    }
+}
+
+#[test]
+fn s1a_unready_outer_layer_shows_setup_guidance() {
+    let vault = TempVault::new("s1a-unready");
+    let now = Instant::now();
+    let state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    let mut app = ManagerApp::new_headless(
+        state,
+        Box::new(MockOuter {
+            name: "headless-linux",
+        }),
+        Box::new(MockDeliverer),
+    );
+    let ctx = egui::Context::default();
+    let (report, out) = run_settled(&ctx, &mut app, 700.0, 440.0, now);
+    assert!(
+        report.clipped_or_empty_controls.is_empty(),
+        "clipped controls: {:?}",
+        report.clipped_or_empty_controls
+    );
+    let text = rendered_text(&ctx, &out);
+    assert!(
+        text.contains("PIN_VAULT_WRAP"),
+        "expected PIN_VAULT_WRAP setup guidance in:\n{text}"
+    );
+}
+
+#[test]
+fn topbar_populated_and_settings_esc_navigation() {
+    let vault = TempVault::new("topbar-pop");
+    seed_entry(vault.path(), "ci-token", "vault-pin-123", b"tok-123");
+    let now = Instant::now();
+    let state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    let mut app = ManagerApp::new_headless(
+        state,
+        Box::new(MockOuter { name: "mock-outer" }),
+        Box::new(MockDeliverer),
+    );
+    let ctx = egui::Context::default();
+    let (report, out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+
+    assert!(report.clipped_or_empty_controls.is_empty());
+    assert!(has_control(&report, "header:+ Add"));
+    assert!(has_control(&report, "header:Unlock all"));
+    assert!(has_control(&report, "header:Settings"));
+
+    let text = rendered_text(&ctx, &out);
+    for forbidden in ["Outer:", "WSL", "Native", "Local encrypted vault"] {
+        assert!(
+            !text.contains(forbidden),
+            "forbidden topbar copy '{forbidden}' found:\n{text}"
+        );
+    }
+
+    // Open Settings via header icon button.
+    let settings_pos = find_control(&report, "header:Settings");
+    let _ = click_at(&ctx, &mut app, 1080.0, 720.0, settings_pos, now);
+    assert_eq!(app.state.view, ManagerView::VaultSettings);
+
+    // On Settings view, Top Bar hides + Add, Unlock all, and duplicate Back button.
+    let (settings_rep, _) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    assert!(!has_control(&settings_rep, "header:+ Add"));
+    assert!(!has_control(&settings_rep, "header:Unlock all"));
+    assert!(!has_control(&settings_rep, "header:Settings"));
+    assert!(!has_control(&settings_rep, "header:<- Back to Entries"));
+
+    // Pressing Esc returns to Entries home.
+    let _ = press_key(&ctx, &mut app, 1080.0, 720.0, egui::Key::Escape, now);
+    assert_eq!(app.state.view, ManagerView::Entries);
+}

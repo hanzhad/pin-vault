@@ -8,16 +8,18 @@ use crate::app::FrameLayoutReport;
 use crate::errors::{probe_outer_layer_status, OuterLayerStatus};
 use crate::icon::draw_brand_emblem;
 use crate::state::{
-    BannerKind, EntryUnlockOutcome, ManagerView, ThemePreference, UnlockScope, VaultUiState,
-    SECRET_AUTO_CLEAR_DURATION,
+    ActiveDialog, BannerKind, EntryUnlockOutcome, ManagerView, ThemePreference, UnlockScope,
+    VaultUiState, SECRET_AUTO_CLEAR_DURATION,
 };
 use crate::theme::{
-    ThemePalette, BODY_SIZE, CAPTION_SIZE, CONTROL_HEIGHT, CORNER_RADIUS, PAGE_TITLE_SIZE,
-    SECTION_HEADING_SIZE, SPACE_MD, SPACE_SM, SPACE_XS,
+    ThemePalette, BODY_MEDIUM_SIZE, BODY_SIZE, CAPTION_SIZE, CONTROL_HEIGHT, CORNER_RADIUS,
+    HEADLINE_SMALL_SIZE, PAGE_TITLE_SIZE, RADIUS_PILL, SECTION_HEADING_SIZE, SPACE_2, SPACE_4,
+    SPACE_6, SPACE_MD, SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE,
 };
 use crate::update_check::launch_updater;
 use crate::widgets::{
-    badge_pill, countdown_bar, info_alert, section_card, warning_alert,
+    badge_pill, countdown_bar, filled_button, info_alert, section_card, tonal_button,
+    warning_alert,
 };
 
 const MAX_VISIBLE_CARD_TAGS: usize = 3;
@@ -38,48 +40,28 @@ fn danger_button(ui: &mut egui::Ui, palette: &ThemePalette, text: &str) -> egui:
     )
 }
 
-fn render_header_left(
-    ui: &mut egui::Ui,
-    state: &VaultUiState,
-    palette: &ThemePalette,
-    outer_status: &OuterLayerStatus,
-) {
-    draw_brand_emblem(ui, 22.0, palette);
+fn settings_icon_button(ui: &mut egui::Ui, palette: &ThemePalette) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new("Settings")
+                .size(BODY_SIZE)
+                .color(palette.on_surface_variant),
+        )
+        .fill(palette.surface_container)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(RADIUS_PILL)),
+    )
+}
+
+fn render_header_left(ui: &mut egui::Ui, palette: &ThemePalette) {
+    draw_brand_emblem(ui, 24.0, palette);
+    ui.add_space(SPACE_2);
     ui.label(
         egui::RichText::new("PinVault")
-            .size(SECTION_HEADING_SIZE)
+            .size(TITLE_MEDIUM_SIZE)
             .strong()
-            .color(palette.text_primary),
+            .color(palette.on_surface),
     );
-
-    let count = state.entries.len();
-    let count_text = if count == 1 {
-        "1 entry".to_string()
-    } else {
-        format!("{count} entries")
-    };
-    let count_resp = badge_pill(ui, &count_text, palette.bg_elevated, palette.text_secondary);
-    count_resp.on_hover_text(format!("Vault path: {}", state.vault_dir.display()));
-
-    let (outer_label, outer_bg, outer_fg) = if outer_status.ready {
-        (
-            format!("Outer: {}", outer_status.layer_name),
-            palette.success_bg,
-            palette.success_fg,
-        )
-    } else {
-        (
-            format!("Outer: {} (setup)", outer_status.layer_name),
-            palette.warning_bg,
-            palette.warning_fg,
-        )
-    };
-    let outer_resp = badge_pill(ui, &outer_label, outer_bg, outer_fg);
-    outer_resp.on_hover_text(format!(
-        "{}\nVault path: {}",
-        outer_status.summary,
-        state.vault_dir.display()
-    ));
 }
 
 fn render_header_actions(
@@ -89,34 +71,30 @@ fn render_header_actions(
     dialog_focus_armed: &mut bool,
     report: &mut FrameLayoutReport,
 ) {
-    let add_resp = primary_button(ui, palette, "+ Add Secret");
-    report.record_control(ui, "header:+ Add Secret", add_resp.rect, false);
-    if add_resp.clicked() {
-        state.open_add_dialog();
-        *dialog_focus_armed = true;
+    if state.view == ManagerView::VaultSettings {
+        return;
     }
 
-    let unlock_resp = ui.add_enabled(
-        !state.entries.is_empty(),
-        egui::Button::new("Unlock All"),
-    );
-    report.record_control(ui, "header:Unlock All", unlock_resp.rect, false);
-    if unlock_resp.clicked() {
-        state.open_unlock_dialog(UnlockScope::All);
-        *dialog_focus_armed = true;
+    if !state.entries.is_empty() {
+        let add_resp = tonal_button(ui, palette, "+ Add", true);
+        report.record_control(ui, "header:+ Add", add_resp.rect, false);
+        if add_resp.clicked() {
+            state.open_add_dialog();
+            *dialog_focus_armed = true;
+        }
+
+        let unlock_resp = filled_button(ui, palette, "Unlock all", true);
+        report.record_control(ui, "header:Unlock all", unlock_resp.rect, false);
+        if unlock_resp.clicked() {
+            state.open_unlock_dialog(UnlockScope::All);
+            *dialog_focus_armed = true;
+        }
     }
 
-    let nav_label = match state.view {
-        ManagerView::Entries => "Vault & Settings",
-        ManagerView::VaultSettings => "<- Back to Entries",
-    };
-    let nav_resp = ui.button(nav_label);
-    report.record_control(ui, &format!("header:{nav_label}"), nav_resp.rect, false);
-    if nav_resp.clicked() {
-        state.view = match state.view {
-            ManagerView::Entries => ManagerView::VaultSettings,
-            ManagerView::VaultSettings => ManagerView::Entries,
-        };
+    let settings_resp = settings_icon_button(ui, palette);
+    report.record_control(ui, "header:Settings", settings_resp.rect, false);
+    if settings_resp.clicked() {
+        state.view = ManagerView::VaultSettings;
     }
 }
 
@@ -124,14 +102,13 @@ fn render_header_bar(
     ctx: &egui::Context,
     state: &mut VaultUiState,
     palette: &ThemePalette,
-    outer_status: &OuterLayerStatus,
     dialog_focus_armed: &mut bool,
     report: &mut FrameLayoutReport,
 ) {
     let frame = egui::Frame::NONE
-        .fill(palette.bg_sidebar)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .inner_margin(Margin::symmetric(12, 8));
+        .fill(palette.surface)
+        .stroke(Stroke::NONE)
+        .inner_margin(Margin::symmetric(16, 10));
 
     let resp = egui::TopBottomPanel::top("manager_header")
         .frame(frame)
@@ -140,42 +117,34 @@ fn render_header_bar(
             if max_w.is_finite() {
                 ui.set_max_width(max_w);
             }
-            if max_w >= 840.0 {
-                ui.horizontal(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        render_header_left(ui, state, palette, outer_status);
-                    });
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width().max(1.0), CONTROL_HEIGHT),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                render_header_actions(
-                                    ui,
-                                    state,
-                                    palette,
-                                    dialog_focus_armed,
-                                    report,
-                                );
-                            });
-                        },
-                    );
-                });
-            } else {
-                ui.vertical(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        render_header_left(ui, state, palette, outer_status);
-                    });
-                    ui.add_space(SPACE_XS);
-                    ui.horizontal_wrapped(|ui| {
-                        render_header_actions(ui, state, palette, dialog_focus_armed, report);
-                    });
-                });
-            }
+            ui.horizontal(|ui| {
+                render_header_left(ui, palette);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width().max(1.0), CONTROL_HEIGHT),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            render_header_actions(
+                                ui,
+                                state,
+                                palette,
+                                dialog_focus_armed,
+                                report,
+                            );
+                        });
+                    },
+                );
+            });
         });
 
-    report.header_rect = Some(resp.response.rect);
-    report.record_panel("manager_header", resp.response.rect);
+    let rect = resp.response.rect;
+    ctx.layer_painter(resp.response.layer_id).hline(
+        rect.x_range(),
+        rect.max.y,
+        Stroke::new(1.0_f32, palette.outline_variant),
+    );
+    report.header_rect = Some(rect);
+    report.record_panel("manager_header", rect);
 }
 
 fn render_update_banner_panel(
@@ -331,122 +300,68 @@ fn render_onboarding_view(
     report: &mut FrameLayoutReport,
 ) {
     let panel_frame = egui::Frame::NONE
-        .fill(palette.bg_canvas)
-        .inner_margin(Margin::same(12));
+        .fill(palette.surface)
+        .inner_margin(Margin::same(16));
 
     let resp = egui::CentralPanel::default()
         .frame(panel_frame)
         .show(ctx, |ui| {
             let panel_w = ui.available_width();
+            let panel_h = ui.available_height();
             egui::ScrollArea::vertical()
                 .id_salt("onboarding_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let max_w = panel_w.min(600.0);
+                    let max_w = panel_w.min(440.0);
                     ui.set_max_width(panel_w);
+                    let top_pad = ((panel_h - 240.0) * 0.35).clamp(16.0, 96.0);
+                    ui.add_space(top_pad);
                     ui.vertical_centered(|ui| {
                         ui.set_max_width(max_w);
-                        section_card(ui, palette, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                draw_brand_emblem(ui, 26.0, palette);
-                                ui.label(
-                                    egui::RichText::new("PinVault — Local Secret Vault")
-                                        .size(PAGE_TITLE_SIZE)
-                                        .strong()
-                                        .color(palette.text_primary),
-                                );
-                            });
-                            ui.add_space(SPACE_XS);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(
-                                        "Encrypt local secrets on disk with zero network access.",
-                                    )
-                                    .size(BODY_SIZE)
-                                    .color(palette.text_secondary),
+                        draw_brand_emblem(ui, 48.0, palette);
+                        ui.add_space(SPACE_4);
+                        ui.label(
+                            egui::RichText::new("No secrets yet")
+                                .size(HEADLINE_SMALL_SIZE)
+                                .strong()
+                                .color(palette.on_surface),
+                        );
+                        ui.add_space(SPACE_2);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "Add your first secret and set a vault PIN.",
                                 )
-                                .wrap(),
-                            );
-                            ui.add_space(SPACE_SM);
+                                .size(BODY_MEDIUM_SIZE)
+                                .color(palette.on_surface_variant),
+                            )
+                            .wrap(),
+                        );
 
-                            for (step, text) in [
-                                ("1.", "One Vault PIN and the machine outer layer protect all entries."),
-                                ("2.", "Optional receiver commands receive decrypted secrets via stdin without a shell."),
-                                ("3.", "Secrets stay encrypted at rest and auto-clear after 30 seconds."),
-                            ] {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(step)
-                                            .size(BODY_SIZE)
-                                            .strong()
-                                            .color(palette.accent_text),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(text)
-                                                .size(BODY_SIZE)
-                                                .color(palette.text_primary),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                            }
-
-                            ui.add_space(SPACE_SM);
-                            if outer_status.ready {
-                                info_alert(ui, palette, &outer_status.summary);
-                            } else {
-                                let msg = match outer_status.guidance {
-                                    Some(ref guidance) => {
-                                        format!("{}. {guidance}", outer_status.summary)
-                                    }
-                                    None => outer_status.summary.clone(),
-                                };
-                                warning_alert(ui, palette, &msg);
-                            }
-
-                            ui.add_space(SPACE_SM);
-                            ui.horizontal_wrapped(|ui| {
-                                let create_resp =
-                                    primary_button(ui, palette, "+ Create First Secret");
-                                report.record_control(
-                                    ui,
-                                    "onboarding:+ Create First Secret",
-                                    create_resp.rect,
-                                    true,
-                                );
-                                if create_resp.clicked() {
-                                    state.open_add_dialog();
-                                    *dialog_focus_armed = true;
+                        if !outer_status.ready {
+                            ui.add_space(SPACE_4);
+                            let msg = match outer_status.guidance {
+                                Some(ref guidance) => {
+                                    format!("{}. {guidance}", outer_status.summary)
                                 }
+                                None => outer_status.summary.clone(),
+                            };
+                            warning_alert(ui, palette, &msg);
+                        }
 
-                                let refresh_resp = ui.button("Refresh Vault");
-                                report.record_control(
-                                    ui,
-                                    "onboarding:Refresh Vault",
-                                    refresh_resp.rect,
-                                    true,
-                                );
-                                if refresh_resp.clicked() {
-                                    if let Err(err) = state.refresh() {
-                                        state.status_banner = Some(crate::state::StatusBanner::error(
-                                            crate::errors::friendly_error_message(&err),
-                                        ));
-                                    }
-                                }
-
-                                let settings_resp = ui.button("Vault & Settings");
-                                report.record_control(
-                                    ui,
-                                    "onboarding:Vault & Settings",
-                                    settings_resp.rect,
-                                    true,
-                                );
-                                if settings_resp.clicked() {
-                                    state.view = ManagerView::VaultSettings;
-                                }
-                            });
-                        });
+                        ui.add_space(SPACE_6);
+                        let create_resp =
+                            filled_button(ui, palette, "Add first secret", true);
+                        report.record_control(
+                            ui,
+                            "onboarding:Add first secret",
+                            create_resp.rect,
+                            true,
+                        );
+                        if create_resp.clicked() {
+                            state.open_add_dialog();
+                            *dialog_focus_armed = true;
+                        }
                     });
                 });
         });
@@ -1560,14 +1475,26 @@ pub fn render_manager_view(
 ) {
     let outer_status = probe_outer_layer_status(outer);
 
-    render_header_bar(
-        ctx,
-        state,
-        palette,
-        &outer_status,
-        dialog_focus_armed,
-        report,
-    );
+    if matches!(state.active_dialog, ActiveDialog::None) {
+        let (esc, ctrl_n, ctrl_u) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.modifiers.command && i.key_pressed(egui::Key::N),
+                i.modifiers.command && i.key_pressed(egui::Key::U),
+            )
+        });
+        if esc && state.view == ManagerView::VaultSettings {
+            state.view = ManagerView::Entries;
+        } else if state.view == ManagerView::Entries && ctrl_n {
+            state.open_add_dialog();
+            *dialog_focus_armed = true;
+        } else if state.view == ManagerView::Entries && ctrl_u && !state.entries.is_empty() {
+            state.open_unlock_dialog(UnlockScope::All);
+            *dialog_focus_armed = true;
+        }
+    }
+
+    render_header_bar(ctx, state, palette, dialog_focus_armed, report);
     render_update_banner_panel(ctx, state, palette, report);
     render_status_banner_panel(ctx, state, palette, report);
 

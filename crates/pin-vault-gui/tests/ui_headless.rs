@@ -539,8 +539,8 @@ fn scenario_1_empty_vault_onboarding_themes_and_unready_outer() {
                 let (report, _) =
                     run_manager_settled(&ctx, &mut app, w, h, now, &label, false, 0);
 
-                // Clicking "+ Create First Secret" opens AddEntry modal.
-                let cta = find_control_center(&report, "onboarding:+ Create First Secret");
+                // Clicking "Add first secret" opens AddEntry modal.
+                let cta = find_control_center(&report, "onboarding:Add first secret");
                 let (click_report, _) = click_manager(&ctx, &mut app, w, h, cta, now);
                 assert!(
                     matches!(app.state.active_dialog, ActiveDialog::AddEntry(_)),
@@ -664,7 +664,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             // Navigate to Vault & Settings via header button.
             let (header_rep, _) =
                 run_manager_settled(&ctx, &mut app, w, h, now, &label, true, 0);
-            let settings_btn = find_control_center(&header_rep, "header:Vault & Settings");
+            let settings_btn = find_control_center(&header_rep, "header:Settings");
             let _ = click_manager(&ctx, &mut app, w, h, settings_btn, now);
             assert_eq!(app.state.view, ManagerView::VaultSettings);
             let (settings_rep, _) = run_manager_settled(
