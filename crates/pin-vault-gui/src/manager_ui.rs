@@ -873,7 +873,8 @@ fn render_viewed_secret_card(
     }
 }
 
-fn render_metadata_card(ui: &mut egui::Ui, info: &VaultEntryInfo, p: &ThemePalette) {
+fn render_metadata_card(ui: &mut egui::Ui, info: &VaultEntryInfo, p: &ThemePalette) -> Option<String> {
+    let mut deliver_target = None;
     let has_receivers = info.receiver_present == Some(true) || !info.receivers.is_empty();
     if has_receivers || info.receiver_present.is_none() {
         ui.label(
@@ -897,6 +898,21 @@ fn render_metadata_card(ui: &mut egui::Ui, info: &VaultEntryInfo, p: &ThemePalet
                             ui.label(egui::RichText::new(t).size(TITLE_SMALL_SIZE).strong().color(p.on_surface));
                             for tag in &recv.tags {
                                 badge_pill(ui, tag, p.surface_container, p.on_surface_muted);
+                            }
+                            if !recv.target.is_empty()
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("Deliver")
+                                                .size(BODY_SMALL_SIZE)
+                                                .color(p.primary),
+                                        )
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE),
+                                    )
+                                    .clicked()
+                            {
+                                deliver_target = Some(recv.target.clone());
                             }
                         });
                         ui.add(egui::Label::new(egui::RichText::new(&recv.command).monospace().size(BODY_SMALL_SIZE).color(p.on_surface_variant)).wrap().selectable(true));
@@ -960,6 +976,7 @@ fn render_metadata_card(ui: &mut egui::Ui, info: &VaultEntryInfo, p: &ThemePalet
             });
         }
     }
+    deliver_target
 }
 
 fn render_unlock_report_card(
@@ -1075,7 +1092,13 @@ fn render_entries_detail(
                 }
                 render_entry_hero_card(ui, state, &info, palette, as_drawer, dialog_focus_armed, report);
                 ui.add_space(SPACE_MD);
-                render_metadata_card(ui, &info, palette);
+                if let Some(target) = render_metadata_card(ui, &info, palette) {
+                    state.open_unlock_dialog(UnlockScope::EntryTarget {
+                        entry: info.name.clone(),
+                        target,
+                    });
+                    *dialog_focus_armed = true;
+                }
             }
             if state.unlock_report.is_some() {
                 ui.add_space(SPACE_MD);
