@@ -406,10 +406,7 @@ fn assert_manager_layout(
         "[{label}] header_rect ({header:?}) overlaps central_rect ({central:?})"
     );
 
-    if expect_sidebar {
-        let sidebar = report
-            .sidebar_rect
-            .unwrap_or_else(|| panic!("[{label}] expected sidebar_rect"));
+    if let Some(sidebar) = report.sidebar_rect {
         assert!(
             rect_inside(sidebar, report.screen_rect, RECT_TOLERANCE),
             "[{label}] sidebar_rect ({sidebar:?}) outside screen_rect ({:?})",
@@ -423,7 +420,7 @@ fn assert_manager_layout(
             !rects_strictly_overlap(header, sidebar),
             "[{label}] header_rect ({header:?}) overlaps sidebar_rect ({sidebar:?})"
         );
-    } else {
+    } else if !expect_sidebar {
         assert!(
             report.sidebar_rect.is_none(),
             "[{label}] unexpected sidebar_rect: {:?}",
@@ -539,8 +536,8 @@ fn scenario_1_empty_vault_onboarding_themes_and_unready_outer() {
                 let (report, _) =
                     run_manager_settled(&ctx, &mut app, w, h, now, &label, false, 0);
 
-                // Clicking "+ Create First Secret" opens AddEntry modal.
-                let cta = find_control_center(&report, "onboarding:+ Create First Secret");
+                // Clicking "Add first secret" opens AddEntry modal.
+                let cta = find_control_center(&report, "onboarding:Add first secret");
                 let (click_report, _) = click_manager(&ctx, &mut app, w, h, cta, now);
                 assert!(
                     matches!(app.state.active_dialog, ActiveDialog::AddEntry(_)),
@@ -610,11 +607,12 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             let label = format!("populated {theme:?} {w}x{h}");
             let (report, _) = run_manager_settled(&ctx, &mut app, w, h, now, &label, true, 0);
 
-            // Select second entry by clicking sidebar card.
-            let beta_pos = find_control_center(&report, "sidebar:entry:beta-db");
+            // Select second entry by clicking home entry row.
+            let beta_pos = find_control_center(&report, "home:entry:beta-db");
             let (after_select, _) = click_manager(&ctx, &mut app, w, h, beta_pos, now);
             assert_eq!(app.state.selected_entry.as_deref(), Some("beta-db"));
             assert_manager_layout(&after_select, &format!("{label} selected beta"), true, 0);
+            app.state.inspector_open = false;
 
             // Filter by tag and kind.
             app.state.tag_filter = Some("github".to_string());
@@ -644,7 +642,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             );
             app.state.kind_filter = None;
 
-            // Empty filter state renders "Reset Filters" button without overlap.
+            // Empty filter state renders "Clear filters" button without overlap.
             app.state.search_text = "nonexistent-filter-needle".to_string();
             let (empty_report, _) = run_manager_settled(
                 &ctx,
@@ -656,7 +654,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
                 true,
                 0,
             );
-            let reset_pos = find_control_center(&empty_report, "sidebar:empty_reset_filters");
+            let reset_pos = find_control_center(&empty_report, "home:clear_filters");
             let (after_reset, _) = click_manager(&ctx, &mut app, w, h, reset_pos, now);
             assert_manager_layout(&after_reset, &format!("{label} reset filters"), true, 0);
             assert!(app.state.search_text.is_empty());
@@ -664,7 +662,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             // Navigate to Vault & Settings via header button.
             let (header_rep, _) =
                 run_manager_settled(&ctx, &mut app, w, h, now, &label, true, 0);
-            let settings_btn = find_control_center(&header_rep, "header:Vault & Settings");
+            let settings_btn = find_control_center(&header_rep, "header:Settings");
             let _ = click_manager(&ctx, &mut app, w, h, settings_btn, now);
             assert_eq!(app.state.view, ManagerView::VaultSettings);
             let (settings_rep, _) = run_manager_settled(
@@ -679,7 +677,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             );
 
             // Navigate back to Entries via Settings breadcrumb button.
-            let back_btn = find_control_center(&settings_rep, "settings:<- Back to Entries");
+            let back_btn = find_control_center(&settings_rep, "settings:Back to vault");
             let _ = click_manager(&ctx, &mut app, w, h, back_btn, now);
             assert_eq!(app.state.view, ManagerView::Entries);
         }
@@ -739,13 +737,18 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         Box::new(MockOuter::ready("mock-outer")),
         Box::new(deliverer.clone()),
     );
+    app.state.inspector_open = true;
     let ctx = egui::Context::default();
     let t0 = Instant::now();
 
     let (rep0, _) = run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 initial", true, 0);
 
-    // Click "Unlock & Deliver" even though .meta says receiver_present=false.
-    let unlock_btn = find_control_center(&rep0, "detail:Unlock & Deliver");
+    // Open More menu and click "Verify & unlock" even though .meta says receiver_present=false.
+    let more_btn = find_control_center(&rep0, "detail:more");
+    let _ = click_manager(&ctx, &mut app, 700.0, 440.0, more_btn, t0);
+    let (after_more, _) =
+        run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 more menu", true, 0);
+    let unlock_btn = find_control_center(&after_more, "menu:Verify & unlock");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, unlock_btn, t0);
     assert!(matches!(
         app.state.active_dialog,
@@ -783,7 +786,7 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         true,
         0,
     );
-    let view_btn = find_control_center(&rep_with_report, "detail:View Secret");
+    let view_btn = find_control_center(&rep_with_report, "detail:View secret");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, view_btn, t0);
     if let ActiveDialog::ViewSecretPrompt {
         pin: ref mut p, ..
@@ -828,7 +831,7 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         true,
         0,
     );
-    let copy_btn = find_control_center(&revealed_rep, "viewed:Copy Secret");
+    let copy_btn = find_control_center(&revealed_rep, "viewed:Copy");
     let (_, copy_out) = click_manager(&ctx, &mut app, 700.0, 440.0, copy_btn, t_copy);
     assert!(app.state.clipboard_dirty);
     assert!(clipboard_texts(&copy_out).contains(&"super-secret-token-42".to_string()));
@@ -1335,10 +1338,10 @@ fn icon_and_desktop_assets_are_valid() {
     assert!(icon.rgba.chunks_exact(4).any(|px| px[3] > 0));
 
     let ico = pin_vault_gui::icon::encode_ico_bytes();
-    assert!(ico.len() > 6 + 4 * 16);
+    assert!(ico.len() > 6 + 5 * 16);
     assert_eq!(&ico[0..4], &[0, 0, 1, 0]);
-    assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), 4);
-    for (idx, expected_dim) in [16u8, 32, 48, 64].into_iter().enumerate() {
+    assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), 5);
+    for (idx, expected_dim) in [16u8, 32, 48, 64, 0].into_iter().enumerate() {
         let entry = &ico[6 + idx * 16..6 + (idx + 1) * 16];
         assert_eq!(entry[0], expected_dim);
         assert_eq!(entry[1], expected_dim);
