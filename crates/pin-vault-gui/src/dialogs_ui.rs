@@ -7,8 +7,8 @@ use pin_vault_core::OuterLayer;
 
 use crate::app::FrameLayoutReport;
 use crate::state::{
-    ActiveDialog, DialogStep, ReceiverPreset, SecretDeliverer, UnlockScope, VaultUiState,
-    MIN_NEW_PIN_CHARS,
+    ActiveDialog, DialogStep, ReceiverDraft, ReceiverPreset, SecretDeliverer, UnlockScope,
+    VaultUiState, MIN_NEW_PIN_CHARS,
 };
 use crate::theme::{
     ThemePalette, BODY_SIZE, CAPTION_SIZE, CONTROL_HEIGHT, SECTION_HEADING_SIZE, SPACE_SM,
@@ -20,6 +20,66 @@ use crate::widgets::{
 };
 
 const QUICK_KINDS: &[&str] = &["token", "password", "api-key", "ssh-key", "env"];
+
+#[allow(clippy::too_many_arguments)]
+fn render_receiver_section_ui(
+    ui: &mut egui::Ui,
+    palette: &ThemePalette,
+    receivers: &mut Vec<ReceiverDraft>,
+    receiver: &mut String,
+    receiver_target: &str,
+    receiver_mode: &mut crate::state::ReceiverMode,
+    receiver_preset: &mut ReceiverPreset,
+    probe_cache: &mut crate::state::ReceiverProbeCache,
+    error: Option<&str>,
+    prefix: &str,
+    report: &mut FrameLayoutReport,
+) {
+    if receivers.is_empty() {
+        receiver_builder_ui(ui, palette, receiver, receiver_mode, receiver_preset, probe_cache, error);
+        let add_btn = ui.button("+ Add Receiver");
+        report.record_control(ui, &format!("{prefix}:recv_add"), add_btn.rect, true);
+        if add_btn.clicked() {
+            if !receiver.trim().is_empty() {
+                receivers.push(ReceiverDraft {
+                    target: receiver_target.trim().to_string(),
+                    command: receiver.trim().to_string(),
+                    tags_csv: String::new(),
+                });
+            }
+            receivers.push(ReceiverDraft::default());
+        }
+        return;
+    }
+    let mut remove_idx = None;
+    for (idx, draft) in receivers.iter_mut().enumerate() {
+        ui.push_id((prefix, idx), |ui| {
+            ui.horizontal(|ui| {
+                let t = ui.add(egui::TextEdit::singleline(&mut draft.target).hint_text("target").desired_width(120.0));
+                report.record_control(ui, &format!("{prefix}:recv_target_{idx}"), t.rect, true);
+                let tags = ui.add(egui::TextEdit::singleline(&mut draft.tags_csv).hint_text("tags (csv)").desired_width(120.0));
+                report.record_control(ui, &format!("{prefix}:recv_tags_{idx}"), tags.rect, true);
+                let rm = ui.button("Remove");
+                report.record_control(ui, &format!("{prefix}:recv_rm_{idx}"), rm.rect, true);
+                if rm.clicked() {
+                    remove_idx = Some(idx);
+                }
+            });
+            let cmd = ui.add(egui::TextEdit::singleline(&mut draft.command).hint_text("receiver command").code_editor().desired_width(f32::INFINITY));
+            report.record_control(ui, &format!("{prefix}:recv_cmd_{idx}"), cmd.rect, true);
+            ui.add_space(SPACE_XS);
+        });
+    }
+    if let Some(idx) = remove_idx {
+        receivers.remove(idx);
+    }
+    let add_btn = ui.button("+ Add Receiver");
+    report.record_control(ui, &format!("{prefix}:recv_add"), add_btn.rect, true);
+    if add_btn.clicked() {
+        receivers.push(ReceiverDraft::default());
+    }
+    field_error_text(ui, palette, error);
+}
 
 fn modal_bounds(ctx: &egui::Context) -> (f32, f32, f32, egui::Rect, egui::Pos2) {
     let screen = ctx.screen_rect();
@@ -507,14 +567,11 @@ fn render_add_entry_dialog(
 
                                 ui.add_space(SPACE_SM);
                                 field_label(ui, palette, "Receiver Command");
-                                receiver_builder_ui(
-                                    ui,
-                                    palette,
-                                    &mut form.receiver,
-                                    &mut form.receiver_mode,
-                                    receiver_preset,
-                                    &mut probe_cache,
-                                    form.field_errors.receiver.as_deref(),
+                                render_receiver_section_ui(
+                                    ui, palette, &mut form.receivers, &mut form.receiver,
+                                    &form.receiver_target, &mut form.receiver_mode, receiver_preset,
+                                    &mut probe_cache, form.field_errors.receiver.as_deref(),
+                                    "modal:add", report,
                                 );
 
                                 ui.add_space(SPACE_XS);
@@ -931,14 +988,11 @@ fn render_update_entry_dialog(
                                     true,
                                 );
                                 if form.replace_receiver {
-                                    receiver_builder_ui(
-                                        ui,
-                                        palette,
-                                        &mut form.receiver,
-                                        &mut form.receiver_mode,
-                                        receiver_preset,
-                                        &mut probe_cache,
-                                        form.field_errors.receiver.as_deref(),
+                                    render_receiver_section_ui(
+                                        ui, palette, &mut form.receivers, &mut form.receiver,
+                                        &form.receiver_target, &mut form.receiver_mode, receiver_preset,
+                                        &mut probe_cache, form.field_errors.receiver.as_deref(),
+                                        "modal:update", report,
                                     );
                                 }
 

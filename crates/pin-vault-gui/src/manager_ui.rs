@@ -1089,6 +1089,43 @@ fn render_metadata_card(ui: &mut egui::Ui, info: &VaultEntryInfo, palette: &Them
             ui.add_space(SPACE_XS);
         }
 
+        if !info.receivers.is_empty() {
+            ui.label(
+                egui::RichText::new(format!("Receivers ({}, display copy):", info.receivers.len()))
+                    .size(BODY_SIZE)
+                    .strong()
+                    .color(palette.text_secondary),
+            );
+            ui.add_space(SPACE_XS);
+            for recv in &info.receivers {
+                egui::Frame::NONE
+                    .fill(palette.bg_input)
+                    .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        let max_w = ui.available_width();
+                        if max_w.is_finite() {
+                            ui.set_max_width(max_w);
+                            ui.set_min_width(max_w);
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let target = if recv.target.is_empty() { "(default)" } else { recv.target.as_str() };
+                            ui.label(egui::RichText::new(target).size(BODY_SIZE).strong().color(palette.text_primary));
+                            for tag in &recv.tags {
+                                badge_pill(ui, tag, palette.bg_elevated, palette.text_secondary);
+                            }
+                        });
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&recv.command).monospace().color(palette.text_primary))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
+                ui.add_space(SPACE_XS);
+            }
+            return;
+        }
         ui.label(
             egui::RichText::new("Receiver command (display copy):")
                 .size(BODY_SIZE)

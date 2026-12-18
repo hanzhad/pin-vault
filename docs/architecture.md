@@ -58,16 +58,23 @@ No PIN or PIN hash ever touches disk.
 
 ### 2.2 Canonical Inner Payload
 
-AEAD decryption produces a `Zeroizing<Vec<u8>>` payload frame:
+AEAD decryption produces a `Zeroizing<Vec<u8>>` payload frame.
+New writes use `PAYLOAD_VERSION_2` (`payload_version = 2`); `parse_inner_payload` also reads legacy `PAYLOAD_VERSION_1` (`payload_version = 1`):
 
-1. `payload_version`: `u8 = 1`
-2. `receiver_argv`: `u16_le(count)` followed by `count` items of `(u32_le(len), utf8_bytes)`
-3. `secret_value`: `u32_le(len)` + raw secret bytes (`1..=65536` bytes)
-4. `note`: `u32_le(len)` + single-line UTF-8 bytes without `\n` (`0` bytes when absent)
+- **`PAYLOAD_VERSION_2` (`u8 = 2`):**
+  1. `receivers`: `u16_le(count)` (`0..=64`) followed by `count` records, each containing:
+     - `target`: `u32_le(len)` + UTF-8 target name
+     - `argv`: `u16_le(argc)` followed by `argc` items of `(u32_le(len), utf8_bytes)`
+     - `tags`: `u16_le(tag_count)` followed by `tag_count` items of `(u32_le(len), utf8_bytes)`
+  2. `secret_value`: `u32_le(len)` + raw secret bytes (`1..=65536` bytes)
+  3. `note`: `u32_le(len)` + single-line UTF-8 bytes without `\n` (`0` bytes when absent)
+- **`PAYLOAD_VERSION_1` (`u8 = 1`, read-compatible):**
+  1. `receiver_argv`: `u16_le(count)` followed by `count` items of `(u32_le(len), utf8_bytes)`
+  2. `secret_value` and `note` (same layout as v2)
 
 `parse_inner_payload` validates each length prefix against remaining slice bounds before allocating memory.
 It rejects any trailing bytes after `note` with exit code `77`.
-During `unlock`, `pin-vault` reads `receiver_argv` exclusively from this AEAD-verified payload.
+During `unlock`, `pin-vault` reads `receivers` exclusively from this AEAD-verified payload.
 Modifying `<name>.meta` never alters receiver execution.
 
 ## 3. Memory and Terminal Hygiene
@@ -119,10 +126,18 @@ Production release builds omit `test-seams` and ignore all test environment vari
   "description": "GitHub self-hosted runner PAT",
   "tags": ["ci", "github"],
   "expects": "PAT token on stdin",
-  "receiver_target": "ci-runners"
+  "receiver_target": "ci-runners",
+  "receivers": [
+    {
+      "target": "ci-runners",
+      "command": "/usr/local/bin/ci-runners unlock --owner <owner> --stdin",
+      "tags": ["ci"]
+    }
+  ]
 }
 ```
 
+Each entry in `receivers` is a `ReceiverMetadata` display copy (`target`, `command`, `tags`).
 Missing or malformed `.meta` files report `receiver_present: null` and `format: null` without failing `list`.
 
 ### 6.2 `list` and `list --json`
@@ -137,8 +152,9 @@ Entries sort by `name` in ASCII byte order, and JSON output is compact UTF-8 end
 ### 6.3 Receiver Execution and Exit Codes
 
 `--receiver` tokenizes commands with POSIX rules on Unix and `CommandLineToArgvW` rules on Windows; `--receiver-arg` and `-- <argv...>` pass exact arguments without parsing.
+Repeatable `--receiver <target>=<cmd>`, `update --add-receiver`, and `update --remove-receiver` manage multiple named receivers per entry.
 Pre-PIN checks verify `argv[0]` exists as an executable (`PATH` on Unix, `PATH` + `PATHEXT` on Windows).
-`unlock` spawns `argv[0]` directly without a shell and writes secret bytes solely to `stdin`.
+`unlock` filters receivers by `--target` or `--tag`, spawns each `argv[0]` directly without a shell, writes secret bytes solely to `stdin`, and continues to remaining receivers if one fails.
 
 | Code | Meaning |
 | --- | --- |

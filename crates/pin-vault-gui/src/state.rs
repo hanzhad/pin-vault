@@ -15,9 +15,9 @@ use pin_vault_core::meta::{
     EntryFormat, EntryMetadata, MetaStore, VaultEntryInfo,
 };
 use pin_vault_core::{
-    decrypt_entry, encrypt_and_store_entry, remove_entry, repin_all, resolve_vault_dir,
-    validate_entry_name, verify_pin_any, CoreError, DecryptedRecord, ExitCode, OuterLayer,
-    PinBuffer, SecretBytes,
+    decrypt_entry, encrypt_and_store_entry_receivers, remove_entry, repin_all, resolve_vault_dir,
+    validate_entry_name, validate_receivers, verify_pin_any, CoreError, DecryptedRecord, ExitCode,
+    OuterLayer, PinBuffer, ReceiverSpec, SecretBytes,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -366,7 +366,7 @@ pub fn tokenize_receiver_preview(raw: &str) -> Result<Vec<String>, String> {
     tokenize_receiver(trimmed).map_err(|err| friendly_error_message(&err))
 }
 
-/// Count how many entries carry `tag` (after trimming whitespace).
+/// Count how many entries match `tag` on entry tags or receiver tags (after trimming whitespace).
 pub fn tag_match_count(entries: &[VaultEntryInfo], tag: &str) -> usize {
     let needle = tag.trim();
     if needle.is_empty() {
@@ -374,8 +374,16 @@ pub fn tag_match_count(entries: &[VaultEntryInfo], tag: &str) -> usize {
     }
     entries
         .iter()
-        .filter(|entry| entry.tags.iter().any(|t| t == needle))
+        .filter(|entry| entry.matches_tag(needle))
         .count()
+}
+
+/// Editable receiver row in Add and Update entry forms.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReceiverDraft {
+    pub target: String,
+    pub command: String,
+    pub tags_csv: String,
 }
 
 /// Step in a two-step modal dialog that separates entry fields from the vault PIN prompt.
@@ -393,6 +401,7 @@ pub struct AddEntryForm {
     pub secret_revealed: bool,
     pub receiver_mode: ReceiverMode,
     pub receiver: String,
+    pub receivers: Vec<ReceiverDraft>,
     pub note: Zeroizing<String>,
     pub kind: String,
     pub description: String,
@@ -415,6 +424,7 @@ impl AddEntryForm {
             secret_revealed: false,
             receiver_mode: ReceiverMode::None,
             receiver: String::new(),
+            receivers: Vec::new(),
             note: Zeroizing::new(String::new()),
             kind: String::new(),
             description: String::new(),
@@ -430,7 +440,7 @@ impl AddEntryForm {
     }
 
     pub fn effective_receiver_mode(&self) -> ReceiverMode {
-        if !self.receiver.trim().is_empty() {
+        if !self.receivers.is_empty() || !self.receiver.trim().is_empty() {
             ReceiverMode::Command
         } else {
             self.receiver_mode
@@ -438,7 +448,7 @@ impl AddEntryForm {
     }
 
     pub fn sync_receiver_mode(&mut self) {
-        if !self.receiver.trim().is_empty() {
+        if !self.receivers.is_empty() || !self.receiver.trim().is_empty() {
             self.receiver_mode = ReceiverMode::Command;
         }
     }
@@ -447,6 +457,7 @@ impl AddEntryForm {
         self.receiver_mode = mode;
         if mode == ReceiverMode::None {
             self.receiver.clear();
+            self.receivers.clear();
         }
     }
 
@@ -496,6 +507,7 @@ pub struct UpdateEntryForm {
     pub replace_receiver: bool,
     pub receiver_mode: ReceiverMode,
     pub receiver: String,
+    pub receivers: Vec<ReceiverDraft>,
     pub replace_note: bool,
     pub note: Zeroizing<String>,
     pub kind: String,
@@ -511,6 +523,15 @@ pub struct UpdateEntryForm {
 
 impl UpdateEntryForm {
     pub fn from_entry(info: &VaultEntryInfo) -> Self {
+        let receivers = info
+            .receivers
+            .iter()
+            .map(|r| ReceiverDraft {
+                target: r.target.clone(),
+                command: r.command.clone(),
+                tags_csv: r.tags.join(", "),
+            })
+            .collect();
         Self {
             step: DialogStep::Form,
             entry_name: info.name.clone(),
@@ -520,6 +541,7 @@ impl UpdateEntryForm {
             replace_receiver: false,
             receiver_mode: ReceiverMode::None,
             receiver: String::new(),
+            receivers,
             replace_note: false,
             note: Zeroizing::new(String::new()),
             kind: info.kind.clone().unwrap_or_default(),
@@ -535,7 +557,7 @@ impl UpdateEntryForm {
     }
 
     pub fn effective_receiver_mode(&self) -> ReceiverMode {
-        if !self.receiver.trim().is_empty() {
+        if !self.receivers.is_empty() || !self.receiver.trim().is_empty() {
             ReceiverMode::Command
         } else {
             self.receiver_mode
@@ -543,7 +565,7 @@ impl UpdateEntryForm {
     }
 
     pub fn sync_receiver_mode(&mut self) {
-        if !self.receiver.trim().is_empty() {
+        if !self.receivers.is_empty() || !self.receiver.trim().is_empty() {
             self.receiver_mode = ReceiverMode::Command;
         }
     }
@@ -552,6 +574,7 @@ impl UpdateEntryForm {
         self.receiver_mode = mode;
         if mode == ReceiverMode::None {
             self.receiver.clear();
+            self.receivers.clear();
         }
     }
 
@@ -686,10 +709,42 @@ fn validate_metadata_inputs(
     Ok(())
 }
 
+fn parse_receiver_drafts(
+    drafts: &[ReceiverDraft],
+    fallback_cmd: &str,
+    fallback_target: &str,
+) -> Result<Vec<ReceiverSpec>, CoreError> {
+    if drafts.is_empty() {
+        let raw = fallback_cmd.trim();
+        if raw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let argv = tokenize_receiver(raw)?;
+        validate_receiver_argv(&argv)?;
+        let spec = ReceiverSpec::new(fallback_target.trim().to_string(), argv, Vec::new())?;
+        return Ok(vec![spec]);
+    }
+    let mut specs = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        let raw = draft.command.trim();
+        if raw.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "receiver command must not be empty".into(),
+            ));
+        }
+        let argv = tokenize_receiver(raw)?;
+        validate_receiver_argv(&argv)?;
+        let tags = parse_tags_csv(&draft.tags_csv)?;
+        specs.push(ReceiverSpec::new(draft.target.trim().to_string(), argv, tags)?);
+    }
+    validate_receivers(&specs)?;
+    Ok(specs)
+}
+
 struct ValidatedAddEntry {
     name: String,
     secret: SecretBytes,
-    receiver_argv: Vec<String>,
+    receivers: Vec<ReceiverSpec>,
     note: Zeroizing<String>,
     meta: EntryMetadata,
 }
@@ -708,15 +763,7 @@ fn validate_add_entry_form(
 
     let secret_bytes = Zeroizing::new(form.secret.as_bytes().to_vec());
     let secret = SecretBytes::from_zeroizing(secret_bytes)?;
-
-    let receiver_raw = form.receiver.trim();
-    let receiver_argv = if receiver_raw.is_empty() {
-        Vec::new()
-    } else {
-        let argv = tokenize_receiver(receiver_raw)?;
-        validate_receiver_argv(&argv)?;
-        argv
-    };
+    let receivers = parse_receiver_drafts(&form.receivers, &form.receiver, &form.receiver_target)?;
 
     validate_note(form.note.as_str())?;
     let kind = optional_trimmed(&form.kind);
@@ -726,7 +773,7 @@ fn validate_add_entry_form(
     let receiver_target = optional_trimmed(&form.receiver_target);
     validate_metadata_inputs(&kind, &description, &tags, &expects, &receiver_target)?;
     let meta = EntryMetadata::new_v2(
-        !receiver_argv.is_empty(),
+        !receivers.is_empty(),
         kind,
         description,
         tags,
@@ -737,7 +784,7 @@ fn validate_add_entry_form(
     Ok(ValidatedAddEntry {
         name,
         secret,
-        receiver_argv,
+        receivers,
         note: form.note.clone(),
         meta,
     })
@@ -746,7 +793,7 @@ fn validate_add_entry_form(
 struct ValidatedUpdateEntry {
     entry_name: String,
     new_secret: Option<SecretBytes>,
-    new_receiver: Option<Vec<String>>,
+    new_receivers: Option<Vec<ReceiverSpec>>,
     replace_note: bool,
     note: Zeroizing<String>,
     kind: Option<String>,
@@ -764,15 +811,12 @@ fn validate_update_entry_form(form: &UpdateEntryForm) -> Result<ValidatedUpdateE
         None
     };
 
-    let receiver_raw = form.receiver.trim();
-    let new_receiver = if form.replace_receiver {
-        if receiver_raw.is_empty() {
-            Some(Vec::new())
-        } else {
-            let argv = tokenize_receiver(receiver_raw)?;
-            validate_receiver_argv(&argv)?;
-            Some(argv)
-        }
+    let new_receivers = if form.replace_receiver {
+        Some(parse_receiver_drafts(
+            &form.receivers,
+            &form.receiver,
+            &form.receiver_target,
+        )?)
     } else {
         None
     };
@@ -791,7 +835,7 @@ fn validate_update_entry_form(form: &UpdateEntryForm) -> Result<ValidatedUpdateE
     Ok(ValidatedUpdateEntry {
         entry_name: form.entry_name.clone(),
         new_secret,
-        new_receiver,
+        new_receivers,
         replace_note: form.replace_note,
         note: form.note.clone(),
         kind,
@@ -800,6 +844,41 @@ fn validate_update_entry_form(form: &UpdateEntryForm) -> Result<ValidatedUpdateE
         expects,
         receiver_target,
     })
+}
+
+fn validate_receiver_drafts_inline(
+    drafts: &[ReceiverDraft],
+    fallback_cmd: &str,
+    probe_cache: &mut ReceiverProbeCache,
+) -> Option<String> {
+    if drafts.is_empty() {
+        return validate_receiver_inline(fallback_cmd, probe_cache);
+    }
+    let mut specs = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        let raw = draft.command.trim();
+        if raw.is_empty() {
+            return Some("Receiver command must not be empty.".to_string());
+        }
+        if let Some(err) = validate_receiver_inline(raw, probe_cache) {
+            return Some(err);
+        }
+        let argv = match tokenize_receiver(raw) {
+            Ok(argv) => argv,
+            Err(err) => return Some(friendly_error_message(&err)),
+        };
+        let tags = match parse_tags_csv(&draft.tags_csv) {
+            Ok(tags) => tags,
+            Err(err) => return Some(friendly_error_message(&err)),
+        };
+        match ReceiverSpec::new(draft.target.trim().to_string(), argv, tags) {
+            Ok(spec) => specs.push(spec),
+            Err(err) => return Some(friendly_error_message(&err)),
+        }
+    }
+    validate_receivers(&specs)
+        .err()
+        .map(|err| friendly_error_message(&err))
 }
 
 fn validate_receiver_inline(
@@ -880,7 +959,8 @@ pub fn validate_add_fields_inline(
         errors.secret = Some(format!("Secret value exceeds the {MAX_SECRET_BYTES}-byte limit."));
     }
 
-    errors.receiver = validate_receiver_inline(&form.receiver, probe_cache);
+    errors.receiver =
+        validate_receiver_drafts_inline(&form.receivers, &form.receiver, probe_cache);
 
     if let Err(err) = validate_note(form.note.as_str()) {
         errors.note = Some(friendly_error_message(&err));
@@ -927,7 +1007,8 @@ pub fn validate_update_fields_inline(
     }
 
     if form.replace_receiver {
-        errors.receiver = validate_receiver_inline(&form.receiver, probe_cache);
+        errors.receiver =
+            validate_receiver_drafts_inline(&form.receivers, &form.receiver, probe_cache);
     }
 
     if form.replace_note {
@@ -1063,12 +1144,17 @@ impl VaultUiState {
         Ok(())
     }
 
-    /// Return distinct ASCII-sorted tags across all loaded entries.
+    /// Return distinct ASCII-sorted tags across all loaded entries and receivers.
     pub fn available_tags(&self) -> Vec<String> {
         let mut tags: Vec<String> = self
             .entries
             .iter()
-            .flat_map(|e| e.tags.iter().cloned())
+            .flat_map(|e| {
+                e.tags
+                    .iter()
+                    .chain(e.receivers.iter().flat_map(|r| r.tags.iter()))
+                    .cloned()
+            })
             .collect();
         tags.sort();
         tags.dedup();
@@ -1099,7 +1185,7 @@ impl VaultUiState {
             .iter()
             .filter(|entry| {
                 if let Some(ref tag) = self.tag_filter {
-                    if !entry.tags.iter().any(|t| t == tag) {
+                    if !entry.matches_tag(tag) {
                         return false;
                     }
                 }
@@ -1132,7 +1218,13 @@ impl VaultUiState {
                     .tags
                     .iter()
                     .any(|t| t.to_ascii_lowercase().contains(&query));
-                in_name || in_desc || in_kind || in_expects || in_target || in_tags
+                let in_receivers = entry.receivers.iter().any(|r| {
+                    r.target.to_ascii_lowercase().contains(&query)
+                        || r.tags
+                            .iter()
+                            .any(|t| t.to_ascii_lowercase().contains(&query))
+                });
+                in_name || in_desc || in_kind || in_expects || in_target || in_tags || in_receivers
             })
             .collect()
     }
@@ -1272,7 +1364,7 @@ impl VaultUiState {
                 }
                 self.entries
                     .iter()
-                    .filter(|e| e.tags.iter().any(|t| t == &tag_input))
+                    .filter(|e| e.matches_tag(&tag_input))
                     .map(|e| e.name.clone())
                     .collect()
             }
@@ -1336,13 +1428,13 @@ impl VaultUiState {
             match decrypt_entry(&self.vault_dir, name, pin, outer) {
                 Ok(rec) => {
                     any_decrypted = true;
-                    if rec.receiver_argv.is_empty() {
+                    if rec.receivers.is_empty() {
                         results.push(EntryUnlockStatus {
                             name: name.clone(),
                             outcome: EntryUnlockOutcome::SkippedNoReceiver,
                         });
-                    } else {
-                        match deliverer.deliver(name, &rec.receiver_argv, &rec.secret) {
+                    } else if rec.receivers.len() == 1 {
+                        match deliverer.deliver(name, &rec.receivers[0].argv, &rec.secret) {
                             Ok(()) => results.push(EntryUnlockStatus {
                                 name: name.clone(),
                                 outcome: EntryUnlockOutcome::Delivered,
@@ -1351,6 +1443,26 @@ impl VaultUiState {
                                 name: name.clone(),
                                 outcome: EntryUnlockOutcome::Failed(friendly_error_message(&err)),
                             }),
+                        }
+                    } else {
+                        for recv in &rec.receivers {
+                            let label = if recv.target.is_empty() {
+                                name.clone()
+                            } else {
+                                format!("{name} ({})", recv.target)
+                            };
+                            match deliverer.deliver(name, &recv.argv, &rec.secret) {
+                                Ok(()) => results.push(EntryUnlockStatus {
+                                    name: label,
+                                    outcome: EntryUnlockOutcome::Delivered,
+                                }),
+                                Err(err) => results.push(EntryUnlockStatus {
+                                    name: label,
+                                    outcome: EntryUnlockOutcome::Failed(friendly_error_message(
+                                        &err,
+                                    )),
+                                }),
+                            }
                         }
                     }
                 }
@@ -1641,11 +1753,11 @@ impl VaultUiState {
             let _ = verify_pin_any(&self.vault_dir, &existing_names, &pin, outer)?;
         }
 
-        encrypt_and_store_entry(
+        encrypt_and_store_entry_receivers(
             &self.vault_dir,
             &validated.name,
             &pin,
-            &validated.receiver_argv,
+            &validated.receivers,
             &validated.secret,
             validated.note.as_str(),
             &validated.meta,
@@ -1746,9 +1858,9 @@ impl VaultUiState {
 
         let existing = decrypt_entry(&self.vault_dir, &validated.entry_name, &pin, outer)?;
         let final_secret = validated.new_secret.unwrap_or_else(|| existing.secret.clone());
-        let final_receiver = validated
-            .new_receiver
-            .unwrap_or_else(|| existing.receiver_argv.clone());
+        let final_receivers = validated
+            .new_receivers
+            .unwrap_or_else(|| existing.receivers.clone());
         let final_note = if validated.replace_note {
             validated.note
         } else {
@@ -1758,7 +1870,7 @@ impl VaultUiState {
         };
 
         let meta = EntryMetadata::new_v2(
-            !final_receiver.is_empty(),
+            !final_receivers.is_empty(),
             validated.kind,
             validated.description,
             validated.tags,
@@ -1766,11 +1878,11 @@ impl VaultUiState {
             validated.receiver_target,
         )?;
 
-        encrypt_and_store_entry(
+        encrypt_and_store_entry_receivers(
             &self.vault_dir,
             &validated.entry_name,
             &pin,
-            &final_receiver,
+            &final_receivers,
             &final_secret,
             final_note.as_str(),
             &meta,
@@ -2206,9 +2318,14 @@ impl LogonState {
             match decrypt_entry(vault_dir, &entry.name, &pin, outer) {
                 Ok(rec) => {
                     any_decrypted = true;
-                    if !rec.receiver_argv.is_empty() {
-                        if let Err(err) = deliverer.deliver(&entry.name, &rec.receiver_argv, &rec.secret) {
-                            failures.push(format!("{}: {}", entry.name, friendly_error_message(&err)));
+                    for recv in &rec.receivers {
+                        if let Err(err) = deliverer.deliver(&entry.name, &recv.argv, &rec.secret) {
+                            let label = if recv.target.is_empty() {
+                                entry.name.clone()
+                            } else {
+                                format!("{} [{}]", entry.name, recv.target)
+                            };
+                            failures.push(format!("{label}: {}", friendly_error_message(&err)));
                         }
                     }
                 }
@@ -2424,7 +2541,7 @@ mod tests {
             Some("service".into()),
         )
         .unwrap();
-        encrypt_and_store_entry(dir, name, &pin_buf, argv, &sec, note, &meta, &XorMockOuter).unwrap();
+        pin_vault_core::encrypt_and_store_entry(dir, name, &pin_buf, argv, &sec, note, &meta, &XorMockOuter).unwrap();
     }
 
     #[test]
