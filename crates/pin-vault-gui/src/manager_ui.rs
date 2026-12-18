@@ -12,17 +12,19 @@ use crate::state::{
     VaultUiState, SECRET_AUTO_CLEAR_DURATION,
 };
 use crate::theme::{
-    ThemePalette, BODY_MEDIUM_SIZE, BODY_SIZE, CAPTION_SIZE, CONTROL_HEIGHT, CORNER_RADIUS,
-    HEADLINE_SMALL_SIZE, PAGE_TITLE_SIZE, RADIUS_PILL, SECTION_HEADING_SIZE, SPACE_2, SPACE_4,
-    SPACE_6, SPACE_MD, SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE,
+    ThemePalette, BODY_MEDIUM_SIZE, BODY_SIZE, BODY_SMALL_SIZE, CAPTION_SIZE, CONTROL_HEIGHT,
+    CORNER_RADIUS, HEADLINE_SMALL_SIZE, LABEL_SMALL_SIZE, PAGE_TITLE_SIZE, RADIUS_MEDIUM,
+    RADIUS_PILL, RADIUS_SEARCH_PILL, SECTION_HEADING_SIZE, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
+    SPACE_6, SPACE_MD, SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE, TITLE_SMALL_SIZE,
 };
 use crate::update_check::launch_updater;
 use crate::widgets::{
-    badge_pill, countdown_bar, filled_button, info_alert, section_card, tonal_button,
+    badge_pill, countdown_bar, filled_button, filter_chip, info_alert, section_card, tonal_button,
     warning_alert,
 };
 
-const MAX_VISIBLE_CARD_TAGS: usize = 3;
+const MAX_VISIBLE_FILTER_TAGS: usize = 5;
+const WIDE_INSPECTOR_BREAKPOINT: f32 = 920.0;
 
 fn primary_button(ui: &mut egui::Ui, palette: &ThemePalette, text: &str) -> egui::Response {
     ui.add(
@@ -370,278 +372,188 @@ fn render_onboarding_view(
     report.record_panel("onboarding_central", resp.response.rect);
 }
 
-fn render_sidebar_entry_card(
-    ui: &mut egui::Ui,
-    entry: &VaultEntryInfo,
-    is_selected: bool,
-    palette: &ThemePalette,
-    report: &mut FrameLayoutReport,
-) -> bool {
-    let fill = if is_selected {
-        palette.bg_elevated
+fn receiver_summary_label(entry: &VaultEntryInfo) -> Option<String> {
+    if entry.receivers.len() > 1 {
+        Some(format!("{} receivers", entry.receivers.len()))
+    } else if entry.receivers.len() == 1 || entry.receiver_present == Some(true) {
+        Some("Receiver".to_string())
     } else {
-        palette.bg_card
-    };
-    let stroke = if is_selected {
-        Stroke::new(1.5_f32, palette.accent_primary)
-    } else {
-        Stroke::new(1.0_f32, palette.border_subtle)
-    };
-
-    let card = egui::Frame::NONE
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(CORNER_RADIUS as u8))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            let max_w = ui.available_width();
-            if max_w.is_finite() {
-                ui.set_max_width(max_w);
-                ui.set_min_width(max_w);
-            }
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&entry.name)
-                        .size(BODY_SIZE)
-                        .strong()
-                        .color(palette.text_primary),
-                )
-                .wrap(),
-            );
-            ui.add_space(SPACE_XS);
-            ui.horizontal_wrapped(|ui| {
-                badge_pill(ui, "v4", palette.info_bg, palette.info_fg);
-
-                match entry.receiver_present {
-                    Some(true) => {
-                        badge_pill(ui, "Receiver", palette.success_bg, palette.success_fg);
-                    }
-                    Some(false) | None => {
-                        badge_pill(
-                            ui,
-                            "Secret only",
-                            palette.bg_elevated,
-                            palette.text_secondary,
-                        );
-                    }
-                }
-
-                if let Some(ref kind) = entry.kind {
-                    badge_pill(ui, kind, palette.bg_input, palette.text_muted);
-                }
-
-                let shown = entry.tags.len().min(MAX_VISIBLE_CARD_TAGS);
-                for tag in entry.tags.iter().take(shown) {
-                    badge_pill(ui, tag, palette.bg_input, palette.text_secondary);
-                }
-                let overflow = entry.tags.len().saturating_sub(shown);
-                if overflow > 0 {
-                    badge_pill(
-                        ui,
-                        &format!("+{overflow}"),
-                        palette.bg_input,
-                        palette.text_muted,
-                    );
-                }
-            });
-        });
-
-    let interactive = ui.interact(
-        card.response.rect,
-        ui.make_persistent_id(format!("entry_card_{}", entry.name)),
-        egui::Sense::click(),
-    );
-    report.record_control(
-        ui,
-        &format!("sidebar:entry:{}", entry.name),
-        interactive.rect,
-        true,
-    );
-    interactive.clicked()
+        None
+    }
 }
 
-fn render_sidebar(
-    ctx: &egui::Context,
-    state: &mut VaultUiState,
-    palette: &ThemePalette,
-    dialog_focus_armed: &mut bool,
+fn render_home_entry_row(
+    ui: &mut egui::Ui,
+    entry: &VaultEntryInfo,
+    selected: bool,
+    divider: bool,
+    p: &ThemePalette,
     report: &mut FrameLayoutReport,
-) {
-    let frame = egui::Frame::NONE
-        .fill(palette.bg_sidebar)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .inner_margin(Margin::same(10));
-
-    let sidebar_max = (ctx.screen_rect().width() * 0.38).clamp(210.0, 320.0);
-    let resp = egui::SidePanel::left("manager_sidebar")
-        .frame(frame)
-        .default_width(248.0)
-        .min_width(210.0)
-        .max_width(sidebar_max)
-        .resizable(true)
-        .show(ctx, |ui| {
-            let inner_cap = (248.0_f32.min(sidebar_max) - 20.0).max(160.0);
-            ui.set_max_width(ui.available_width().min(inner_cap));
-
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), CONTROL_HEIGHT),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    if !state.search_text.is_empty() {
-                        let clear_resp = ui.button("×");
-                        report.record_control(ui, "sidebar:clear_search", clear_resp.rect, false);
-                        if clear_resp.clicked() {
-                            state.search_text.clear();
-                        }
+) -> bool {
+    let fill = if selected { p.primary_container } else { Color32::TRANSPARENT };
+    let row = egui::Frame::NONE
+        .fill(fill)
+        .inner_margin(Margin::symmetric(16, 10))
+        .show(ui, |ui| {
+            let w = ui.available_width();
+            if w.is_finite() { ui.set_min_width(w); ui.set_max_width(w); }
+            ui.horizontal(|ui| {
+                let (av, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+                let (bg, fg) = if selected { (p.primary, p.on_primary) } else { (p.surface_container, p.on_surface_variant) };
+                ui.painter().circle_filled(av.center(), 16.0, bg);
+                let g = if entry.receiver_present == Some(true) || !entry.receivers.is_empty() { ">" } else { "*" };
+                ui.painter().text(av.center(), egui::Align2::CENTER_CENTER, g, egui::FontId::monospace(14.0), fg);
+                ui.add_space(SPACE_3);
+                ui.vertical(|ui| {
+                    let (tc, sc) = if selected { (p.on_primary_container, p.on_primary_container) } else { (p.on_surface, p.on_surface_variant) };
+                    ui.add(egui::Label::new(egui::RichText::new(&entry.name).size(TITLE_SMALL_SIZE).strong().color(tc)).truncate());
+                    let sub = entry.description.as_deref().or(entry.kind.as_deref()).unwrap_or("No description");
+                    ui.add(egui::Label::new(egui::RichText::new(sub).size(BODY_SMALL_SIZE).color(sc)).truncate());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new("›").size(TITLE_MEDIUM_SIZE).color(p.on_surface_muted));
+                    ui.add_space(SPACE_1);
+                    let mut n = 0usize;
+                    if let Some(s) = receiver_summary_label(entry) {
+                        badge_pill(ui, &s, p.surface_container, p.on_surface_variant);
+                        n += 1;
                     }
-                    let search_w = (ui.available_width() - 2.0).max(80.0);
-                    let search_resp = ui.add(
-                        egui::TextEdit::singleline(&mut state.search_text)
-                            .hint_text("Search name, tag, kind...")
-                            .desired_width(search_w),
-                    );
-                    report.record_control(ui, "sidebar:search", search_resp.rect, false);
-                },
-            );
-
-            ui.add_space(SPACE_XS);
-            let tags = state.available_tags();
-            let kinds = state.available_kinds();
-            let has_tags = !tags.is_empty();
-
-            ui.horizontal_wrapped(|ui| {
-                let selected_tag = state
-                    .tag_filter
-                    .clone()
-                    .unwrap_or_else(|| "All tags".to_string());
-                let tag_combo = egui::ComboBox::from_id_salt("sidebar_tag_filter")
-                    .selected_text(selected_tag)
-                    .width(94.0)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(state.tag_filter.is_none(), "All tags")
-                            .clicked()
-                        {
-                            state.tag_filter = None;
-                        }
-                        for tag in &tags {
-                            let active = state.tag_filter.as_deref() == Some(tag.as_str());
-                            if ui.selectable_label(active, tag).clicked() {
-                                state.tag_filter = Some(tag.clone());
-                            }
-                        }
-                    });
-                report.record_control(ui, "sidebar:tag_filter", tag_combo.response.rect, false);
-
-                let selected_kind = state
-                    .kind_filter
-                    .clone()
-                    .unwrap_or_else(|| "All kinds".to_string());
-                let kind_combo = egui::ComboBox::from_id_salt("sidebar_kind_filter")
-                    .selected_text(selected_kind)
-                    .width(94.0)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(state.kind_filter.is_none(), "All kinds")
-                            .clicked()
-                        {
-                            state.kind_filter = None;
-                        }
-                        for kind in &kinds {
-                            let active = state.kind_filter.as_deref() == Some(kind.as_str());
-                            if ui.selectable_label(active, kind).clicked() {
-                                state.kind_filter = Some(kind.clone());
-                            }
-                        }
-                    });
-                report.record_control(ui, "sidebar:kind_filter", kind_combo.response.rect, false);
-
-                let active_filters = usize::from(!state.search_text.trim().is_empty())
-                    + usize::from(state.tag_filter.is_some())
-                    + usize::from(state.kind_filter.is_some());
-                if active_filters > 0 {
-                    let reset_resp = ui.button(format!("Reset ({active_filters})"));
-                    report.record_control(ui, "sidebar:reset_filters", reset_resp.rect, false);
-                    if reset_resp.clicked() {
-                        state.search_text.clear();
-                        state.tag_filter = None;
-                        state.kind_filter = None;
-                    }
-                }
-            });
-
-            ui.add_space(SPACE_XS);
-            ui.horizontal_wrapped(|ui| {
-                let unlock_tag_resp = ui.add_enabled(
-                    has_tags,
-                    egui::Button::new("Unlock by Tag..."),
-                );
-                report.record_control(ui, "sidebar:Unlock by Tag...", unlock_tag_resp.rect, false);
-                if unlock_tag_resp.clicked() {
-                    state.open_unlock_dialog(UnlockScope::ByTag);
-                    *dialog_focus_armed = true;
-                }
-            });
-
-            let filtered: Vec<VaultEntryInfo> =
-                state.filtered_entries().into_iter().cloned().collect();
-            ui.add_space(SPACE_XS);
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} of {} entries",
-                    filtered.len(),
-                    state.entries.len()
-                ))
-                .size(CAPTION_SIZE)
-                .color(palette.text_muted),
-            );
-            ui.separator();
-
-            let scroll_max_w = ui.available_width();
-            egui::ScrollArea::vertical()
-                .id_salt("sidebar_entries_scroll")
-                .min_scrolled_height(24.0)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let safe_w = (ui.available_width().min(scroll_max_w) - 14.0).max(120.0);
-                    ui.set_max_width(safe_w);
-                    if filtered.is_empty() {
-                        section_card(ui, palette, |ui| {
-                            ui.label(
-                                egui::RichText::new("No matching entries")
-                                    .size(BODY_SIZE)
-                                    .strong()
-                                    .color(palette.text_primary),
-                            );
-                            ui.add_space(SPACE_XS);
-                            let reset_btn = ui.button("Reset Filters");
-                            report.record_control(
-                                ui,
-                                "sidebar:empty_reset_filters",
-                                reset_btn.rect,
-                                true,
-                            );
-                            if reset_btn.clicked() {
-                                state.search_text.clear();
-                                state.tag_filter = None;
-                                state.kind_filter = None;
-                            }
-                        });
-                    } else {
-                        for entry in &filtered {
-                            let is_selected =
-                                state.selected_entry.as_deref() == Some(entry.name.as_str());
-                            if render_sidebar_entry_card(ui, entry, is_selected, palette, report) {
-                                state.select_entry(Some(entry.name.clone()));
-                            }
-                            ui.add_space(SPACE_XS);
+                    if n < 2 {
+                        if let Some(meta) = entry.kind.as_deref().or_else(|| entry.tags.first().map(String::as_str)) {
+                            badge_pill(ui, meta, p.surface_container, p.on_surface_muted);
                         }
                     }
                 });
+            });
         });
+    let rect = row.response.rect;
+    if divider {
+        ui.painter().hline((rect.min.x + 60.0)..=rect.max.x, rect.max.y, Stroke::new(1.0_f32, p.outline_variant));
+    }
+    let resp = ui.interact(rect, ui.make_persistent_id(format!("home_row_{}", entry.name)), egui::Sense::click());
+    report.record_control(ui, &format!("home:entry:{}", entry.name), resp.rect, true);
+    resp.clicked()
+}
 
-    report.sidebar_rect = Some(resp.response.rect);
-    report.record_panel("manager_sidebar", resp.response.rect);
+fn clear_home_filters(state: &mut VaultUiState) {
+    state.search_text.clear();
+    state.tag_filter = None;
+    state.kind_filter = None;
+    state.tag_overflow_open = false;
+}
+
+fn render_home_list(
+    ctx: &egui::Context,
+    state: &mut VaultUiState,
+    p: &ThemePalette,
+    report: &mut FrameLayoutReport,
+) {
+    let wants_kb = ctx.wants_keyboard_input();
+    let focus_search = matches!(state.active_dialog, ActiveDialog::None)
+        && ctx.input(|i| (!wants_kb && i.key_pressed(egui::Key::Slash)) || (i.modifiers.command && i.key_pressed(egui::Key::K)));
+    let frame = egui::Frame::NONE.fill(p.surface).inner_margin(Margin::symmetric(16, 16));
+    let resp = egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+        let pw = ui.available_width();
+        egui::ScrollArea::vertical().id_salt("home_entries_scroll").min_scrolled_height(24.0).auto_shrink([false, false]).show(ui, |ui| {
+            let col_w = (pw - 14.0).clamp(240.0, 720.0);
+            let pad = ((pw - col_w) * 0.5).max(0.0);
+            ui.horizontal(|ui| {
+                if pad > 0.0 { ui.add_space(pad); }
+                ui.vertical(|ui| {
+                    ui.set_max_width(col_w);
+                    ui.set_min_width(col_w);
+                    egui::Frame::NONE.fill(p.surface_container).corner_radius(CornerRadius::same(RADIUS_SEARCH_PILL)).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !state.search_text.is_empty() {
+                                let clr = ui.add(egui::Button::new("×").frame(false));
+                                report.record_control(ui, "home:clear_search", clr.rect, true);
+                                if clr.clicked() { state.search_text.clear(); }
+                            }
+                            let sw = (ui.available_width() - 4.0).max(80.0);
+                            let sr = ui.add(egui::TextEdit::singleline(&mut state.search_text).frame(false).hint_text("Search entries, targets, tags...").desired_width(sw));
+                            if focus_search { sr.request_focus(); }
+                            report.record_control(ui, "home:search", sr.rect, true);
+                        });
+                    });
+
+                    let tags = state.available_tags();
+                    if !tags.is_empty() {
+                        ui.add_space(SPACE_3);
+                        let (vis, extra) = tags.split_at(tags.len().min(MAX_VISIBLE_FILTER_TAGS));
+                        let all_sel = state.tag_filter.is_none() && state.kind_filter.is_none();
+                        ui.horizontal_wrapped(|ui| {
+                            let r = filter_chip(ui, p, "All", all_sel);
+                            report.record_control(ui, "home:chip:All", r.rect, true);
+                            if r.clicked() { state.tag_filter = None; state.kind_filter = None; }
+                            for tag in vis {
+                                let act = state.tag_filter.as_deref() == Some(tag.as_str());
+                                let c = filter_chip(ui, p, tag, act);
+                                report.record_control(ui, &format!("home:chip:tag:{tag}"), c.rect, true);
+                                if c.clicked() { state.tag_filter = (!act).then(|| tag.clone()); }
+                            }
+                            if !extra.is_empty() {
+                                let mr = filter_chip(ui, p, &format!("+{} more", extra.len()), state.tag_overflow_open);
+                                report.record_control(ui, "home:chip:more", mr.rect, true);
+                                if mr.clicked() { state.tag_overflow_open = !state.tag_overflow_open; }
+                            }
+                            if !all_sel || !state.search_text.trim().is_empty() {
+                                let rst = ui.add(egui::Button::new(egui::RichText::new("Reset").size(LABEL_SMALL_SIZE).color(p.primary)).frame(false));
+                                report.record_control(ui, "home:reset_filters", rst.rect, true);
+                                if rst.clicked() { clear_home_filters(state); }
+                            }
+                        });
+                        if state.tag_overflow_open && !extra.is_empty() {
+                            ui.add_space(SPACE_2);
+                            egui::Frame::NONE.fill(p.surface_container_low).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(8)).show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    for tag in extra {
+                                        let act = state.tag_filter.as_deref() == Some(tag.as_str());
+                                        let c = filter_chip(ui, p, tag, act);
+                                        report.record_control(ui, &format!("home:overflow_tag:{tag}"), c.rect, true);
+                                        if c.clicked() { state.tag_filter = (!act).then(|| tag.clone()); state.tag_overflow_open = false; }
+                                    }
+                                });
+                            });
+                        }
+                    }
+
+                    ui.add_space(SPACE_4);
+                    let filtered: Vec<VaultEntryInfo> = state.filtered_entries().into_iter().cloned().collect();
+                    let list_frame = egui::Frame::NONE.fill(p.surface_container_lowest).corner_radius(CornerRadius::same(RADIUS_MEDIUM));
+                    if filtered.is_empty() {
+                        list_frame.inner_margin(Margin::same(24)).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.vertical_centered(|ui| {
+                                ui.label(egui::RichText::new("No matching entries").size(TITLE_SMALL_SIZE).strong().color(p.on_surface));
+                                ui.add_space(SPACE_2);
+                                let clr = tonal_button(ui, p, "Clear filters", true);
+                                report.record_control(ui, "home:clear_filters", clr.rect, true);
+                                if clr.clicked() { clear_home_filters(state); }
+                            });
+                        });
+                    } else {
+                        list_frame.inner_margin(Margin::symmetric(0, 4)).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            for (i, entry) in filtered.iter().enumerate() {
+                                let sel = state.inspector_open && state.selected_entry.as_deref() == Some(entry.name.as_str());
+                                if render_home_entry_row(ui, entry, sel, i + 1 < filtered.len(), p, report) {
+                                    state.select_entry(Some(entry.name.clone()));
+                                    state.inspector_open = true;
+                                }
+                            }
+                        });
+                    }
+                    if !state.inspector_open && state.unlock_report.is_some() {
+                        ui.add_space(SPACE_4);
+                        render_unlock_report_card(ui, state, p, report);
+                    }
+                });
+            });
+        });
+    });
+    report.central_rect = Some(resp.response.rect);
+    report.record_panel("manager_central", resp.response.rect);
 }
 
 fn render_entry_hero_card(
@@ -1171,52 +1083,41 @@ fn render_entries_detail(
     palette: &ThemePalette,
     now: Instant,
     dialog_focus_armed: &mut bool,
+    as_drawer: bool,
     report: &mut FrameLayoutReport,
 ) {
-    let frame = egui::Frame::NONE
-        .fill(palette.bg_canvas)
-        .inner_margin(Margin::same(12));
-
-    let resp = egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-        let panel_w = ui.available_width();
-        egui::ScrollArea::vertical()
-            .id_salt("detail_scroll")
-            .min_scrolled_height(24.0)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_max_width((ui.available_width().min(panel_w) - 14.0).max(160.0));
-                if let Some(info) = state.selected_entry_info().cloned() {
-                    if state.viewed_secret.is_some() {
-                        render_viewed_secret_card(ctx, ui, state, palette, now, report);
-                        ui.add_space(SPACE_MD);
-                    }
-                    render_entry_hero_card(ui, state, &info, palette, dialog_focus_armed, report);
+    let frame = egui::Frame::NONE.fill(palette.surface_container_lowest).inner_margin(Margin::same(14));
+    let mut draw = |ui: &mut egui::Ui| {
+        let pw = ui.available_width();
+        egui::ScrollArea::vertical().id_salt("detail_scroll").min_scrolled_height(24.0).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width((ui.available_width().min(pw) - 14.0).max(160.0));
+            if let Some(info) = state.selected_entry_info().cloned() {
+                if state.viewed_secret.is_some() {
+                    render_viewed_secret_card(ctx, ui, state, palette, now, report);
                     ui.add_space(SPACE_MD);
-                    render_metadata_card(ui, &info, palette);
-                } else {
-                    section_card(ui, palette, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    "Select an entry from the sidebar to inspect its metadata.",
-                                )
-                                .size(BODY_SIZE)
-                                .color(palette.text_secondary),
-                            )
-                            .wrap(),
-                        );
-                    });
                 }
-
-                if state.unlock_report.is_some() {
-                    ui.add_space(SPACE_MD);
-                    render_unlock_report_card(ui, state, palette, report);
-                }
-            });
-    });
-
-    report.central_rect = Some(resp.response.rect);
-    report.record_panel("manager_central", resp.response.rect);
+                render_entry_hero_card(ui, state, &info, palette, dialog_focus_armed, report);
+                ui.add_space(SPACE_MD);
+                render_metadata_card(ui, &info, palette);
+            }
+            if state.unlock_report.is_some() {
+                ui.add_space(SPACE_MD);
+                render_unlock_report_card(ui, state, palette, report);
+            }
+        });
+    };
+    if as_drawer {
+        let w = (ctx.screen_rect().width() * 0.42).clamp(320.0, 420.0);
+        let r = egui::SidePanel::right("entry_inspector_drawer").frame(frame).exact_width(w).resizable(false).show(ctx, draw);
+        let rect = r.response.rect;
+        ctx.layer_painter(r.response.layer_id).vline(rect.min.x, rect.y_range(), Stroke::new(1.0_f32, palette.outline_variant));
+        report.sidebar_rect = Some(rect);
+        report.record_panel("entry_inspector_drawer", rect);
+    } else {
+        let r = egui::CentralPanel::default().frame(frame).show(ctx, draw);
+        report.central_rect = Some(r.response.rect);
+        report.record_panel("manager_central", r.response.rect);
+    }
 }
 
 fn render_vault_settings_view(
@@ -1485,6 +1386,10 @@ pub fn render_manager_view(
         });
         if esc && state.view == ManagerView::VaultSettings {
             state.view = ManagerView::Entries;
+        } else if esc && state.inspector_open {
+            state.inspector_open = false;
+        } else if esc && !state.search_text.is_empty() {
+            state.search_text.clear();
         } else if state.view == ManagerView::Entries && ctrl_n {
             state.open_add_dialog();
             *dialog_focus_armed = true;
@@ -1521,8 +1426,16 @@ pub fn render_manager_view(
             );
         }
         ManagerView::Entries => {
-            render_sidebar(ctx, state, palette, dialog_focus_armed, report);
-            render_entries_detail(ctx, state, palette, now, dialog_focus_armed, report);
+            let show_inspector = state.inspector_open || state.viewed_secret.is_some();
+            let wide = ctx.screen_rect().width() >= WIDE_INSPECTOR_BREAKPOINT;
+            if show_inspector && wide {
+                render_entries_detail(ctx, state, palette, now, dialog_focus_armed, true, report);
+                render_home_list(ctx, state, palette, report);
+            } else if show_inspector {
+                render_entries_detail(ctx, state, palette, now, dialog_focus_armed, false, report);
+            } else {
+                render_home_list(ctx, state, palette, report);
+            }
         }
     }
 }
