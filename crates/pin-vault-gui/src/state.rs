@@ -433,6 +433,8 @@ pub struct AddEntryForm {
     pub pin: Zeroizing<String>,
     pub confirm_pin: Zeroizing<String>,
     pub pin_revealed: bool,
+    pub delivery_section_open: bool,
+    pub org_section_open: bool,
     pub field_errors: FieldErrors,
     pub error: Option<String>,
 }
@@ -456,6 +458,8 @@ impl AddEntryForm {
             pin: Zeroizing::new(String::new()),
             confirm_pin: Zeroizing::new(String::new()),
             pin_revealed: false,
+            delivery_section_open: false,
+            org_section_open: false,
             field_errors: FieldErrors::default(),
             error: None,
         }
@@ -539,6 +543,7 @@ pub struct UpdateEntryForm {
     pub receiver_target: String,
     pub pin: Zeroizing<String>,
     pub pin_revealed: bool,
+    pub delivery_section_open: bool,
     pub field_errors: FieldErrors,
     pub error: Option<String>,
 }
@@ -573,6 +578,7 @@ impl UpdateEntryForm {
             receiver_target: info.receiver_target.clone().unwrap_or_default(),
             pin: Zeroizing::new(String::new()),
             pin_revealed: false,
+            delivery_section_open: false,
             field_errors: FieldErrors::default(),
             error: None,
         }
@@ -1932,6 +1938,12 @@ impl VaultUiState {
                 }
                 Err(ref err) => {
                     form.reset_reveal_flags();
+                    if form.field_errors.receiver.is_some() || form.field_errors.expects.is_some() {
+                        form.delivery_section_open = true;
+                    }
+                    if form.field_errors.kind.is_some() || form.field_errors.tags.is_some() || form.field_errors.note.is_some() {
+                        form.org_section_open = true;
+                    }
                     form.error = Some(friendly_error_message(err));
                 }
             }
@@ -2058,6 +2070,9 @@ impl VaultUiState {
                 }
                 Err(ref err) => {
                     form.reset_reveal_flags();
+                    if form.field_errors.receiver.is_some() || form.field_errors.expects.is_some() || form.field_errors.secret.is_some() || form.field_errors.note.is_some() {
+                        form.delivery_section_open = true;
+                    }
                     form.error = Some(friendly_error_message(err));
                 }
             }

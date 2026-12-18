@@ -5,6 +5,7 @@ pub mod errors;
 pub mod icon;
 pub mod manager_ui;
 pub mod prompts_ui;
+pub(crate) mod s3_dialogs;
 pub mod state;
 pub mod theme;
 pub mod update_check;
