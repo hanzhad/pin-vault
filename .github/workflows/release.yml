@@ -84,10 +84,13 @@ jobs:
       - name: Build release CLI binary (no test-seams)
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          PIN_VAULT_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: cargo build -p pin-vault-cli --locked --release --target ${{ matrix.target }}
 
       - name: Build release GUI binary (no test-seams)
         if: matrix.gui
+        env:
+          PIN_VAULT_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: cargo build -p pin-vault-gui --locked --release --target ${{ matrix.target }}
 
       - name: Verify static linkage on musl binaries

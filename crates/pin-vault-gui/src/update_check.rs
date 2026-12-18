@@ -17,10 +17,8 @@ pub struct UpdateCache {
     pub latest_version: String,
 }
 
-fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
-    let trimmed = raw.trim();
-    let stripped = trimmed.strip_prefix('v').unwrap_or(trimmed);
-    let mut parts = stripped.split('.');
+fn parse_bare_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = raw.split('.');
     let major = parse_numeric_part(parts.next()?)?;
     let minor = parse_numeric_part(parts.next()?)?;
     let patch = parse_numeric_part(parts.next()?)?;
@@ -28,6 +26,37 @@ fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
         return None;
     }
     Some((major, minor, patch))
+}
+
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    parse_bare_semver(stripped)
+}
+
+/// Resolve the application version from a release tag override, falling back when invalid.
+pub fn resolve_app_version<'a>(release_override: Option<&'a str>, fallback: &'a str) -> &'a str {
+    let Some(raw) = release_override else {
+        return fallback;
+    };
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    if parse_bare_semver(stripped).is_some() {
+        stripped
+    } else {
+        fallback
+    }
+}
+
+/// Return the embedded release version or the crate version from Cargo metadata.
+pub fn current_app_version() -> &'static str {
+    resolve_app_version(
+        option_env!("PIN_VAULT_RELEASE_VERSION"),
+        env!("CARGO_PKG_VERSION"),
+    )
 }
 
 fn parse_numeric_part(part: &str) -> Option<u64> {

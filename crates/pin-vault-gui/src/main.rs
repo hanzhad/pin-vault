@@ -9,6 +9,7 @@ use pin_vault_gui::app::{LogonUnlockApp, ManagerApp, PromptPinApp};
 use pin_vault_gui::cli::{error_exit_code, help_text, parse_args, usage_exit_code, GuiMode};
 use pin_vault_gui::icon::app_icon_data;
 use pin_vault_gui::state::{resolve_gui_vault_dir, LogonState, PinPromptState, VaultUiState};
+use pin_vault_gui::update_check::current_app_version;
 
 fn run() -> i32 {
     let mode = match parse_args(std::env::args().skip(1)) {
@@ -25,7 +26,7 @@ fn run() -> i32 {
             ExitCode::Success.as_i32()
         }
         GuiMode::ShowVersion => {
-            println!("pin-vault-gui {}", env!("CARGO_PKG_VERSION"));
+            println!("pin-vault-gui {}", current_app_version());
             ExitCode::Success.as_i32()
         }
         GuiMode::PromptPin { title, entries } => {
