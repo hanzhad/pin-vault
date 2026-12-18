@@ -680,3 +680,92 @@ fn s2a_inspector_multi_receiver_and_secret_only_actions() {
     assert!(has_control(&after_more, "menu:Edit"));
     assert!(has_control(&after_more, "menu:Delete"));
 }
+
+#[test]
+fn s2b_revealed_secret_shows_verified_receivers_single_clear_and_no_filler() {
+    let vault = TempVault::new("s2b-revealed");
+    let outer = MockOuter { name: "mock-outer" };
+    let pin = PinBuffer::from_string("vault-pin-123".to_string());
+
+    let receivers = vec![
+        ReceiverSpec::new(
+            "ci-runner".into(),
+            vec!["/usr/local/bin/ci-runners".into(), "unlock".into()],
+            vec!["ci".into()],
+        )
+        .unwrap(),
+        ReceiverSpec::new(
+            "pr-review".into(),
+            vec!["/usr/local/bin/pr-review".into(), "--stdin".into()],
+            vec!["review".into()],
+        )
+        .unwrap(),
+    ];
+    let meta = EntryMetadata::new_v2(
+        true,
+        Some("token".into()),
+        Some("Multi-receiver PAT".into()),
+        vec!["prod".into()],
+        None,
+        Some("ci-runner".into()),
+    )
+    .unwrap();
+    encrypt_and_store_entry_receivers(
+        vault.path(),
+        "shared-pat",
+        &pin,
+        &receivers,
+        &SecretBytes::new(b"ghp_secret_value_99".to_vec()).unwrap(),
+        "rotation reminder",
+        &meta,
+        &outer,
+    )
+    .unwrap();
+
+    let now = Instant::now();
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    state.select_entry(Some("shared-pat".to_string()));
+    state.inspector_open = true;
+    state.open_view_secret_prompt();
+    if let ActiveDialog::ViewSecretPrompt { pin: ref mut p, .. } = state.active_dialog {
+        *p = Zeroizing::new("vault-pin-123".to_string());
+    }
+    state.submit_view_secret_prompt(&outer, now).unwrap();
+
+    let mut app = ManagerApp::new_headless(
+        state,
+        Box::new(MockOuter { name: "mock-outer" }),
+        Box::new(MockDeliverer),
+    );
+    let ctx = egui::Context::default();
+    let (rep, out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+
+    assert!(rep.clipped_or_empty_controls.is_empty());
+    // Single Clear now inside secret card; no duplicate View secret or Lock view in header.
+    assert!(has_control(&rep, "viewed:Clear now"));
+    assert!(has_control(&rep, "viewed:Reveal"));
+    assert!(has_control(&rep, "viewed:Copy"));
+    assert!(!has_control(&rep, "detail:View secret"));
+    assert!(!has_control(&rep, "detail:Lock / Clear View"));
+
+    let text = rendered_text(&ctx, &out);
+    assert!(text.contains("Decrypted secret"), "missing S2b title:\n{text}");
+    assert!(text.contains("Clear now"), "missing Clear now:\n{text}");
+    assert!(text.contains("Verified receivers"), "missing Verified receivers:\n{text}");
+    assert!(text.contains("ci-runner"), "missing first verified receiver:\n{text}");
+    assert!(text.contains("pr-review"), "missing second verified receiver:\n{text}");
+    assert!(text.contains("rotation reminder"), "missing decrypted note:\n{text}");
+    for forbidden in [
+        "Encrypted secret",
+        "Zeroized on lock",
+        "Encrypted on disk",
+        "Lock view",
+    ] {
+        assert!(!text.contains(forbidden), "forbidden '{forbidden}' in S2b:\n{text}");
+    }
+
+    // Clicking Clear now clears viewed_secret immediately.
+    let clear_pos = find_control(&rep, "viewed:Clear now");
+    let _ = click_at(&ctx, &mut app, 1080.0, 720.0, clear_pos, now);
+    assert!(app.state.viewed_secret.is_none());
+}
