@@ -168,6 +168,7 @@ impl ManagerApp {
         exit_code: Arc<Mutex<i32>>,
     ) -> Self {
         state.start_background_update_check();
+        state.set_async_outer(Arc::new(DefaultOuterLayer));
         Self {
             state,
             outer: Box::new(DefaultOuterLayer),
@@ -209,6 +210,7 @@ impl ManagerApp {
     pub fn render_manager_frame(&mut self, ctx: &egui::Context, now: Instant) -> FrameLayoutReport {
         let mut report = FrameLayoutReport::new(ctx.screen_rect());
         self.state.tick(now);
+        self.state.poll_dialog_worker();
 
         if self.state.take_clipboard_wipe_request() {
             ctx.copy_text(String::new());
@@ -235,7 +237,9 @@ impl ManagerApp {
             }
         }
 
-        if self.state.has_active_timers() {
+        if self.state.is_dialog_busy() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else if self.state.has_active_timers() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
 
