@@ -743,8 +743,12 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
 
     let (rep0, _) = run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 initial", true, 0);
 
-    // Click "Unlock & Deliver" even though .meta says receiver_present=false.
-    let unlock_btn = find_control_center(&rep0, "detail:Unlock & Deliver");
+    // Open More menu and click "Verify & unlock" even though .meta says receiver_present=false.
+    let more_btn = find_control_center(&rep0, "detail:more");
+    let _ = click_manager(&ctx, &mut app, 700.0, 440.0, more_btn, t0);
+    let (after_more, _) =
+        run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 more menu", true, 0);
+    let unlock_btn = find_control_center(&after_more, "menu:Verify & unlock");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, unlock_btn, t0);
     assert!(matches!(
         app.state.active_dialog,
@@ -782,7 +786,7 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         true,
         0,
     );
-    let view_btn = find_control_center(&rep_with_report, "detail:View Secret");
+    let view_btn = find_control_center(&rep_with_report, "detail:View secret");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, view_btn, t0);
     if let ActiveDialog::ViewSecretPrompt {
         pin: ref mut p, ..
