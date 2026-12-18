@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pin_vault_gui::update_check::{
-    available_update, is_cache_stale, is_newer_version, load_update_cache, parse_update_cache,
-    UpdateCache,
+    available_update, current_app_version, is_cache_stale, is_newer_version, load_update_cache,
+    parse_update_cache, resolve_app_version, UpdateCache,
 };
 
 static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(1);
@@ -171,4 +171,57 @@ fn load_update_cache_reads_vault_file_and_handles_missing_or_invalid() {
     let loaded = load_update_cache(vault.path()).expect("valid cache file should load");
     assert_eq!(loaded.checked_at, 1_700_000_123);
     assert_eq!(loaded.latest_version, "2.3.4");
+}
+
+#[test]
+fn resolve_app_version_prefers_valid_release_override_and_strips_v_prefix() {
+    assert_eq!(resolve_app_version(Some("v3.2.1"), "3.1.0"), "3.2.1");
+    assert_eq!(resolve_app_version(Some("V3.2.1"), "3.1.0"), "3.2.1");
+    assert_eq!(resolve_app_version(Some("3.2.1"), "3.1.0"), "3.2.1");
+}
+
+#[test]
+fn resolve_app_version_falls_back_when_override_is_missing_empty_or_non_semver() {
+    assert_eq!(resolve_app_version(Some(""), "3.1.0"), "3.1.0");
+    assert_eq!(resolve_app_version(Some("snapshot"), "3.1.0"), "3.1.0");
+    assert_eq!(resolve_app_version(None, "3.1.0"), "3.1.0");
+}
+
+#[test]
+fn available_update_with_resolved_release_version_avoids_self_update_loop() {
+    let matching_release = UpdateCache {
+        checked_at: 100,
+        latest_version: "v3.2.1".into(),
+    };
+    assert_eq!(
+        available_update(
+            resolve_app_version(Some("v3.2.1"), "3.1.0"),
+            Some(&matching_release),
+        ),
+        None
+    );
+
+    let newer_release = UpdateCache {
+        checked_at: 100,
+        latest_version: "v3.3.0".into(),
+    };
+    assert_eq!(
+        available_update(
+            resolve_app_version(Some("v3.2.1"), "3.1.0"),
+            Some(&newer_release),
+        ),
+        Some("v3.3.0".into())
+    );
+}
+
+#[test]
+fn current_app_version_returns_valid_version_and_matches_pkg_when_unset() {
+    let version = current_app_version();
+    assert!(!version.is_empty());
+    assert!(is_newer_version("0.0.0", version));
+    if option_env!("PIN_VAULT_RELEASE_VERSION").is_none()
+        && std::env::var("PIN_VAULT_RELEASE_VERSION").is_err()
+    {
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    }
 }
