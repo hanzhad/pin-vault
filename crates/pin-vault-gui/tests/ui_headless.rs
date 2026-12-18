@@ -677,7 +677,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             );
 
             // Navigate back to Entries via Settings breadcrumb button.
-            let back_btn = find_control_center(&settings_rep, "settings:<- Back to Entries");
+            let back_btn = find_control_center(&settings_rep, "settings:Back to vault");
             let _ = click_manager(&ctx, &mut app, w, h, back_btn, now);
             assert_eq!(app.state.view, ManagerView::Entries);
         }
