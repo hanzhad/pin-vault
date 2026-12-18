@@ -245,6 +245,7 @@ fn try_compile_windows_resource(out_dir: &Path, rc_path: &Path) -> Option<PathBu
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=PIN_VAULT_RELEASE_VERSION");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

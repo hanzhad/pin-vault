@@ -22,7 +22,9 @@ use pin_vault_core::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::errors::friendly_error_message;
-use crate::update_check::{available_update, load_update_cache, spawn_background_check_if_stale};
+use crate::update_check::{
+    available_update, current_app_version, load_update_cache, spawn_background_check_if_stale,
+};
 
 /// Duration before a viewed secret or copied clipboard entry is cleared.
 pub const SECRET_AUTO_CLEAR_DURATION: Duration = Duration::from_secs(30);
@@ -1073,7 +1075,7 @@ impl VaultUiState {
     /// Create manager state and load non-secret entry metadata without prompting for a PIN.
     pub fn load(vault_dir: PathBuf) -> Result<Self, CoreError> {
         let cached_update = load_update_cache(&vault_dir);
-        let initial_update = available_update(env!("CARGO_PKG_VERSION"), cached_update.as_ref());
+        let initial_update = available_update(current_app_version(), cached_update.as_ref());
         let mut state = Self {
             vault_dir,
             view: ManagerView::Entries,
@@ -1106,7 +1108,7 @@ impl VaultUiState {
         if self.update_check_rx.is_none() {
             self.update_check_rx = spawn_background_check_if_stale(
                 self.vault_dir.clone(),
-                env!("CARGO_PKG_VERSION"),
+                current_app_version(),
             );
         }
     }
