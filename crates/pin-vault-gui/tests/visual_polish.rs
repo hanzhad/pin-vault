@@ -339,8 +339,8 @@ fn settings_displays_current_app_version_and_no_tofu_back_arrow() {
     let ctx = egui::Context::default();
     let now = Instant::now();
 
-    let _ = run_frame(&ctx, &mut app, 1080.0, 720.0, now);
-    let (rep, out) = run_frame(&ctx, &mut app, 1080.0, 720.0, now);
+    let _ = run_frame(&ctx, &mut app, 1080.0, 960.0, now);
+    let (rep, out) = run_frame(&ctx, &mut app, 1080.0, 960.0, now);
     assert!(rep.clipped_or_empty_controls.is_empty());
 
     let joined = rendered_texts(&ctx, &out).join("\n");
