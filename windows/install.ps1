@@ -238,7 +238,7 @@ if ($Uninstall) {
     Write-Host "removed from user PATH: $installRoot"
   }
 
-  foreach ($item in @($binaries + 'pin-vault.ico')) {
+  foreach ($item in @($binaries + 'pin-vault.ico' + 'pin-vault-update.ps1' + 'pin-vault-update.cmd')) {
     $targetPath = Join-Path $installRoot $item
     if (Test-Path -LiteralPath $targetPath -PathType Leaf) {
       Remove-Item -LiteralPath $targetPath -Force
@@ -277,6 +277,23 @@ foreach ($binary in $binaries) {
     Copy-Item -LiteralPath $sourcePath -Destination $targetPath -Force
   }
   Write-Host "installed: $targetPath"
+}
+
+$updaterSource = Join-Path $sourceRoot 'pin-vault-update.ps1'
+if (-not (Test-Path -LiteralPath $updaterSource -PathType Leaf)) {
+  $updaterSource = Join-Path $PSScriptRoot 'pin-vault-update.ps1'
+}
+if (Test-Path -LiteralPath $updaterSource -PathType Leaf) {
+  $updaterTarget = Join-Path $installRoot 'pin-vault-update.ps1'
+  if (-not [string]::Equals($updaterSource, $updaterTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+    Copy-Item -LiteralPath $updaterSource -Destination $updaterTarget -Force
+  }
+  Write-Host "installed: $updaterTarget"
+
+  $shimPath = Join-Path $installRoot 'pin-vault-update.cmd'
+  $shimContent = "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0pin-vault-update.ps1`" %*`r`n"
+  [System.IO.File]::WriteAllText($shimPath, $shimContent, (New-Object System.Text.UTF8Encoding($false)))
+  Write-Host "installed: $shimPath"
 }
 
 Write-PinVaultIco $icoPath
