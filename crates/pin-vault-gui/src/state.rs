@@ -1155,6 +1155,12 @@ pub struct VaultUiState {
     dialog_busy_message: Option<String>,
 }
 
+struct ResolvedUnlockScope {
+    entry_names: Vec<String>,
+    targets: Vec<String>,
+    tags: Vec<String>,
+}
+
 impl VaultUiState {
     /// Create manager state and load non-secret entry metadata without prompting for a PIN.
     pub fn load(vault_dir: PathBuf) -> Result<Self, CoreError> {
@@ -1375,7 +1381,7 @@ impl VaultUiState {
         scope: &UnlockScope,
         tag_input: &str,
         target_in: &str,
-    ) -> Result<(Vec<String>, Vec<String>, Vec<String>), CoreError> {
+    ) -> Result<ResolvedUnlockScope, CoreError> {
         let (entry_names, targets, tags) = match scope {
             UnlockScope::All => (self.entries.iter().map(|e| e.name.clone()).collect(), Vec::new(), Vec::new()),
             UnlockScope::Selected(name) => (vec![name.clone()], Vec::new(), Vec::new()),
@@ -1401,7 +1407,7 @@ impl VaultUiState {
         if entry_names.is_empty() {
             return Err(CoreError::NotFound("No matching entries to unlock.".into()));
         }
-        Ok((entry_names, targets, tags))
+        Ok(ResolvedUnlockScope { entry_names, targets, tags })
     }
 
     /// Start a non-blocking unlock worker using `DeliveryOptions::gui()`.
@@ -1429,7 +1435,7 @@ impl VaultUiState {
             return false;
         }
         let target_in = self.unlock_live.target_input.trim().to_string();
-        let (entry_names, targets, tags) = match self.resolve_unlock_scope(&scope, &tag_input, &target_in) {
+        let resolved = match self.resolve_unlock_scope(&scope, &tag_input, &target_in) {
             Ok(v) => v,
             Err(err) => {
                 if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
@@ -1450,10 +1456,10 @@ impl VaultUiState {
         self.dialog_worker = Some(spawn_unlock_entries(
             UnlockRequest {
                 vault_dir: self.vault_dir.clone(),
-                entry_names,
+                entry_names: resolved.entry_names,
                 pin,
-                targets,
-                tags,
+                targets: resolved.targets,
+                tags: resolved.tags,
                 options: DeliveryOptions::gui(),
             },
             outer,
@@ -1785,7 +1791,7 @@ impl VaultUiState {
         }
 
         let target_in = self.unlock_live.target_input.trim().to_string();
-        let (target_names, targets, tags) = match self.resolve_unlock_scope(&scope, &tag_input, &target_in) {
+        let resolved = match self.resolve_unlock_scope(&scope, &tag_input, &target_in) {
             Ok(v) => v,
             Err(err) => {
                 self.dialog_pin_revealed = false;
@@ -1799,7 +1805,14 @@ impl VaultUiState {
         let pin = PinBuffer::from_string((*pin_text).clone());
         drop(pin_text);
 
-        let res = self.execute_unlock(&target_names, &targets, &tags, &pin, outer, deliverer);
+        let res = self.execute_unlock(
+            &resolved.entry_names,
+            &resolved.targets,
+            &resolved.tags,
+            &pin,
+            outer,
+            deliverer,
+        );
         drop(pin);
 
         self.dialog_pin_revealed = false;
