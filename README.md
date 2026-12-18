@@ -128,13 +128,36 @@ pin-vault list --detailed --json
 # Unlock all entries in ASCII order
 pin-vault unlock
 
-# Unlock specific entries or tags
+# Unlock specific entries, tags, or receiver targets
 pin-vault unlock ci-runners
 pin-vault unlock --tag ci
+pin-vault unlock --target ci-runners
 
 # Prompt for the PIN with the graphical dialog
 pin-vault unlock --gui
 ```
+
+## Multiple Receivers
+
+Attach multiple named receivers to one entry so one secret fans out to several consumers:
+
+```sh
+# Store an entry with two named receivers
+pin-vault add shared-pat \
+  --receiver "ci-runner=/usr/local/bin/ci-runners unlock --stdin" \
+  --receiver "deploy-bot=/usr/local/bin/deploy-bot unlock --stdin" \
+  --receiver-tag "ci-runner=ci" \
+  --receiver-tag "deploy-bot=deploy"
+
+# Add or remove a named receiver later
+pin-vault update shared-pat --add-receiver "ops=/usr/local/bin/ops unlock --stdin"
+pin-vault update shared-pat --remove-receiver deploy-bot
+
+# Deliver only to one receiver target
+pin-vault unlock shared-pat --target ci-runner
+```
+
+In `pin-vault-gui`, click `+ Add Receiver` in the Add Entry or Update Entry modal to manage multiple receiver targets, commands, and tags.
 
 ## Headless `--stdin` Usage
 
@@ -197,7 +220,14 @@ pin-vault list --name ci-runners --json
       "description": "GitHub runner PAT",
       "tags": ["ci", "github"],
       "expects": "PAT on stdin",
-      "receiver_target": "ci-runners"
+      "receiver_target": "ci-runners",
+      "receivers": [
+        {
+          "target": "ci-runners",
+          "command": "/usr/local/bin/ci-runners unlock --owner <owner> --stdin",
+          "tags": ["ci"]
+        }
+      ]
     }
   ]
 }
@@ -210,11 +240,11 @@ pin-vault list --name ci-runners --json
 | Command | Action |
 | --- | --- |
 | `list [--detailed] [--json] [--name <n>]... [--tag <t>]... [--kind <k>]` | List non-secret entry metadata without a PIN. |
-| `add <name> [--stdin] [--receiver <cmd> \| --receiver-arg <a>... \| -- <argv...>] [--note <text>] [metadata flags]` | Encrypt and store a new `pin-vault4` entry. |
+| `add <name> [--stdin] [--receiver <[target=]cmd>... \| --receiver-arg <a>... \| -- <argv...>] [--receiver-tag <target=tag>...] [--note <text>] [metadata flags]` | Encrypt and store a new `pin-vault4` entry. |
 | `get [name]` | Decrypt and display one secret (alternate screen on TTY, raw bytes on pipe). |
-| `update [name] [--token [--stdin] \| --receiver <cmd> \| --receiver-arg <a>... \| -- <argv...> \| --note <text>] [metadata flags]` | Update one secret payload part or metadata fields. |
+| `update [name] [--token [--stdin] \| --receiver <[target=]cmd>... \| --add-receiver <target=cmd>... \| --remove-receiver <target>... \| --note <text>] [metadata flags]` | Update secret payload parts, receivers, or metadata fields. |
 | `remove <name>` | Verify the PIN and delete `<name>.bin` and `<name>.meta`. |
-| `unlock [names...] [--tag <t>]... [--group <t>]... [--gui]` | Decrypt matching entries and pipe secrets to receivers on `stdin`. |
+| `unlock [names...] [--tag <t>]... [--group <t>]... [--target <t>]... [--gui]` | Decrypt matching entries and pipe secrets to receivers on `stdin`. |
 | `repin` | Re-encrypt all entries atomically under a new PIN. |
 | `gui` | Launch the optional `pin-vault-gui` desktop manager. |
 
