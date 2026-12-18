@@ -80,8 +80,8 @@ fn text_field(
     ferr(ui, p, err);
 }
 
-fn note_row(ui: &mut egui::Ui, p: &ThemePalette, id: &str, note: &mut String, hint: &str, ctrl: &str, err: Option<&str>, report: &mut FrameLayoutReport) {
-    let r = sens_input(ui, egui::Id::new(id), note, hint, false, false, Some(ui.available_width().max(80.0)));
+fn note_row(ui: &mut egui::Ui, p: &ThemePalette, note: &mut String, hint: &str, ctrl: &str, err: Option<&str>, report: &mut FrameLayoutReport) {
+    let r = sens_input(ui, egui::Id::new(ctrl), note, hint, false, false, Some(ui.available_width().max(80.0)));
     report.record_control(ui, ctrl, r.rect, true);
     ferr(ui, p, err);
 }
@@ -310,7 +310,7 @@ pub(crate) fn render_add_entry_dialog(
                             kind_row(ui, p, &mut f.kind, "add", f.field_errors.kind.as_deref(), report);
                             text_field(ui, p, "Tags (comma-separated)", &mut f.tags_csv, "ci, prod", "modal:add:tags", false, f.field_errors.tags.as_deref(), report);
                             lbl(ui, p, "Encrypted note (optional)");
-                            note_row(ui, p, "s3_add_note", &mut f.note, "Stored encrypted in .bin only", "modal:add:note", f.field_errors.note.as_deref(), report);
+                            note_row(ui, p, &mut f.note, "Stored encrypted in .bin only", "modal:add:note", f.field_errors.note.as_deref(), report);
                         }
                         if let Some(ref err) = f.error { error_alert(ui, p, err); }
                     }
@@ -377,7 +377,7 @@ pub(crate) fn render_update_entry_dialog(
                             let rn = ui.checkbox(&mut f.replace_note, "Replace encrypted note");
                             report.record_control(ui, "modal:update:replace_note", rn.rect, true);
                             if f.replace_note {
-                                note_row(ui, p, "s3_edit_note", &mut f.note, "Leave blank to keep existing note", "modal:update:note", f.field_errors.note.as_deref(), report);
+                                note_row(ui, p, &mut f.note, "Leave blank to keep existing note", "modal:update:note", f.field_errors.note.as_deref(), report);
                             }
                         }
                         if let Some(ref err) = f.error { error_alert(ui, p, err); }
