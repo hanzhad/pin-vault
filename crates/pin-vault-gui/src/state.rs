@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use pin_vault_core::crypto::validate_note;
@@ -21,6 +22,7 @@ use pin_vault_core::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::errors::friendly_error_message;
+use crate::update_check::{available_update, load_update_cache, spawn_background_check_if_stale};
 
 /// Duration before a viewed secret or copied clipboard entry is cleared.
 pub const SECRET_AUTO_CLEAR_DURATION: Duration = Duration::from_secs(30);
@@ -981,11 +983,16 @@ pub struct VaultUiState {
     pub receiver_probe_cache: ReceiverProbeCache,
     pub dialog_pin_revealed: bool,
     pub active_dialog: ActiveDialog,
+    pub available_update: Option<String>,
+    pub update_dismissed: bool,
+    update_check_rx: Option<Receiver<Option<String>>>,
 }
 
 impl VaultUiState {
     /// Create manager state and load non-secret entry metadata without prompting for a PIN.
     pub fn load(vault_dir: PathBuf) -> Result<Self, CoreError> {
+        let cached_update = load_update_cache(&vault_dir);
+        let initial_update = available_update(env!("CARGO_PKG_VERSION"), cached_update.as_ref());
         let mut state = Self {
             vault_dir,
             view: ManagerView::Entries,
@@ -1005,9 +1012,41 @@ impl VaultUiState {
             receiver_probe_cache: ReceiverProbeCache::new(),
             dialog_pin_revealed: false,
             active_dialog: ActiveDialog::None,
+            available_update: initial_update,
+            update_dismissed: false,
+            update_check_rx: None,
         };
         state.refresh()?;
         Ok(state)
+    }
+
+    /// Start a detached background update check when the cache is missing or stale.
+    pub fn start_background_update_check(&mut self) {
+        if self.update_check_rx.is_none() {
+            self.update_check_rx = spawn_background_check_if_stale(
+                self.vault_dir.clone(),
+                env!("CARGO_PKG_VERSION"),
+            );
+        }
+    }
+
+    /// Poll the background update check channel without blocking the UI thread.
+    pub fn poll_update_check(&mut self) {
+        let Some(ref rx) = self.update_check_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(maybe_ver) => {
+                if maybe_ver.is_some() {
+                    self.available_update = maybe_ver;
+                }
+                self.update_check_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.update_check_rx = None;
+            }
+        }
     }
 
     /// Reload entry metadata from disk without invoking any outer layer or PIN prompt.
@@ -1453,6 +1492,8 @@ impl VaultUiState {
 
     /// Advance time-based auto-clear deadlines for viewed secrets and clipboard contents.
     pub fn tick(&mut self, now: Instant) {
+        self.poll_update_check();
+
         let secret_expired = self
             .viewed_secret
             .as_ref()
@@ -1476,7 +1517,7 @@ impl VaultUiState {
 
     /// Return true when a countdown timer is active and needs periodic repainting.
     pub fn has_active_timers(&self) -> bool {
-        self.viewed_secret.is_some() || self.clipboard_dirty
+        self.viewed_secret.is_some() || self.clipboard_dirty || self.update_check_rx.is_some()
     }
 
     /// Zeroize all secrets/PINs and request clipboard wipe if any secret was copied.

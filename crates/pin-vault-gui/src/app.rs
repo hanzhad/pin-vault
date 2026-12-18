@@ -164,9 +164,10 @@ impl ManagerApp {
     /// Construct the production manager app with `eframe` context and system backends.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        state: VaultUiState,
+        mut state: VaultUiState,
         exit_code: Arc<Mutex<i32>>,
     ) -> Self {
+        state.start_background_update_check();
         Self {
             state,
             outer: Box::new(DefaultOuterLayer),

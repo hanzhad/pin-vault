@@ -33,6 +33,11 @@ The right side provides three primary controls:
 - `Unlock All`: Opens the `Unlock` modal with `UnlockScope::All` when at least one entry exists.
 - `Vault & Settings` (or `<- Back to Entries`): Switches between `ManagerView::Entries` and `ManagerView::VaultSettings`.
 
+When `<vault_dir>/update-check.json` reports a newer release, a dismissible update banner appears below the header bar.
+The GUI checks the cache on startup and runs `pin-vault-update --check` in a background thread only when the cache is missing or older than 24 hours.
+Clicking `Update` spawns `pin-vault-update` and closes the window so the installer can replace `pin-vault-gui`.
+Set `PIN_VAULT_NO_UPDATE_CHECK=1` to disable background update checks.
+
 ### 2.2 Master-Detail Workspace
 
 When entries exist in `ManagerView::Entries`, the window splits into two scrollable panels:
