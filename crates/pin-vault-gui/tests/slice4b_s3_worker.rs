@@ -96,6 +96,17 @@ fn release_gate(gate: &Arc<(Mutex<bool>, Condvar)>) {
     cv.notify_all();
 }
 
+fn sample_receiver_cmd() -> String {
+    #[cfg(windows)]
+    {
+        "cmd.exe /C exit 0".to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        "/bin/sh -c true".to_string()
+    }
+}
+
 #[test]
 fn s3_async_add_validates_multi_receiver_targets_and_saves_off_ui_thread() {
     let vault = TempVault::new("add-multi");
@@ -103,14 +114,15 @@ fn s3_async_add_validates_multi_receiver_targets_and_saves_off_ui_thread() {
     let (gate_outer, gate) = GateWrapOuter::new();
     state.set_async_outer(Arc::new(gate_outer));
 
+    let cmd = sample_receiver_cmd();
     state.open_add_dialog();
     if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
         form.name = "github-pat".into();
         form.secret = Zeroizing::new("ghp_example_token_123".into());
         form.description = "Multi-receiver GitHub PAT".into();
         form.receivers = vec![
-            ReceiverDraft { target: "ci-runners".into(), command: "/bin/cat".into(), tags_csv: "ci".into() },
-            ReceiverDraft { target: "ci-runners".into(), command: "/bin/cat".into(), tags_csv: "review".into() },
+            ReceiverDraft { target: "ci-runners".into(), command: cmd.clone(), tags_csv: "ci".into() },
+            ReceiverDraft { target: "ci-runners".into(), command: cmd, tags_csv: "review".into() },
         ];
     }
     assert!(state.advance_add_entry().is_err());
