@@ -15,6 +15,7 @@ use crate::theme::{
     ThemePalette, BODY_SIZE, CAPTION_SIZE, CONTROL_HEIGHT, CORNER_RADIUS, PAGE_TITLE_SIZE,
     SECTION_HEADING_SIZE, SPACE_MD, SPACE_SM, SPACE_XS,
 };
+use crate::update_check::launch_updater;
 use crate::widgets::{
     badge_pill, countdown_bar, info_alert, section_card, warning_alert,
 };
@@ -175,6 +176,72 @@ fn render_header_bar(
 
     report.header_rect = Some(resp.response.rect);
     report.record_panel("manager_header", resp.response.rect);
+}
+
+fn render_update_banner_panel(
+    ctx: &egui::Context,
+    state: &mut VaultUiState,
+    palette: &ThemePalette,
+    report: &mut FrameLayoutReport,
+) {
+    if state.update_dismissed {
+        return;
+    }
+    let Some(version) = state.available_update.clone() else {
+        return;
+    };
+
+    let frame = egui::Frame::NONE
+        .fill(palette.info_bg)
+        .stroke(Stroke::new(1.0_f32, palette.info))
+        .inner_margin(Margin::symmetric(12, 5));
+
+    let mut trigger_update = false;
+    let mut dismiss = false;
+    let resp = egui::TopBottomPanel::top("manager_update_banner")
+        .frame(frame)
+        .show(ctx, |ui| {
+            let panel_w = (ctx.screen_rect().width() - 28.0).max(160.0);
+            ui.set_max_width(panel_w);
+            ui.allocate_ui_with_layout(
+                egui::vec2(panel_w, 24.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let dismiss_resp = ui.small_button("x");
+                    report.record_control(ui, "update_banner:x", dismiss_resp.rect, false);
+                    if dismiss_resp.clicked() {
+                        dismiss = true;
+                    }
+
+                    let update_resp = ui.small_button("Update");
+                    report.record_control(ui, "update_banner:Update", update_resp.rect, false);
+                    if update_resp.clicked() {
+                        trigger_update = true;
+                    }
+
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Update {version} available"))
+                                .size(BODY_SIZE)
+                                .strong()
+                                .color(palette.info_fg),
+                        );
+                    });
+                },
+            );
+        });
+
+    report.record_panel("manager_update_banner", resp.response.rect);
+    if dismiss {
+        state.update_dismissed = true;
+    } else if trigger_update {
+        match launch_updater() {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(err) => {
+                state.status_banner = Some(crate::state::StatusBanner::error(err));
+            }
+        }
+    }
 }
 
 fn render_status_banner_panel(
@@ -1464,6 +1531,7 @@ pub fn render_manager_view(
         dialog_focus_armed,
         report,
     );
+    render_update_banner_panel(ctx, state, palette, report);
     render_status_banner_panel(ctx, state, palette, report);
 
     match state.view {
