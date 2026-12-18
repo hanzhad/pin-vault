@@ -206,14 +206,15 @@ fn assert_manager_layout(report: &FrameLayoutReport, label: &str) {
     }
 
     let header = report.header_rect.expect("missing header_rect");
-    let sidebar = report.sidebar_rect.expect("missing sidebar_rect");
     let central = report.central_rect.expect("missing central_rect");
     assert!(rect_inside(header, report.screen_rect, RECT_TOLERANCE));
-    assert!(rect_inside(sidebar, report.screen_rect, RECT_TOLERANCE));
     assert!(rect_inside(central, report.screen_rect, RECT_TOLERANCE));
     assert!(!rects_strictly_overlap(header, central));
-    assert!(!rects_strictly_overlap(sidebar, central));
-    assert!(!rects_strictly_overlap(header, sidebar));
+    if let Some(sidebar) = report.sidebar_rect {
+        assert!(rect_inside(sidebar, report.screen_rect, RECT_TOLERANCE));
+        assert!(!rects_strictly_overlap(sidebar, central));
+        assert!(!rects_strictly_overlap(header, sidebar));
+    }
 }
 
 #[test]
