@@ -15,8 +15,8 @@ use crate::theme::{
     SPACE_XS,
 };
 use crate::widgets::{
-    badge_pill, clear_egui_sensitive_memory, error_alert, field_error_text, receiver_builder_ui,
-    show_sensitive_singleline, warning_alert,
+    badge_pill, clear_egui_sensitive_memory, error_alert, field_error_text, indeterminate_bar,
+    receiver_builder_ui, show_sensitive_singleline, warning_alert,
 };
 
 const QUICK_KINDS: &[&str] = &["token", "password", "api-key", "ssh-key", "env"];
@@ -836,28 +836,48 @@ fn render_add_entry_dialog(
                                 }
                             });
 
+                        let busy = state.is_dialog_busy();
+                        if busy {
+                            ui.add_space(SPACE_XS);
+                            indeterminate_bar(ui, palette, true);
+                            if let Some(msg) = state.dialog_busy_message() {
+                                ui.label(
+                                    egui::RichText::new(msg)
+                                        .size(CAPTION_SIZE)
+                                        .color(palette.text_muted),
+                                );
+                            }
+                        }
+
                         ui.add_space(SPACE_SM);
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
-                            let save_resp = primary_button(ui, palette, "Save Entry");
+                            let save_resp = ui.add_enabled_ui(!busy, |ui| {
+                                primary_button(
+                                    ui,
+                                    palette,
+                                    if busy { "Encrypting..." } else { "Save Entry" },
+                                )
+                            }).inner;
                             report.record_control(
                                 ui,
                                 "modal:add:Save Entry",
                                 save_resp.rect,
                                 false,
                             );
-                            if save_resp.clicked() || enter_pressed {
+                            if !busy && (save_resp.clicked() || enter_pressed) {
                                 submit = true;
                             }
-                            let back_resp = ui.button("<- Back");
+                            let back_resp = ui.add_enabled(!busy, egui::Button::new("<- Back"));
                             report.record_control(ui, "modal:add:<- Back", back_resp.rect, false);
-                            if back_resp.clicked() {
+                            if !busy && back_resp.clicked() {
                                 back = true;
                             }
-                            let cancel_resp = ui.button("Cancel");
+                            let cancel_resp = ui.add_enabled(!busy, egui::Button::new("Cancel"));
                             report.record_control(ui, "modal:add:Cancel2", cancel_resp.rect, false);
-                            if cancel_resp.clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            if !busy
+                                && (cancel_resp.clicked()
+                                    || ui.input(|i| i.key_pressed(egui::Key::Escape)))
                             {
                                 close = true;
                             }
@@ -870,9 +890,12 @@ fn render_add_entry_dialog(
             }
 
             if submit {
-                let res = state.submit_add_entry(outer);
                 clear_egui_sensitive_memory(ctx);
-                if res.is_err() {
+                if state.has_async_outer() {
+                    if !state.start_add_entry_async(Some(ctx.clone())) {
+                        *dialog_focus_armed = true;
+                    }
+                } else if state.submit_add_entry(outer).is_err() {
                     *dialog_focus_armed = true;
                 }
             } else if back {
@@ -1224,38 +1247,58 @@ fn render_update_entry_dialog(
                                 }
                             });
 
+                        let busy = state.is_dialog_busy();
+                        if busy {
+                            ui.add_space(SPACE_XS);
+                            indeterminate_bar(ui, palette, true);
+                            if let Some(msg) = state.dialog_busy_message() {
+                                ui.label(
+                                    egui::RichText::new(msg)
+                                        .size(CAPTION_SIZE)
+                                        .color(palette.text_muted),
+                                );
+                            }
+                        }
+
                         ui.add_space(SPACE_SM);
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
-                            let upd_resp = primary_button(ui, palette, "Update Entry");
+                            let upd_resp = ui.add_enabled_ui(!busy, |ui| {
+                                primary_button(
+                                    ui,
+                                    palette,
+                                    if busy { "Updating..." } else { "Update Entry" },
+                                )
+                            }).inner;
                             report.record_control(
                                 ui,
                                 "modal:update:Update Entry",
                                 upd_resp.rect,
                                 false,
                             );
-                            if upd_resp.clicked() || enter_pressed {
+                            if !busy && (upd_resp.clicked() || enter_pressed) {
                                 submit = true;
                             }
-                            let back_resp = ui.button("<- Back");
+                            let back_resp = ui.add_enabled(!busy, egui::Button::new("<- Back"));
                             report.record_control(
                                 ui,
                                 "modal:update:<- Back",
                                 back_resp.rect,
                                 false,
                             );
-                            if back_resp.clicked() {
+                            if !busy && back_resp.clicked() {
                                 back = true;
                             }
-                            let cancel_resp = ui.button("Cancel");
+                            let cancel_resp = ui.add_enabled(!busy, egui::Button::new("Cancel"));
                             report.record_control(
                                 ui,
                                 "modal:update:Cancel2",
                                 cancel_resp.rect,
                                 false,
                             );
-                            if cancel_resp.clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            if !busy
+                                && (cancel_resp.clicked()
+                                    || ui.input(|i| i.key_pressed(egui::Key::Escape)))
                             {
                                 close = true;
                             }
@@ -1268,9 +1311,12 @@ fn render_update_entry_dialog(
             }
 
             if submit {
-                let res = state.submit_update_entry(outer);
                 clear_egui_sensitive_memory(ctx);
-                if res.is_err() {
+                if state.has_async_outer() {
+                    if !state.start_update_entry_async(Some(ctx.clone())) {
+                        *dialog_focus_armed = true;
+                    }
+                } else if state.submit_update_entry(outer).is_err() {
                     *dialog_focus_armed = true;
                 }
             } else if back {

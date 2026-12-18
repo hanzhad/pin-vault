@@ -4,10 +4,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use eframe::egui;
 use pin_vault_core::meta::EntryMetadata;
 use pin_vault_core::storage::{decrypt_entry, encrypt_and_store_entry_receivers, ensure_vault_dir};
 use pin_vault_core::{CoreError, OuterLayer, PinBuffer, ReceiverSpec, SecretBytes};
-use pin_vault_gui::state::{ActiveDialog, DialogStep, ReceiverDraft, VaultUiState};
+use pin_vault_gui::app::{FrameLayoutReport, ManagerApp};
+use pin_vault_gui::state::{
+    ActiveDialog, CoreSecretDeliverer, DialogStep, ReceiverDraft, VaultUiState,
+};
 use zeroize::Zeroizing;
 
 static NEXT_VAULT_ID: AtomicU64 = AtomicU64::new(1);
@@ -228,4 +232,95 @@ fn s3_async_edit_keeps_note_blank_and_preserves_untouched_receivers_and_note() {
     assert_eq!(decrypted.secret.as_bytes(), b"orig-secret");
     assert_eq!(decrypted.note.as_str(), "encrypted-only-note");
     assert_eq!(decrypted.receivers.len(), 2);
+}
+
+fn run_frame(
+    ctx: &egui::Context,
+    app: &mut ManagerApp,
+    events: Vec<egui::Event>,
+    now: Instant,
+) -> FrameLayoutReport {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 680.0))),
+        events,
+        ..Default::default()
+    };
+    let mut report = FrameLayoutReport::default();
+    let _ = ctx.run(raw, |ctx| {
+        report = app.render_manager_frame(ctx, now);
+    });
+    report
+}
+
+fn click_control(ctx: &egui::Context, app: &mut ManagerApp, label: &str, now: Instant) {
+    let rep = run_frame(ctx, app, Vec::new(), now);
+    let pos = rep
+        .interactive_rects
+        .iter()
+        .find(|(l, _)| l == label)
+        .unwrap_or_else(|| panic!("control {label} not found"))
+        .1
+        .center();
+    let events = vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    let _ = run_frame(ctx, app, events, now);
+}
+
+#[test]
+fn s3_manager_frame_submit_dispatches_async_worker_and_blocks_escape() {
+    let vault = TempVault::new("frame-async");
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    let (gate_outer, gate) = GateWrapOuter::new();
+    state.set_async_outer(Arc::new(gate_outer));
+    state.open_add_dialog();
+    if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+        form.name = "ui-token".into();
+        form.secret = Zeroizing::new("secret-val".into());
+    }
+    state.advance_add_entry().unwrap();
+    if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+        form.pin = Zeroizing::new("123456".into());
+        form.confirm_pin = Zeroizing::new("123456".into());
+    }
+
+    let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
+    let ctx = egui::Context::default();
+    let now = Instant::now();
+
+    let _ = run_frame(&ctx, &mut app, Vec::new(), now);
+    click_control(&ctx, &mut app, "modal:add:Save Entry", now);
+    assert!(app.state.is_dialog_busy());
+
+    let esc = vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }];
+    let _ = run_frame(&ctx, &mut app, esc, now);
+    assert!(matches!(app.state.active_dialog, ActiveDialog::AddEntry(_)));
+
+    release_gate(&gate);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.state.is_dialog_busy() && Instant::now() < deadline {
+        let _ = run_frame(&ctx, &mut app, Vec::new(), now);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!app.state.is_dialog_busy());
+    assert!(matches!(app.state.active_dialog, ActiveDialog::None));
+    assert_eq!(app.state.entries.len(), 1);
 }

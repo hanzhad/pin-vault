@@ -433,8 +433,6 @@ pub struct AddEntryForm {
     pub pin: Zeroizing<String>,
     pub confirm_pin: Zeroizing<String>,
     pub pin_revealed: bool,
-    pub delivery_section_open: bool,
-    pub org_section_open: bool,
     pub field_errors: FieldErrors,
     pub error: Option<String>,
 }
@@ -458,8 +456,6 @@ impl AddEntryForm {
             pin: Zeroizing::new(String::new()),
             confirm_pin: Zeroizing::new(String::new()),
             pin_revealed: false,
-            delivery_section_open: false,
-            org_section_open: false,
             field_errors: FieldErrors::default(),
             error: None,
         }
@@ -543,7 +539,6 @@ pub struct UpdateEntryForm {
     pub receiver_target: String,
     pub pin: Zeroizing<String>,
     pub pin_revealed: bool,
-    pub delivery_section_open: bool,
     pub field_errors: FieldErrors,
     pub error: Option<String>,
 }
@@ -578,7 +573,6 @@ impl UpdateEntryForm {
             receiver_target: info.receiver_target.clone().unwrap_or_default(),
             pin: Zeroizing::new(String::new()),
             pin_revealed: false,
-            delivery_section_open: false,
             field_errors: FieldErrors::default(),
             error: None,
         }
