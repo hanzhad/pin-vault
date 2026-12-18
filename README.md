@@ -35,15 +35,35 @@ It delivers each decrypted secret to its receiver on `stdin` without a shell.
 On Windows, extract the `.zip` archive and run `install.ps1` from PowerShell:
 
 ```powershell
-# Install pin-vault.exe and pin-vault-gui.exe to %LOCALAPPDATA%\pin-vault\bin,
+# Install pin-vault.exe, pin-vault-gui.exe, and pin-vault-update to %LOCALAPPDATA%\pin-vault\bin,
 # add the directory to user PATH, and create a Start Menu shortcut
 .\install.ps1
 
-# Remove binaries, user PATH entry, and shortcut (preserves vault data)
+# Remove binaries, updater, user PATH entry, and shortcuts (preserves vault data)
 .\install.ps1 -Uninstall
 ```
 
 Pass `-NoShortcut` to skip the Start Menu shortcut.
+
+Update an installed Windows setup with one command:
+
+```powershell
+# Download, verify SHA-256, stop pin-vault-gui, and install the latest release
+pin-vault-update
+
+# Check the latest release tag and refresh update-check.json without installing
+pin-vault-update --check
+```
+
+Install or update on Linux, macOS, or Windows with the Python 3 stdlib installer:
+
+```sh
+# Download, verify SHA-256, and install the latest release for this platform
+python3 scripts/install.py
+
+# Check the latest release tag and refresh update-check.json
+python3 scripts/install.py --check
+```
 
 On macOS, extract the `.tar.gz` archive and copy `PinVault.app` to `/Applications`:
 
