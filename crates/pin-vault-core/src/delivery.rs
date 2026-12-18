@@ -1,12 +1,146 @@
 use std::env;
 #[cfg(any(unix, test))]
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
+
+use zeroize::Zeroizing;
 
 use crate::error::CoreError;
 use crate::memory::{ReceiverSpec, SecretBytes};
+
+/// Windows process creation flag `CREATE_NO_WINDOW` (`0x0800_0000`).
+pub const WINDOWS_CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Default maximum captured `stdout` + `stderr` bytes per receiver in GUI mode.
+pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// Suppress console window creation on Windows; no-op on other platforms.
+#[allow(unused_variables)]
+pub fn configure_no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(WINDOWS_CREATE_NO_WINDOW);
+    }
+}
+
+/// Format an entry and optional receiver target for GUI progress and output logs.
+pub fn format_delivery_label(entry: &str, target: &str) -> String {
+    if target.is_empty() {
+        entry.to_string()
+    } else {
+        format!("{entry} \u{00b7} {target}")
+    }
+}
+
+/// Execution mode for receiver child processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeliveryOptions {
+    /// Suppress console window creation on Windows (`CREATE_NO_WINDOW`).
+    pub no_window: bool,
+    /// Pipe `stdout` and `stderr` to event callbacks instead of inheriting terminal I/O.
+    pub capture_output: bool,
+    /// Maximum combined `stdout` and `stderr` bytes retained per receiver.
+    pub max_output_bytes: usize,
+}
+
+impl DeliveryOptions {
+    /// Inherit terminal `stdout`/`stderr` without `CREATE_NO_WINDOW` (default CLI mode).
+    pub const fn cli() -> Self {
+        Self {
+            no_window: false,
+            capture_output: false,
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+        }
+    }
+
+    /// Suppress Windows console windows and stream bounded `stdout`/`stderr` in RAM (GUI mode).
+    pub const fn gui() -> Self {
+        Self {
+            no_window: true,
+            capture_output: true,
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+        }
+    }
+}
+
+impl Default for DeliveryOptions {
+    fn default() -> Self {
+        Self::cli()
+    }
+}
+
+/// Output stream source for captured receiver output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+/// One streamed chunk of captured receiver output stored in zeroized RAM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryOutputChunk {
+    pub entry: String,
+    pub target: String,
+    pub stream: OutputStream,
+    pub data: Zeroizing<Vec<u8>>,
+}
+
+impl DeliveryOutputChunk {
+    /// Return the `[entry · target]` (or `entry`) attribution label for this chunk.
+    pub fn label(&self) -> String {
+        format_delivery_label(&self.entry, &self.target)
+    }
+}
+
+/// Live lifecycle and output events emitted during receiver delivery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryEvent {
+    Started {
+        entry: String,
+        target: String,
+    },
+    Output(DeliveryOutputChunk),
+    OutputTruncated {
+        entry: String,
+        target: String,
+    },
+    Finished {
+        entry: String,
+        target: String,
+        result: Result<(), CoreError>,
+    },
+}
+
+impl DeliveryEvent {
+    /// Return the vault entry name for this event.
+    pub fn entry(&self) -> &str {
+        match self {
+            Self::Started { entry, .. }
+            | Self::OutputTruncated { entry, .. }
+            | Self::Finished { entry, .. } => entry,
+            Self::Output(chunk) => &chunk.entry,
+        }
+    }
+
+    /// Return the receiver target name (empty for unnamed receivers).
+    pub fn target(&self) -> &str {
+        match self {
+            Self::Started { target, .. }
+            | Self::OutputTruncated { target, .. }
+            | Self::Finished { target, .. } => target,
+            Self::Output(chunk) => &chunk.target,
+        }
+    }
+
+    /// Return the formatted attribution label (`entry · target` or `entry`).
+    pub fn label(&self) -> String {
+        format_delivery_label(self.entry(), self.target())
+    }
+}
 
 /// Tokenize a Unix `--receiver` command string using POSIX quote and escape rules.
 pub fn tokenize_receiver_unix(cmd: &str) -> Result<Vec<String>, CoreError> {
@@ -347,25 +481,148 @@ pub fn validate_receiver_argv(argv: &[String]) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Deliver secret bytes directly to `argv[0]` over `stdin` without a shell.
-pub fn deliver_secret(
+struct StreamSink<'a, F> {
+    callback: &'a mut F,
+    remaining_bytes: usize,
+    truncated_emitted: bool,
+}
+
+fn drain_pipe_stream<R, F>(
+    mut reader: R,
+    entry: &str,
+    target: &str,
+    stream: OutputStream,
+    sink: &Mutex<StreamSink<'_, F>>,
+) where
+    R: Read,
+    F: FnMut(DeliveryEvent),
+{
+    let mut buf = Zeroizing::new([0u8; 4096]);
+    loop {
+        match reader.read(&mut buf[..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.remaining_bytes > 0 {
+                    let take = n.min(guard.remaining_bytes);
+                    guard.remaining_bytes -= take;
+                    let data = Zeroizing::new(buf[..take].to_vec());
+                    (guard.callback)(DeliveryEvent::Output(DeliveryOutputChunk {
+                        entry: entry.to_string(),
+                        target: target.to_string(),
+                        stream,
+                        data,
+                    }));
+                    if take < n && !guard.truncated_emitted {
+                        guard.truncated_emitted = true;
+                        (guard.callback)(DeliveryEvent::OutputTruncated {
+                            entry: entry.to_string(),
+                            target: target.to_string(),
+                        });
+                    }
+                } else if !guard.truncated_emitted {
+                    guard.truncated_emitted = true;
+                    (guard.callback)(DeliveryEvent::OutputTruncated {
+                        entry: entry.to_string(),
+                        target: target.to_string(),
+                    });
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+/// Deliver secret bytes to `argv[0]` over `stdin` with explicit window and output options.
+pub fn deliver_secret_with_options<F>(
     entry_name: &str,
+    target: &str,
     argv: &[String],
     secret: &SecretBytes,
-) -> Result<(), CoreError> {
+    options: DeliveryOptions,
+    on_event: &mut F,
+) -> Result<(), CoreError>
+where
+    F: FnMut(DeliveryEvent) + Send,
+{
     if argv.is_empty() {
         return Ok(());
     }
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|_| CoreError::ReceiverFailed {
-            entry: entry_name.to_string(),
-            code: None,
-        })?;
 
-    let write_res = if let Some(mut stdin) = child.stdin.take() {
+    on_event(DeliveryEvent::Started {
+        entry: entry_name.to_string(),
+        target: target.to_string(),
+    });
+
+    let error_entry = if target.is_empty() {
+        entry_name.to_string()
+    } else {
+        format!("{entry_name} ({target})")
+    };
+
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]).stdin(Stdio::piped());
+    if options.no_window {
+        configure_no_window(&mut cmd);
+    }
+    if options.capture_output {
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(_) => {
+            let err = CoreError::ReceiverFailed {
+                entry: error_entry,
+                code: None,
+            };
+            on_event(DeliveryEvent::Finished {
+                entry: entry_name.to_string(),
+                target: target.to_string(),
+                result: Err(err.clone()),
+            });
+            return Err(err);
+        }
+    };
+
+    let write_res = if options.capture_output {
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let stdin = child.stdin.take();
+        let sink = Mutex::new(StreamSink {
+            callback: on_event,
+            remaining_bytes: options.max_output_bytes,
+            truncated_emitted: false,
+        });
+        std::thread::scope(|scope| {
+            let stdout_handle = stdout.map(|out| {
+                scope.spawn(|| {
+                    drain_pipe_stream(out, entry_name, target, OutputStream::Stdout, &sink);
+                })
+            });
+            let stderr_handle = stderr.map(|err| {
+                scope.spawn(|| {
+                    drain_pipe_stream(err, entry_name, target, OutputStream::Stderr, &sink);
+                })
+            });
+            let res = if let Some(mut stdin_pipe) = stdin {
+                let r = stdin_pipe.write_all(secret.as_bytes());
+                let _ = stdin_pipe.flush();
+                drop(stdin_pipe);
+                r
+            } else {
+                Ok(())
+            };
+            if let Some(h) = stdout_handle {
+                let _ = h.join();
+            }
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+            res
+        })
+    } else if let Some(mut stdin) = child.stdin.take() {
         let r = stdin.write_all(secret.as_bytes());
         let _ = stdin.flush();
         r
@@ -373,24 +630,40 @@ pub fn deliver_secret(
         Ok(())
     };
 
-    let status = child.wait().map_err(|_| CoreError::ReceiverFailed {
-        entry: entry_name.to_string(),
-        code: None,
-    })?;
+    let result = match child.wait() {
+        Ok(status) if status.success() && write_res.is_ok() => Ok(()),
+        Ok(status) => Err(CoreError::ReceiverFailed {
+            entry: error_entry,
+            code: status.code(),
+        }),
+        Err(_) => Err(CoreError::ReceiverFailed {
+            entry: error_entry,
+            code: None,
+        }),
+    };
 
-    if !status.success() {
-        return Err(CoreError::ReceiverFailed {
-            entry: entry_name.to_string(),
-            code: status.code(),
-        });
-    }
-    if write_res.is_err() {
-        return Err(CoreError::ReceiverFailed {
-            entry: entry_name.to_string(),
-            code: status.code(),
-        });
-    }
-    Ok(())
+    on_event(DeliveryEvent::Finished {
+        entry: entry_name.to_string(),
+        target: target.to_string(),
+        result: result.clone(),
+    });
+    result
+}
+
+/// Deliver secret bytes directly to `argv[0]` over `stdin` without a shell.
+pub fn deliver_secret(
+    entry_name: &str,
+    argv: &[String],
+    secret: &SecretBytes,
+) -> Result<(), CoreError> {
+    deliver_secret_with_options(
+        entry_name,
+        "",
+        argv,
+        secret,
+        DeliveryOptions::cli(),
+        &mut |_| {},
+    )
 }
 
 /// Delivery outcome for one receiver target.
@@ -421,27 +694,49 @@ pub fn filter_receivers<'a>(
         .collect()
 }
 
-/// Deliver `secret` to every receiver in `receivers`, continuing after failures.
-pub fn deliver_to_receivers(
+/// Deliver `secret` to every receiver in `receivers` using `options`, continuing after failures.
+pub fn deliver_to_receivers_with_options<F>(
     entry_name: &str,
     receivers: &[ReceiverSpec],
     secret: &SecretBytes,
-) -> Vec<ReceiverDeliveryResult> {
+    options: DeliveryOptions,
+    on_event: &mut F,
+) -> Vec<ReceiverDeliveryResult>
+where
+    F: FnMut(DeliveryEvent) + Send,
+{
     receivers
         .iter()
         .map(|recv| {
-            let label = if recv.target.is_empty() {
-                entry_name.to_string()
-            } else {
-                format!("{entry_name} ({})", recv.target)
-            };
-            let result = deliver_secret(&label, &recv.argv, secret);
+            let result = deliver_secret_with_options(
+                entry_name,
+                &recv.target,
+                &recv.argv,
+                secret,
+                options,
+                on_event,
+            );
             ReceiverDeliveryResult {
                 target: recv.target.clone(),
                 result,
             }
         })
         .collect()
+}
+
+/// Deliver `secret` to every receiver in `receivers`, continuing after failures.
+pub fn deliver_to_receivers(
+    entry_name: &str,
+    receivers: &[ReceiverSpec],
+    secret: &SecretBytes,
+) -> Vec<ReceiverDeliveryResult> {
+    deliver_to_receivers_with_options(
+        entry_name,
+        receivers,
+        secret,
+        DeliveryOptions::cli(),
+        &mut |_| {},
+    )
 }
 
 #[cfg(test)]

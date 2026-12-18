@@ -7,7 +7,12 @@ pub mod outer;
 pub mod paths;
 pub mod storage;
 
-pub use delivery::{deliver_to_receivers, filter_receivers, ReceiverDeliveryResult};
+pub use delivery::{
+    configure_no_window, deliver_secret_with_options, deliver_to_receivers,
+    deliver_to_receivers_with_options, filter_receivers, format_delivery_label, DeliveryEvent,
+    DeliveryOptions, DeliveryOutputChunk, OutputStream, ReceiverDeliveryResult,
+    DEFAULT_MAX_OUTPUT_BYTES, WINDOWS_CREATE_NO_WINDOW,
+};
 pub use error::{CoreError, ExitCode};
 #[cfg(windows)]
 pub use memory::read_console_byte_with_timeout;
