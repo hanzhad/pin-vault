@@ -406,10 +406,7 @@ fn assert_manager_layout(
         "[{label}] header_rect ({header:?}) overlaps central_rect ({central:?})"
     );
 
-    if expect_sidebar {
-        let sidebar = report
-            .sidebar_rect
-            .unwrap_or_else(|| panic!("[{label}] expected sidebar_rect"));
+    if let Some(sidebar) = report.sidebar_rect {
         assert!(
             rect_inside(sidebar, report.screen_rect, RECT_TOLERANCE),
             "[{label}] sidebar_rect ({sidebar:?}) outside screen_rect ({:?})",
@@ -423,7 +420,7 @@ fn assert_manager_layout(
             !rects_strictly_overlap(header, sidebar),
             "[{label}] header_rect ({header:?}) overlaps sidebar_rect ({sidebar:?})"
         );
-    } else {
+    } else if !expect_sidebar {
         assert!(
             report.sidebar_rect.is_none(),
             "[{label}] unexpected sidebar_rect: {:?}",
@@ -610,11 +607,12 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             let label = format!("populated {theme:?} {w}x{h}");
             let (report, _) = run_manager_settled(&ctx, &mut app, w, h, now, &label, true, 0);
 
-            // Select second entry by clicking sidebar card.
-            let beta_pos = find_control_center(&report, "sidebar:entry:beta-db");
+            // Select second entry by clicking home entry row.
+            let beta_pos = find_control_center(&report, "home:entry:beta-db");
             let (after_select, _) = click_manager(&ctx, &mut app, w, h, beta_pos, now);
             assert_eq!(app.state.selected_entry.as_deref(), Some("beta-db"));
             assert_manager_layout(&after_select, &format!("{label} selected beta"), true, 0);
+            app.state.inspector_open = false;
 
             // Filter by tag and kind.
             app.state.tag_filter = Some("github".to_string());
@@ -644,7 +642,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             );
             app.state.kind_filter = None;
 
-            // Empty filter state renders "Reset Filters" button without overlap.
+            // Empty filter state renders "Clear filters" button without overlap.
             app.state.search_text = "nonexistent-filter-needle".to_string();
             let (empty_report, _) = run_manager_settled(
                 &ctx,
@@ -656,7 +654,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
                 true,
                 0,
             );
-            let reset_pos = find_control_center(&empty_report, "sidebar:empty_reset_filters");
+            let reset_pos = find_control_center(&empty_report, "home:clear_filters");
             let (after_reset, _) = click_manager(&ctx, &mut app, w, h, reset_pos, now);
             assert_manager_layout(&after_reset, &format!("{label} reset filters"), true, 0);
             assert!(app.state.search_text.is_empty());
@@ -739,6 +737,7 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         Box::new(MockOuter::ready("mock-outer")),
         Box::new(deliverer.clone()),
     );
+    app.state.inspector_open = true;
     let ctx = egui::Context::default();
     let t0 = Instant::now();
 

@@ -5,7 +5,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 use pin_vault_core::{
-    encrypt_and_store_entry, CoreError, EntryMetadata, OuterLayer, PinBuffer, SecretBytes,
+    encrypt_and_store_entry, encrypt_and_store_entry_receivers, CoreError, EntryMetadata,
+    OuterLayer, PinBuffer, ReceiverSpec, SecretBytes,
 };
 use pin_vault_gui::app::{FrameLayoutReport, ManagerApp};
 use pin_vault_gui::state::{ActiveDialog, ManagerView, SecretDeliverer, ThemePreference, VaultUiState};
@@ -345,4 +346,175 @@ fn topbar_populated_and_settings_esc_navigation() {
     // Pressing Esc returns to Entries home.
     let _ = press_key(&ctx, &mut app, 1080.0, 720.0, egui::Key::Escape, now);
     assert_eq!(app.state.view, ManagerView::Entries);
+}
+
+#[test]
+fn s1b_search_and_tag_chip_overflow_cap_cover_multi_receiver_targets_and_tags() {
+    let vault = TempVault::new("s1b-home");
+    let outer = MockOuter { name: "mock-outer" };
+    let pin = PinBuffer::from_string("vault-pin-123".to_string());
+
+    // Seed an entry with 2 named receivers (PR #23) carrying a receiver tag.
+    let receivers = vec![
+        ReceiverSpec::new(
+            "ci-runner".into(),
+            vec!["/bin/true".into()],
+            vec!["recv-ci".into()],
+        )
+        .unwrap(),
+        ReceiverSpec::new(
+            "deploy-bot".into(),
+            vec!["/bin/true".into()],
+            vec!["tag-f".into()],
+        )
+        .unwrap(),
+    ];
+    let meta = EntryMetadata::new_v2(
+        true,
+        Some("token".into()),
+        Some("Shared automation token".into()),
+        vec!["tag-a".into()],
+        Some("PAT on stdin".into()),
+        Some("ci-runner".into()),
+    )
+    .unwrap();
+    encrypt_and_store_entry_receivers(
+        vault.path(),
+        "github-pat",
+        &pin,
+        &receivers,
+        &SecretBytes::new(b"ghp_secret".to_vec()).unwrap(),
+        "",
+        &meta,
+        &outer,
+    )
+    .unwrap();
+
+    // Seed additional entries so total distinct tags = 7 (> 5 cap).
+    for (name, tag) in [
+        ("db-pass", "tag-b"),
+        ("ssh-key", "tag-c"),
+        ("api-key", "tag-d"),
+        ("npm-tok", "tag-e"),
+    ] {
+        let m = EntryMetadata::new_v2(
+            false,
+            Some("password".into()),
+            Some("Entry description".into()),
+            vec![tag.into()],
+            None,
+            None,
+        )
+        .unwrap();
+        encrypt_and_store_entry(
+            vault.path(),
+            name,
+            &pin,
+            &[],
+            &SecretBytes::new(b"val".to_vec()).unwrap(),
+            "",
+            &m,
+            &outer,
+        )
+        .unwrap();
+    }
+
+    let now = Instant::now();
+    for theme in THEMES {
+        for (w, h) in SIZES {
+            let mut state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+            state.theme = theme;
+            let mut app = ManagerApp::new_headless(
+                state,
+                Box::new(MockOuter { name: "mock-outer" }),
+                Box::new(MockDeliverer),
+            );
+            let ctx = egui::Context::default();
+            let (report, out) = run_settled(&ctx, &mut app, w, h, now);
+
+            assert!(
+                report.clipped_or_empty_controls.is_empty(),
+                "S1b clipped at {w}x{h} {theme:?}: {:?}",
+                report.clipped_or_empty_controls
+            );
+            assert!(report.central_rect.is_some());
+            assert!(report.sidebar_rect.is_none());
+            assert!(has_control(&report, "home:search"));
+            assert!(has_control(&report, "home:chip:All"));
+            assert!(has_control(&report, "home:chip:more"));
+
+            // Exactly 5 visible tag chips in the primary strip (+ All + +N more).
+            let visible_tag_chips: Vec<&str> = report
+                .interactive_rects
+                .iter()
+                .map(|(l, _)| l.as_str())
+                .filter(|l| l.starts_with("home:chip:tag:"))
+                .collect();
+            assert_eq!(
+                visible_tag_chips.len(),
+                5,
+                "expected 5 visible tag chips, got {visible_tag_chips:?}"
+            );
+
+            let text = rendered_text(&ctx, &out);
+            assert!(text.contains("github-pat"), "missing entry in:\n{text}");
+            assert!(
+                text.contains("2 receivers"),
+                "missing compact multi-receiver summary in:\n{text}"
+            );
+            assert!(text.contains("+2 more"), "missing +2 more chip in:\n{text}");
+            for forbidden in [
+                "Encrypted on disk",
+                "Local encrypted vault",
+                "Encrypted secret",
+                "Zeroized on lock",
+            ] {
+                assert!(
+                    !text.contains(forbidden),
+                    "forbidden copy '{forbidden}' in S1b:\n{text}"
+                );
+            }
+
+            // Search by PR #23 receiver target name.
+            app.state.search_text = "ci-runner".to_string();
+            assert_eq!(app.state.filtered_entries().len(), 1);
+            assert_eq!(app.state.filtered_entries()[0].name, "github-pat");
+
+            // Search by PR #23 receiver tag.
+            app.state.search_text = "recv-ci".to_string();
+            assert_eq!(app.state.filtered_entries().len(), 1);
+
+            // Empty search state renders Clear filters button.
+            app.state.search_text = "no-such-entry-xyz".to_string();
+            let (empty_rep, empty_out) = run_settled(&ctx, &mut app, w, h, now);
+            assert!(rendered_text(&ctx, &empty_out).contains("No matching entries"));
+            let clear_pos = find_control(&empty_rep, "home:clear_filters");
+            let _ = click_at(&ctx, &mut app, w, h, clear_pos, now);
+            assert!(app.state.search_text.is_empty());
+
+            // Clicking an entry row opens the inspector.
+            let (home_rep, _) = run_settled(&ctx, &mut app, w, h, now);
+            let row_pos = find_control(&home_rep, "home:entry:github-pat");
+            let _ = click_at(&ctx, &mut app, w, h, row_pos, now);
+            assert!(app.state.inspector_open);
+            assert_eq!(app.state.selected_entry.as_deref(), Some("github-pat"));
+
+            let (insp_rep, _) = run_settled(&ctx, &mut app, w, h, now);
+            if w >= 920.0 {
+                assert!(
+                    insp_rep.sidebar_rect.is_some(),
+                    "expected right slide-over drawer at {w}x{h}"
+                );
+            } else {
+                assert!(
+                    insp_rep.sidebar_rect.is_none(),
+                    "expected full-screen inspector at {w}x{h}"
+                );
+            }
+
+            // Esc closes inspector back to S1b.
+            let _ = press_key(&ctx, &mut app, w, h, egui::Key::Escape, now);
+            assert!(!app.state.inspector_open);
+        }
+    }
 }
