@@ -293,8 +293,6 @@ pub(crate) fn render_add_entry_dialog(
                     ui.spacing_mut().item_spacing.y = S1;
                     let probe = &mut state.receiver_probe_cache;
                     if let ActiveDialog::AddEntry(ref mut f) = state.active_dialog {
-                        if f.field_errors.receiver.is_some() || f.field_errors.expects.is_some() || !f.receivers.is_empty() { f.delivery_section_open = true; }
-                        if f.field_errors.kind.is_some() || f.field_errors.tags.is_some() || f.field_errors.note.is_some() { f.org_section_open = true; }
                         text_field(ui, p, "Entry name", &mut f.name, "e.g. github-pat", "modal:add:name", take_focus, f.field_errors.name.as_deref(), report);
                         lbl(ui, p, "Secret value");
                         secret_row(ui, p, egui::Id::new("s3_add_secret"), &mut f.secret, &mut f.secret_revealed, "Paste or type secret", "add", f.field_errors.secret.as_deref(), report);
@@ -356,9 +354,6 @@ pub(crate) fn render_update_entry_dialog(
                     ui.spacing_mut().item_spacing.y = S1;
                     let probe = &mut state.receiver_probe_cache;
                     if let ActiveDialog::UpdateEntry(ref mut f) = state.active_dialog {
-                        if f.replace_secret || f.replace_note || f.replace_receiver || f.field_errors.receiver.is_some() || f.field_errors.secret.is_some() || f.field_errors.note.is_some() {
-                            f.delivery_section_open = true;
-                        }
                         text_field(ui, p, "Description", &mut f.description, "Short summary", "modal:update:description", take_focus, f.field_errors.description.as_deref(), report);
                         kind_row(ui, p, &mut f.kind, "update", f.field_errors.kind.as_deref(), report);
                         text_field(ui, p, "Tags (comma-separated)", &mut f.tags_csv, "ci, prod", "modal:update:tags", false, f.field_errors.tags.as_deref(), report);

@@ -108,6 +108,7 @@ fn s3_add_sheet_progressive_disclosure_and_multi_receiver_layout() {
 
     let cmd = sample_receiver_cmd();
     if let ActiveDialog::AddEntry(ref mut f) = app.state.active_dialog {
+        f.delivery_section_open = true;
         f.receivers = vec![
             ReceiverDraft { target: "ci".into(), command: cmd.clone(), tags_csv: "prod".into() },
             ReceiverDraft { target: "cli".into(), command: cmd, tags_csv: String::new() },
@@ -188,4 +189,35 @@ fn s3_edit_sheet_collapses_rotation_keeps_note_blank_and_renders_step2() {
     assert_eq!(rep2.modal_rects.len(), 1);
     assert!(rep2.interactive_rects.iter().any(|(l, _)| l == "modal:update:Update Entry"));
     assert!(rep2.clipped_or_empty_controls.is_empty());
+}
+
+#[test]
+fn s3_section_collapse_persists_after_user_toggle() {
+    let vault = TempVault::new("collapse-persist");
+    let state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
+    let ctx = egui::Context::default();
+    let now = Instant::now();
+
+    app.state.open_add_dialog();
+    if let ActiveDialog::AddEntry(ref mut f) = app.state.active_dialog {
+        f.receivers = vec![ReceiverDraft {
+            target: "ci".into(),
+            command: sample_receiver_cmd(),
+            tags_csv: "prod".into(),
+        }];
+        f.delivery_section_open = true;
+    }
+    let rep_open = run_frame(&ctx, &mut app, 960.0, 680.0, now);
+    assert!(rep_open.interactive_rects.iter().any(|(l, _)| l == "modal:add:recv_target_0"));
+
+    // User collapses the section; subsequent frames must keep it collapsed.
+    if let ActiveDialog::AddEntry(ref mut f) = app.state.active_dialog {
+        f.delivery_section_open = false;
+    }
+    let rep_closed = run_frame(&ctx, &mut app, 960.0, 680.0, now);
+    if let ActiveDialog::AddEntry(ref f) = app.state.active_dialog {
+        assert!(!f.delivery_section_open);
+    }
+    assert!(!rep_closed.interactive_rects.iter().any(|(l, _)| l == "modal:add:recv_target_0"));
 }

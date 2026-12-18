@@ -1938,6 +1938,12 @@ impl VaultUiState {
                 }
                 Err(ref err) => {
                     form.reset_reveal_flags();
+                    if form.field_errors.receiver.is_some() || form.field_errors.expects.is_some() {
+                        form.delivery_section_open = true;
+                    }
+                    if form.field_errors.kind.is_some() || form.field_errors.tags.is_some() || form.field_errors.note.is_some() {
+                        form.org_section_open = true;
+                    }
                     form.error = Some(friendly_error_message(err));
                 }
             }
@@ -2064,6 +2070,9 @@ impl VaultUiState {
                 }
                 Err(ref err) => {
                     form.reset_reveal_flags();
+                    if form.field_errors.receiver.is_some() || form.field_errors.expects.is_some() || form.field_errors.secret.is_some() || form.field_errors.note.is_some() {
+                        form.delivery_section_open = true;
+                    }
                     form.error = Some(friendly_error_message(err));
                 }
             }
