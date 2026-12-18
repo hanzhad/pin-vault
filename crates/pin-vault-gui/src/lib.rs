@@ -10,3 +10,4 @@ pub mod theme;
 pub mod update_check;
 pub mod widgets;
 
+pub mod worker;
