@@ -769,3 +769,59 @@ fn s2b_revealed_secret_shows_verified_receivers_single_clear_and_no_filler() {
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, clear_pos, now);
     assert!(app.state.viewed_secret.is_none());
 }
+
+#[test]
+fn s5_calm_settings_appearance_repin_disabled_on_empty_and_no_wsl_switcher() {
+    let vault = TempVault::new("s5-settings");
+    let now = Instant::now();
+
+    // Empty vault: Change PIN must be disabled and clicking it must not open Repin.
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    state.view = ManagerView::VaultSettings;
+    let mut app = ManagerApp::new_headless(
+        state,
+        Box::new(MockOuter { name: "mock-outer" }),
+        Box::new(MockDeliverer),
+    );
+    let ctx = egui::Context::default();
+    let (empty_rep, empty_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    assert!(empty_rep.clipped_or_empty_controls.is_empty());
+    assert!(has_control(&empty_rep, "settings:Back to vault"));
+    assert!(has_control(&empty_rep, "settings:Reload from disk"));
+    assert!(has_control(&empty_rep, "settings:Change PIN"));
+    assert!(has_control(&empty_rep, "settings:theme:System"));
+    assert!(has_control(&empty_rep, "settings:theme:Light"));
+    assert!(has_control(&empty_rep, "settings:theme:Dark"));
+
+    let text = rendered_text(&ctx, &empty_out);
+    assert!(text.contains("Vault location"), "missing Vault location:\n{text}");
+    assert!(text.contains("Reload from disk"), "missing Reload from disk:\n{text}");
+    assert!(text.contains("Change PIN"), "missing Change PIN:\n{text}");
+    assert!(text.contains("Appearance"), "missing Appearance:\n{text}");
+    for forbidden in ["WSL", "Native", "Encrypted on disk", "Local encrypted vault"] {
+        assert!(!text.contains(forbidden), "forbidden '{forbidden}' in S5:\n{text}");
+    }
+
+    // Clicking disabled Change PIN on empty vault does not open Repin dialog.
+    let pin_pos = find_control(&empty_rep, "settings:Change PIN");
+    let _ = click_at(&ctx, &mut app, 1080.0, 720.0, pin_pos, now);
+    assert!(matches!(app.state.active_dialog, ActiveDialog::None));
+
+    // Appearance toggle switches theme to Dark and Light.
+    let dark_pos = find_control(&empty_rep, "settings:theme:Dark");
+    let _ = click_at(&ctx, &mut app, 1080.0, 720.0, dark_pos, now);
+    assert_eq!(app.state.theme, ThemePreference::Dark);
+
+    // Populated vault: Change PIN opens Repin dialog.
+    seed_entry(vault.path(), "ci-token", "vault-pin-123", b"tok-123");
+    app.state.refresh().unwrap();
+    let (pop_rep, _) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    let pin_pos2 = find_control(&pop_rep, "settings:Change PIN");
+    let _ = click_at(&ctx, &mut app, 1080.0, 720.0, pin_pos2, now);
+    assert!(matches!(app.state.active_dialog, ActiveDialog::Repin { .. }));
+    app.state.close_dialog();
+
+    // Esc returns from Settings to Home.
+    let _ = press_key(&ctx, &mut app, 1080.0, 720.0, egui::Key::Escape, now);
+    assert_eq!(app.state.view, ManagerView::Entries);
+}
