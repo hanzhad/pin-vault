@@ -148,6 +148,13 @@ pub enum UnlockScope {
     ByTag,
 }
 
+/// AEAD-verified receiver entry displayed in the S2b revealed secret panel.
+pub struct VerifiedReceiverDisplay {
+    pub target: String,
+    pub tags: Vec<String>,
+    pub command: Zeroizing<String>,
+}
+
 /// Decrypted secret held in zeroizing memory for the View Secret panel.
 pub struct ViewedSecretState {
     pub entry_name: String,
@@ -157,6 +164,7 @@ pub struct ViewedSecretState {
     pub note: Zeroizing<String>,
     pub receiver_count: usize,
     pub receiver_command: Zeroizing<String>,
+    pub verified_receivers: Vec<VerifiedReceiverDisplay>,
     pub revealed: bool,
     pub expires_at: Instant,
 }
@@ -173,6 +181,15 @@ impl ViewedSecretState {
         note.push_str(rec.note.as_str());
         let receiver_count = rec.receiver_argv.len();
         let receiver_command = Zeroizing::new(format_receiver_argv(&rec.receiver_argv));
+        let verified_receivers = rec
+            .receivers
+            .iter()
+            .map(|r| VerifiedReceiverDisplay {
+                target: r.target.clone(),
+                tags: r.tags.clone(),
+                command: Zeroizing::new(format_receiver_argv(&r.argv)),
+            })
+            .collect();
         Self {
             entry_name,
             format: rec.format,
@@ -181,6 +198,7 @@ impl ViewedSecretState {
             note,
             receiver_count,
             receiver_command,
+            verified_receivers,
             revealed: false,
             expires_at: now + SECRET_AUTO_CLEAR_DURATION,
         }
@@ -199,6 +217,10 @@ impl ViewedSecretState {
         self.secret_utf8 = None;
         self.note.zeroize();
         self.receiver_command.zeroize();
+        for recv in &mut self.verified_receivers {
+            recv.command.zeroize();
+        }
+        self.verified_receivers.clear();
         self.receiver_count = 0;
         self.revealed = false;
     }

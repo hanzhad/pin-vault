@@ -13,9 +13,9 @@ use crate::state::{
 };
 use crate::theme::{
     ThemePalette, BODY_MEDIUM_SIZE, BODY_SIZE, BODY_SMALL_SIZE, CAPTION_SIZE, CONTROL_HEIGHT,
-    CORNER_RADIUS, HEADLINE_SMALL_SIZE, LABEL_SMALL_SIZE, PAGE_TITLE_SIZE, RADIUS_MEDIUM,
-    RADIUS_PILL, RADIUS_SEARCH_PILL, RADIUS_SMALL, SECTION_HEADING_SIZE, SPACE_1, SPACE_2,
-    SPACE_3, SPACE_4, SPACE_6, SPACE_MD, SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE, TITLE_SMALL_SIZE,
+    HEADLINE_SMALL_SIZE, LABEL_SMALL_SIZE, PAGE_TITLE_SIZE, RADIUS_MEDIUM, RADIUS_PILL,
+    RADIUS_SEARCH_PILL, RADIUS_SMALL, SECTION_HEADING_SIZE, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
+    SPACE_6, SPACE_MD, SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE, TITLE_SMALL_SIZE,
 };
 use crate::update_check::launch_updater;
 use crate::widgets::{
@@ -682,7 +682,7 @@ fn render_viewed_secret_card(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     state: &mut VaultUiState,
-    palette: &ThemePalette,
+    p: &ThemePalette,
     now: Instant,
     report: &mut FrameLayoutReport,
 ) {
@@ -690,20 +690,23 @@ fn render_viewed_secret_card(
         return;
     };
 
-    let entry_name = view.entry_name.clone();
     let remaining = view.remaining_secs(now);
     let revealed = view.revealed;
     let secret_len = view.secret_len;
     let can_copy = view.secret_utf8.is_some();
     let note_text = view.note.as_str().to_string();
-    let receiver_cmd = view.receiver_command.as_str().to_string();
+    let verified: Vec<(String, Vec<String>, String)> = view
+        .verified_receivers
+        .iter()
+        .map(|r| (r.target.clone(), r.tags.clone(), r.command.as_str().to_string()))
+        .collect();
     let display_secret = if revealed {
         view.secret_utf8
             .as_ref()
             .map(|s| s.as_str().to_string())
             .unwrap_or_else(|| format!("<binary secret: {secret_len} bytes>"))
     } else {
-        format!("•••••••• ({secret_len} bytes)")
+        format!("•••••••••••• ({secret_len} bytes)")
     };
 
     let mut clear_now = false;
@@ -711,145 +714,148 @@ fn render_viewed_secret_card(
     let mut copy_secret = false;
 
     egui::Frame::NONE
-        .fill(palette.bg_card)
-        .stroke(Stroke::new(1.5_f32, palette.accent_primary))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS as u8))
-        .inner_margin(Margin::same(16))
+        .fill(p.surface_container_low)
+        .stroke(Stroke::new(1.0_f32, p.primary))
+        .corner_radius(CornerRadius::same(RADIUS_SMALL))
+        .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             let max_w = ui.available_width();
             if max_w.is_finite() {
                 ui.set_max_width(max_w);
                 ui.set_min_width(max_w);
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("Active Viewed Secret — {entry_name}"))
-                            .size(SECTION_HEADING_SIZE)
-                            .strong()
-                            .color(palette.text_primary),
-                    )
-                    .wrap(),
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Decrypted secret")
+                        .size(TITLE_SMALL_SIZE)
+                        .strong()
+                        .color(p.on_surface),
                 );
-                let clear_resp = ui.button("Clear Now");
-                report.record_control(ui, "viewed:Clear Now", clear_resp.rect, true);
-                if clear_resp.clicked() {
-                    clear_now = true;
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let clr = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new("Clear now")
+                                .size(BODY_SMALL_SIZE)
+                                .color(p.primary),
+                        )
+                        .frame(false),
+                    );
+                    report.record_control(ui, "viewed:Clear now", clr.rect, true);
+                    if clr.clicked() {
+                        clear_now = true;
+                    }
+                });
             });
 
-            ui.add_space(SPACE_XS);
+            ui.add_space(SPACE_2);
             countdown_bar(
                 ui,
-                palette,
+                p,
                 remaining,
                 SECRET_AUTO_CLEAR_DURATION.as_secs(),
                 &format!("Auto-clears in {remaining}s"),
             );
 
-            ui.add_space(SPACE_SM);
+            ui.add_space(SPACE_2);
             egui::Frame::NONE
-                .fill(palette.bg_input)
-                .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-                .corner_radius(CornerRadius::same(6))
+                .fill(p.surface_container_lowest)
+                .corner_radius(CornerRadius::same(RADIUS_SMALL))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
-                    let max_w = ui.available_width();
-                    if max_w.is_finite() {
-                        ui.set_max_width(max_w);
-                        ui.set_min_width(max_w);
+                    let w = ui.available_width();
+                    if w.is_finite() {
+                        ui.set_max_width(w);
+                        ui.set_min_width(w);
                     }
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(&display_secret)
                                 .monospace()
-                                .color(palette.text_primary),
+                                .color(p.on_surface),
                         )
                         .wrap()
                         .selectable(revealed && can_copy),
                     );
                 });
 
-            ui.add_space(SPACE_SM);
+            ui.add_space(SPACE_2);
             ui.horizontal_wrapped(|ui| {
-                let toggle_label = if revealed { "Hide" } else { "Reveal" };
-                let reveal_resp = ui.button(toggle_label);
-                report.record_control(ui, &format!("viewed:{toggle_label}"), reveal_resp.rect, true);
-                if reveal_resp.clicked() {
+                let lbl = if revealed { "Hide" } else { "Reveal" };
+                let rev = tonal_button(ui, p, lbl, true);
+                report.record_control(ui, &format!("viewed:{lbl}"), rev.rect, true);
+                if rev.clicked() {
                     toggle_reveal = true;
                 }
-
-                let copy_resp = ui.add_enabled(can_copy, egui::Button::new("Copy Secret"));
-                report.record_control(ui, "viewed:Copy Secret", copy_resp.rect, true);
-                if copy_resp.clicked() {
+                let cp = tonal_button(ui, p, "Copy", can_copy);
+                report.record_control(ui, "viewed:Copy", cp.rect, true);
+                if cp.clicked() {
                     copy_secret = true;
                 }
-
-                if let Some(clip_secs) = state.clipboard_remaining_secs(now) {
+                if let Some(secs) = state.clipboard_remaining_secs(now) {
                     badge_pill(
                         ui,
-                        &format!("Clipboard clears in {clip_secs}s"),
-                        palette.info_bg,
-                        palette.info_fg,
+                        &format!("Copied · clipboard clears in {secs}s"),
+                        p.success_container,
+                        p.on_success_container,
                     );
                 }
             });
 
             if !can_copy {
-                ui.add_space(SPACE_XS);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(
-                            "Binary non-UTF-8 secret cannot be copied to the clipboard.",
-                        )
-                        .size(CAPTION_SIZE)
-                        .color(palette.warning),
-                    )
-                    .wrap(),
+                ui.add_space(SPACE_1);
+                ui.label(
+                    egui::RichText::new("Binary secret cannot be copied")
+                        .size(BODY_SMALL_SIZE)
+                        .color(p.warning),
                 );
             }
 
             if !note_text.is_empty() {
-                ui.add_space(SPACE_SM);
+                ui.add_space(SPACE_3);
                 ui.label(
-                    egui::RichText::new("Decrypted Note")
-                        .size(CAPTION_SIZE)
+                    egui::RichText::new("Encrypted note")
+                        .size(BODY_SMALL_SIZE)
                         .strong()
-                        .color(palette.text_secondary),
+                        .color(p.on_surface_variant),
                 );
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(&note_text)
-                            .size(BODY_SIZE)
-                            .color(palette.text_primary),
+                            .size(BODY_SMALL_SIZE)
+                            .color(p.on_surface),
                     )
                     .wrap(),
                 );
             }
 
-            ui.add_space(SPACE_SM);
+            ui.add_space(SPACE_3);
             ui.label(
-                egui::RichText::new("AEAD-Verified Receiver Command (.bin)")
-                    .size(CAPTION_SIZE)
+                egui::RichText::new("Verified receivers")
+                    .size(BODY_SMALL_SIZE)
                     .strong()
-                    .color(palette.text_secondary),
+                    .color(p.on_surface_variant),
             );
-            if receiver_cmd.is_empty() {
+            if verified.is_empty() {
                 ui.label(
                     egui::RichText::new("None (secret only)")
-                        .size(BODY_SIZE)
-                        .color(palette.text_muted),
+                        .size(BODY_SMALL_SIZE)
+                        .color(p.on_surface_muted),
                 );
             } else {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&receiver_cmd)
-                            .monospace()
-                            .color(palette.text_primary),
-                    )
-                    .wrap()
-                    .selectable(true),
-                );
+                for (target, tags, cmd) in &verified {
+                    ui.horizontal_wrapped(|ui| {
+                        let t = if target.is_empty() { "(default)" } else { target.as_str() };
+                        ui.label(egui::RichText::new(t).size(BODY_SMALL_SIZE).strong().color(p.on_surface));
+                        for tag in tags {
+                            badge_pill(ui, tag, p.surface_container, p.on_surface_muted);
+                        }
+                    });
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(cmd).monospace().size(BODY_SMALL_SIZE).color(p.on_surface_variant))
+                            .wrap()
+                            .selectable(true),
+                    );
+                }
             }
         });
 
