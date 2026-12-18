@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use rand::rngs::OsRng;
 use rand::RngCore;
 
-use crate::crypto::{decrypt_v4, encrypt_v4};
+use crate::crypto::{decrypt_v4, encrypt_v4, encrypt_v4_receivers};
 use crate::delivery::format_receiver_argv;
 use crate::error::CoreError;
-use crate::memory::{DecryptedRecord, PinBuffer, SecretBytes};
-use crate::meta::{validate_entry_name, EntryFormat, EntryMetadata, MetaStore};
+use crate::memory::{validate_receivers, DecryptedRecord, PinBuffer, ReceiverSpec, SecretBytes};
+use crate::meta::{
+    validate_entry_name, EntryFormat, EntryMetadata, MetaStore, ReceiverMetadata,
+};
 use crate::outer::OuterLayer;
 
 #[cfg(feature = "test-seams")]
@@ -257,6 +259,46 @@ pub fn encrypt_and_store_entry(
     let has_receiver = !receiver_argv.is_empty();
     stored_meta.receiver_present = Some(has_receiver);
     stored_meta.receiver_command = has_receiver.then(|| format_receiver_argv(receiver_argv));
+    stored_meta.receivers.clear();
+    store_entry(vault_dir, name, &wrapped, &stored_meta)
+}
+
+fn receivers_to_metadata(receivers: &[ReceiverSpec]) -> Vec<ReceiverMetadata> {
+    receivers
+        .iter()
+        .map(|r| ReceiverMetadata {
+            target: r.target.clone(),
+            command: format_receiver_argv(&r.argv),
+            tags: r.tags.clone(),
+        })
+        .collect()
+}
+
+/// Encrypt a multi-receiver entry as `pin-vault4` v2, wrap with `outer`, and store atomically.
+#[allow(clippy::too_many_arguments)]
+pub fn encrypt_and_store_entry_receivers(
+    vault_dir: &Path,
+    name: &str,
+    pin: &PinBuffer,
+    receivers: &[ReceiverSpec],
+    secret: &SecretBytes,
+    note: &str,
+    meta: &EntryMetadata,
+    outer: &dyn OuterLayer,
+) -> Result<(), CoreError> {
+    validate_receivers(receivers)?;
+    let envelope = encrypt_v4_receivers(name, pin, receivers, secret, note)?;
+    let wrapped = outer.wrap(&envelope)?;
+    let mut stored_meta = meta.clone();
+    let has_receiver = !receivers.is_empty();
+    stored_meta.receiver_present = Some(has_receiver);
+    stored_meta.receiver_command = receivers.first().map(|r| format_receiver_argv(&r.argv));
+    if let Some(first) = receivers.first() {
+        if !first.target.is_empty() {
+            stored_meta.receiver_target = Some(first.target.clone());
+        }
+    }
+    stored_meta.receivers = receivers_to_metadata(receivers);
     store_entry(vault_dir, name, &wrapped, &stored_meta)
 }
 
@@ -345,9 +387,18 @@ struct StagedEntry {
     renamed: bool,
 }
 
-fn preserved_v2_meta(vault_dir: &Path, name: &str, receiver_argv: &[String]) -> EntryMetadata {
-    let receiver_present = !receiver_argv.is_empty();
-    let receiver_command = receiver_present.then(|| format_receiver_argv(receiver_argv));
+fn record_uses_payload_v2(rec: &DecryptedRecord) -> bool {
+    rec.receivers.len() > 1
+        || rec.receivers.iter().any(|r| !r.target.is_empty() || !r.tags.is_empty())
+}
+
+fn preserved_v2_meta(vault_dir: &Path, name: &str, rec: &DecryptedRecord, use_v2: bool) -> EntryMetadata {
+    let receiver_present = !rec.receiver_argv.is_empty();
+    let receiver_command = receiver_present.then(|| format_receiver_argv(&rec.receiver_argv));
+    let receivers = if use_v2 { receivers_to_metadata(&rec.receivers) } else { Vec::new() };
+    let target = use_v2
+        .then(|| rec.receivers.first().filter(|r| !r.target.is_empty()).map(|r| r.target.clone()))
+        .flatten();
     if let Some(existing) = MetaStore::read_entry_meta(vault_dir, name) {
         EntryMetadata {
             schema: 2,
@@ -358,7 +409,8 @@ fn preserved_v2_meta(vault_dir: &Path, name: &str, receiver_argv: &[String]) -> 
             description: existing.description,
             tags: existing.tags,
             expects: existing.expects,
-            receiver_target: existing.receiver_target,
+            receiver_target: target.or(existing.receiver_target),
+            receivers,
         }
     } else {
         EntryMetadata {
@@ -370,7 +422,8 @@ fn preserved_v2_meta(vault_dir: &Path, name: &str, receiver_argv: &[String]) -> 
             description: None,
             tags: Vec::new(),
             expects: None,
-            receiver_target: None,
+            receiver_target: target,
+            receivers,
         }
     }
 }
@@ -421,15 +474,26 @@ fn atomic_batch_rewrite(
 
     // Step 3: Stage all new .bin.tmp and .meta.tmp files with sync_all.
     for (idx, (name, rec)) in targets.iter().enumerate() {
-        let envelope = encrypt_v4(
-            name,
-            verify_pin,
-            &rec.receiver_argv,
-            &rec.secret,
-            rec.note.as_str(),
-        )?;
+        let use_v2 = record_uses_payload_v2(rec);
+        let envelope = if use_v2 {
+            encrypt_v4_receivers(
+                name,
+                verify_pin,
+                &rec.receivers,
+                &rec.secret,
+                rec.note.as_str(),
+            )?
+        } else {
+            encrypt_v4(
+                name,
+                verify_pin,
+                &rec.receiver_argv,
+                &rec.secret,
+                rec.note.as_str(),
+            )?
+        };
         let wrapped = outer.wrap(&envelope)?;
-        let meta = preserved_v2_meta(vault_dir, name, &rec.receiver_argv);
+        let meta = preserved_v2_meta(vault_dir, name, rec, use_v2);
         let meta_bytes = meta.to_json_bytes()?;
 
         let rnd = random_suffix();

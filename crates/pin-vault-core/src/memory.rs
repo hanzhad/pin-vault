@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::Read;
 
@@ -6,13 +7,19 @@ use base64::Engine;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::CoreError;
-use crate::meta::EntryFormat;
+use crate::meta::{normalize_tags, validate_tag, EntryFormat};
 
 /// Maximum secret payload size in bytes (64 KiB).
 pub const MAX_SECRET_BYTES: usize = 65_536;
 
 /// Maximum PIN byte length accepted by bounded readers.
 pub const MAX_PIN_BYTES: usize = 4_096;
+
+/// Maximum number of receivers allowed per entry.
+pub const MAX_RECEIVERS: usize = 256;
+
+/// Maximum byte length of a receiver target label.
+pub const MAX_RECEIVER_TARGET_BYTES: usize = 128;
 
 /// Zeroizing buffer for a user PIN.
 #[derive(Clone)]
@@ -160,10 +167,75 @@ impl fmt::Debug for SecretBytes {
     }
 }
 
+/// Authenticated receiver specification stored inside an encrypted entry.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReceiverSpec {
+    pub target: String,
+    pub argv: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+fn validate_receiver_fields(target: &str, argv: &[String]) -> Result<(), CoreError> {
+    if argv.is_empty() || argv[0].is_empty() {
+        return Err(CoreError::InvalidInput("receiver argv must contain a non-empty program".into()));
+    }
+    if target.contains('\n') || target.contains('\r') || target.len() > MAX_RECEIVER_TARGET_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "receiver target must be a single line up to {MAX_RECEIVER_TARGET_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+impl ReceiverSpec {
+    /// Validate and construct a receiver specification with normalized tags.
+    pub fn new(target: String, argv: Vec<String>, tags: Vec<String>) -> Result<Self, CoreError> {
+        validate_receiver_fields(&target, &argv)?;
+        let tags = normalize_tags(tags)?;
+        Ok(Self { target, argv, tags })
+    }
+}
+
+impl Drop for ReceiverSpec {
+    fn drop(&mut self) {
+        self.target.zeroize();
+        self.argv.iter_mut().for_each(Zeroize::zeroize);
+        self.tags.iter_mut().for_each(Zeroize::zeroize);
+    }
+}
+
+impl fmt::Debug for ReceiverSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// Validate a slice of receivers for count, per-item rules, and target uniqueness.
+pub fn validate_receivers(receivers: &[ReceiverSpec]) -> Result<(), CoreError> {
+    if receivers.len() > MAX_RECEIVERS {
+        return Err(CoreError::InvalidInput(format!("receiver count exceeds {MAX_RECEIVERS}")));
+    }
+    let multi = receivers.len() > 1;
+    let mut seen = BTreeSet::new();
+    for recv in receivers {
+        validate_receiver_fields(&recv.target, &recv.argv)?;
+        for tag in &recv.tags {
+            validate_tag(tag)?;
+        }
+        if multi && (recv.target.is_empty() || !seen.insert(recv.target.as_str())) {
+            return Err(CoreError::InvalidInput(
+                "multi-receiver entries require unique non-empty targets".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// AEAD-verified entry payload held in memory.
 pub struct DecryptedRecord {
     pub format: EntryFormat,
     pub receiver_argv: Vec<String>,
+    pub receivers: Vec<ReceiverSpec>,
     pub secret: SecretBytes,
     pub note: Zeroizing<String>,
 }
@@ -175,9 +247,39 @@ impl DecryptedRecord {
         secret: SecretBytes,
         note: Zeroizing<String>,
     ) -> Self {
+        let receivers = if receiver_argv.is_empty() {
+            Vec::new()
+        } else {
+            vec![ReceiverSpec {
+                target: String::new(),
+                argv: receiver_argv.clone(),
+                tags: Vec::new(),
+            }]
+        };
         Self {
             format,
             receiver_argv,
+            receivers,
+            secret,
+            note,
+        }
+    }
+
+    /// Build a decrypted record from validated multi-receiver specs.
+    pub fn with_receivers(
+        format: EntryFormat,
+        receivers: Vec<ReceiverSpec>,
+        secret: SecretBytes,
+        note: Zeroizing<String>,
+    ) -> Self {
+        let receiver_argv = receivers
+            .first()
+            .map(|r| r.argv.clone())
+            .unwrap_or_default();
+        Self {
+            format,
+            receiver_argv,
+            receivers,
             secret,
             note,
         }

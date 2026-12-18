@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::error::CoreError;
-use crate::memory::SecretBytes;
+use crate::memory::{ReceiverSpec, SecretBytes};
 
 /// Tokenize a Unix `--receiver` command string using POSIX quote and escape rules.
 pub fn tokenize_receiver_unix(cmd: &str) -> Result<Vec<String>, CoreError> {
@@ -391,6 +391,57 @@ pub fn deliver_secret(
         });
     }
     Ok(())
+}
+
+/// Delivery outcome for one receiver target.
+#[derive(Debug)]
+pub struct ReceiverDeliveryResult {
+    pub target: String,
+    pub result: Result<(), CoreError>,
+}
+
+/// Filter receivers by optional target names and tag names (entry tags union receiver tags).
+pub fn filter_receivers<'a>(
+    receivers: &'a [ReceiverSpec],
+    entry_tags: &[String],
+    targets: &[String],
+    tags: &[String],
+) -> Vec<&'a ReceiverSpec> {
+    receivers
+        .iter()
+        .filter(|recv| {
+            let target_ok = targets.is_empty() || targets.iter().any(|t| t == &recv.target);
+            let tag_ok = tags.is_empty()
+                || tags.iter().any(|tag| {
+                    entry_tags.iter().any(|et| et == tag)
+                        || recv.tags.iter().any(|rt| rt == tag)
+                });
+            target_ok && tag_ok
+        })
+        .collect()
+}
+
+/// Deliver `secret` to every receiver in `receivers`, continuing after failures.
+pub fn deliver_to_receivers(
+    entry_name: &str,
+    receivers: &[ReceiverSpec],
+    secret: &SecretBytes,
+) -> Vec<ReceiverDeliveryResult> {
+    receivers
+        .iter()
+        .map(|recv| {
+            let label = if recv.target.is_empty() {
+                entry_name.to_string()
+            } else {
+                format!("{entry_name} ({})", recv.target)
+            };
+            let result = deliver_secret(&label, &recv.argv, secret);
+            ReceiverDeliveryResult {
+                target: recv.target.clone(),
+                result,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
