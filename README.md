@@ -65,14 +65,20 @@ python3 scripts/install.py
 python3 scripts/install.py --check
 ```
 
-On macOS, extract the `.tar.gz` archive and copy `PinVault.app` to `/Applications`:
+On macOS, extract the `.tar.gz` archive and install `PinVault.app` and `pin-vault` without `sudo`:
 
 ```sh
-cp -R PinVault.app /Applications/
-install -m 0755 pin-vault /usr/local/bin/pin-vault
+tar -xzf pin-vault-<version>-<arch>-apple-darwin.tar.gz
+cd pin-vault-<version>-<arch>-apple-darwin
+mkdir -p ~/Applications ~/.local/bin
+rm -rf ~/Applications/PinVault.app
+cp -R PinVault.app ~/Applications/
+install -m 0755 pin-vault ~/.local/bin/pin-vault
+xattr -dr com.apple.quarantine ~/Applications/PinVault.app ~/.local/bin/pin-vault
 ```
 
-Launch `PinVault` from Applications or Spotlight, and run `pin-vault` from the terminal.
+Add `~/.local/bin` to your shell `PATH` if it is not already present.
+Launch `PinVault` from `~/Applications` or Spotlight, and run `pin-vault` from the terminal.
 
 ### Build from Source
 

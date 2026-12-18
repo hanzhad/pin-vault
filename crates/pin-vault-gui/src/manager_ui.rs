@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Shadow, Stroke};
 use pin_vault_core::meta::VaultEntryInfo;
 use pin_vault_core::OuterLayer;
 
@@ -12,15 +12,16 @@ use crate::state::{
     VaultUiState, SECRET_AUTO_CLEAR_DURATION,
 };
 use crate::theme::{
-    ThemePalette, BODY_MEDIUM_SIZE, BODY_SIZE, BODY_SMALL_SIZE, CONTROL_HEIGHT,
+    ThemePalette, BODY_MEDIUM_SIZE, BODY_SIZE, BODY_SMALL_SIZE,
     HEADLINE_SMALL_SIZE, LABEL_SMALL_SIZE, RADIUS_MEDIUM, RADIUS_PILL, RADIUS_SEARCH_PILL,
     RADIUS_SMALL, SECTION_HEADING_SIZE, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_MD,
     SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE, TITLE_SMALL_SIZE,
 };
-use crate::update_check::launch_updater;
+use crate::update_check::{current_app_version, launch_updater};
 use crate::widgets::{
-    badge_pill, countdown_bar, filled_button, filter_chip, section_card, status_badge,
-    tonal_button, warning_alert, StatusTone,
+    back_tonal_button, badge_pill, countdown_bar, filled_button, filter_chip, icon_button,
+    paint_chevron, paint_close_x, paint_entry_avatar_glyph, paint_more_dots, section_card,
+    status_badge, tonal_button, warning_alert, StatusTone,
 };
 
 const MAX_VISIBLE_FILTER_TAGS: usize = 5;
@@ -61,26 +62,28 @@ fn render_header_actions(
         return;
     }
 
-    if !state.entries.is_empty() {
-        let add_resp = tonal_button(ui, palette, "+ Add", true);
-        report.record_control(ui, "header:+ Add", add_resp.rect, false);
-        if add_resp.clicked() {
-            state.open_add_dialog();
-            *dialog_focus_armed = true;
-        }
+    // Inside right_to_left layout, widgets added first appear on the far right:
+    // visual left-to-right order is [+ Add] [Unlock all] [Settings].
+    let settings_resp = settings_icon_button(ui, palette);
+    report.record_control(ui, "header:Settings", settings_resp.rect, false);
+    if settings_resp.clicked() {
+        state.view = ManagerView::VaultSettings;
+    }
 
+    if !state.entries.is_empty() {
         let unlock_resp = filled_button(ui, palette, "Unlock all", true);
         report.record_control(ui, "header:Unlock all", unlock_resp.rect, false);
         if unlock_resp.clicked() {
             state.open_unlock_dialog(UnlockScope::All);
             *dialog_focus_armed = true;
         }
-    }
 
-    let settings_resp = settings_icon_button(ui, palette);
-    report.record_control(ui, "header:Settings", settings_resp.rect, false);
-    if settings_resp.clicked() {
-        state.view = ManagerView::VaultSettings;
+        let add_resp = tonal_button(ui, palette, "+ Add", true);
+        report.record_control(ui, "header:+ Add", add_resp.rect, false);
+        if add_resp.clicked() {
+            state.open_add_dialog();
+            *dialog_focus_armed = true;
+        }
     }
 }
 
@@ -106,18 +109,16 @@ fn render_header_bar(
             ui.horizontal(|ui| {
                 render_header_left(ui, palette);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width().max(1.0), CONTROL_HEIGHT),
+                    egui::vec2(ui.available_width().max(1.0), 40.0),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        ui.horizontal(|ui| {
-                            render_header_actions(
-                                ui,
-                                state,
-                                palette,
-                                dialog_focus_armed,
-                                report,
-                            );
-                        });
+                        render_header_actions(
+                            ui,
+                            state,
+                            palette,
+                            dialog_focus_armed,
+                            report,
+                        );
                     },
                 );
             });
@@ -162,7 +163,13 @@ fn render_update_banner_panel(
                 egui::vec2(panel_w, 24.0),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    let dismiss_resp = ui.small_button("x");
+                    let dismiss_resp = icon_button(
+                        ui,
+                        24.0,
+                        Color32::TRANSPARENT,
+                        palette.surface_container_high,
+                        |painter, c| paint_close_x(painter, c, 12.0, palette.info_fg),
+                    );
                     report.record_control(ui, "update_banner:x", dismiss_resp.rect, false);
                     if dismiss_resp.clicked() {
                         dismiss = true;
@@ -199,82 +206,50 @@ fn render_update_banner_panel(
     }
 }
 
-fn render_status_banner_panel(
+fn render_status_toast(
     ctx: &egui::Context,
     state: &mut VaultUiState,
     palette: &ThemePalette,
     report: &mut FrameLayoutReport,
 ) {
-    let Some(banner) = state.status_banner.clone() else {
-        return;
+    let Some(banner) = state.status_banner.clone() else { return; };
+    let (bg, stroke, fg, dot_color, hover_bg) = match banner.kind {
+        BannerKind::Error => (palette.error_container, Stroke::new(1.0_f32, palette.error), palette.on_error_container, palette.error, palette.surface_container_high),
+        BannerKind::Success | BannerKind::Info if palette.is_dark => {
+            let dot = if banner.kind == BannerKind::Success { palette.success } else { palette.primary };
+            (palette.surface_container_high, Stroke::new(1.0_f32, palette.outline_variant), palette.on_surface, dot, palette.surface_container_highest)
+        }
+        BannerKind::Success | BannerKind::Info => {
+            let dot = if banner.kind == BannerKind::Success { Color32::from_rgb(0x6D, 0xD5, 0x8C) } else { Color32::from_rgb(0xA8, 0xC7, 0xFA) };
+            (Color32::from_rgb(0x2F, 0x30, 0x33), Stroke::NONE, Color32::from_rgb(0xF2, 0xF2, 0xF2), dot, Color32::from_rgb(0x45, 0x47, 0x4B))
+        }
     };
-
-    let (bg, border, fg, prefix) = match banner.kind {
-        BannerKind::Info => (palette.info_bg, palette.info, palette.info_fg, "Info"),
-        BannerKind::Success => (
-            palette.success_bg,
-            palette.success,
-            palette.success_fg,
-            "Success",
-        ),
-        BannerKind::Error => (palette.danger_bg, palette.danger, palette.danger_fg, "Error"),
-    };
-
-    let frame = egui::Frame::NONE
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, border))
-        .inner_margin(Margin::symmetric(12, 5));
-
+    let shadow = if palette.is_dark { Shadow::NONE } else { Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(48) } };
+    let screen = ctx.screen_rect();
+    let max_w = (screen.width() - 32.0).clamp(220.0, 460.0);
     let mut dismiss = false;
-    let resp = egui::TopBottomPanel::top("manager_status")
-        .frame(frame)
+
+    egui::Area::new(egui::Id::new("manager_status_toast"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -20.0))
+        .constrain_to(screen)
         .show(ctx, |ui| {
-            let panel_w = (ctx.screen_rect().width() - 28.0).max(160.0);
-            ui.set_max_width(panel_w);
-            ui.vertical(|ui| {
-                ui.set_max_width(panel_w);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(panel_w, 24.0),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        let dismiss_resp = ui.small_button("Dismiss");
-                        report.record_control(ui, "banner:Dismiss", dismiss_resp.rect, false);
-                        if dismiss_resp.clicked() {
-                            dismiss = true;
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(format!("{prefix}:"))
-                                    .size(BODY_SIZE)
-                                    .strong()
-                                    .color(fg),
-                            );
-                        });
-                    },
-                );
-                egui::ScrollArea::vertical()
-                    .id_salt("status_banner_scroll")
-                    .max_height(48.0)
-                    .min_scrolled_height(18.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_max_width((panel_w - 14.0).max(120.0));
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&banner.message)
-                                    .size(BODY_SIZE)
-                                    .color(fg),
-                            )
-                            .wrap_mode(egui::TextWrapMode::Wrap),
-                        );
-                    });
+            egui::Frame::NONE.fill(bg).stroke(stroke).shadow(shadow).corner_radius(CornerRadius::same(RADIUS_SMALL)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                ui.set_max_width(max_w);
+                ui.horizontal(|ui| {
+                    let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot_rect.center(), 4.0, dot_color);
+                    ui.add_space(SPACE_1);
+                    ui.add(egui::Label::new(egui::RichText::new(&banner.message).size(BODY_SIZE).color(fg)).wrap_mode(egui::TextWrapMode::Wrap));
+                    ui.add_space(SPACE_2);
+                    let dismiss_resp = icon_button(ui, 24.0, Color32::TRANSPARENT, hover_bg, |painter, c| paint_close_x(painter, c, 12.0, fg));
+                    report.record_control(ui, "banner:Dismiss", dismiss_resp.rect, false);
+                    if dismiss_resp.clicked() { dismiss = true; }
+                });
             });
         });
 
-    report.record_panel("manager_status", resp.response.rect);
-    if dismiss {
-        state.status_banner = None;
-    }
+    if dismiss { state.status_banner = None; }
 }
 
 fn render_onboarding_view(
@@ -375,8 +350,10 @@ fn render_home_entry_row(
     report: &mut FrameLayoutReport,
 ) -> bool {
     let fill = if selected { p.primary_container } else { Color32::TRANSPARENT };
+    let has_receiver = entry.receiver_present == Some(true) || !entry.receivers.is_empty();
     let row = egui::Frame::NONE
         .fill(fill)
+        .corner_radius(CornerRadius::same(RADIUS_MEDIUM))
         .inner_margin(Margin::symmetric(16, 10))
         .show(ui, |ui| {
             let w = ui.available_width();
@@ -385,17 +362,23 @@ fn render_home_entry_row(
                 let (av, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
                 let (bg, fg) = if selected { (p.primary, p.on_primary) } else { (p.surface_container, p.on_surface_variant) };
                 ui.painter().circle_filled(av.center(), 16.0, bg);
-                let g = if entry.receiver_present == Some(true) || !entry.receivers.is_empty() { ">" } else { "*" };
-                ui.painter().text(av.center(), egui::Align2::CENTER_CENTER, g, egui::FontId::monospace(14.0), fg);
+                paint_entry_avatar_glyph(ui.painter(), av.center(), has_receiver, fg);
                 ui.add_space(SPACE_3);
                 ui.vertical(|ui| {
                     let (tc, sc) = if selected { (p.on_primary_container, p.on_primary_container) } else { (p.on_surface, p.on_surface_variant) };
                     ui.add(egui::Label::new(egui::RichText::new(&entry.name).size(TITLE_SMALL_SIZE).strong().color(tc)).truncate());
-                    let sub = entry.description.as_deref().or(entry.kind.as_deref()).unwrap_or("No description");
+                    let sub = if let Some(desc) = entry.description.as_deref().filter(|s| !s.trim().is_empty()) {
+                        desc.to_string()
+                    } else if let Some(recv) = receiver_summary_label(entry) {
+                        format!("Delivers via {recv}")
+                    } else {
+                        "Secret only".to_string()
+                    };
                     ui.add(egui::Label::new(egui::RichText::new(sub).size(BODY_SMALL_SIZE).color(sc)).truncate());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("›").size(TITLE_MEDIUM_SIZE).color(p.on_surface_muted));
+                    let (chev_rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                    paint_chevron(ui.painter(), chev_rect.center(), 11.0, false, p.on_surface_muted);
                     ui.add_space(SPACE_1);
                     let mut n = 0usize;
                     if let Some(s) = receiver_summary_label(entry) {
@@ -454,7 +437,13 @@ fn render_home_list(
                         ui.set_min_width(ui.available_width());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !state.search_text.is_empty() {
-                                let clr = ui.add(egui::Button::new("×").frame(false));
+                                let clr = icon_button(
+                                    ui,
+                                    24.0,
+                                    Color32::TRANSPARENT,
+                                    p.surface_container_high,
+                                    |painter, c| paint_close_x(painter, c, 12.0, p.on_surface_variant),
+                                );
                                 report.record_control(ui, "home:clear_search", clr.rect, true);
                                 if clr.clicked() { state.search_text.clear(); }
                             }
@@ -508,7 +497,15 @@ fn render_home_list(
 
                     ui.add_space(SPACE_4);
                     let filtered: Vec<VaultEntryInfo> = state.filtered_entries().into_iter().cloned().collect();
-                    let list_frame = egui::Frame::NONE.fill(p.surface_container_lowest).corner_radius(CornerRadius::same(RADIUS_MEDIUM));
+                    let list_stroke = if p.is_dark {
+                        Stroke::NONE
+                    } else {
+                        Stroke::new(1.0_f32, p.outline_variant)
+                    };
+                    let list_frame = egui::Frame::NONE
+                        .fill(p.surface_container_lowest)
+                        .stroke(list_stroke)
+                        .corner_radius(CornerRadius::same(RADIUS_MEDIUM));
                     if filtered.is_empty() {
                         list_frame.inner_margin(Margin::same(24)).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
@@ -565,13 +562,17 @@ fn render_entry_hero_card(
             .wrap(),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let close_label = if as_drawer { "×" } else { "← Back" };
-            let close = ui.add(
-                egui::Button::new(egui::RichText::new(close_label).color(p.on_surface_variant))
-                    .fill(p.surface_container)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(RADIUS_PILL)),
-            );
+            let close = if as_drawer {
+                icon_button(
+                    ui,
+                    32.0,
+                    p.surface_container,
+                    p.surface_container_high,
+                    |painter, c| paint_close_x(painter, c, 14.0, p.on_surface_variant),
+                )
+            } else {
+                back_tonal_button(ui, p, "Back")
+            };
             report.record_control(ui, "inspector:close", close.rect, true);
             if close.clicked() {
                 state.inspector_open = false;
@@ -646,15 +647,31 @@ fn render_entry_hero_card(
             }
         }
 
-        let more = ui.menu_button(
-            egui::RichText::new("More ⋮").color(p.on_surface_variant),
+        let more_popup_id = ui.make_persistent_id(("inspector_more_menu", &info.name));
+        let more_btn = icon_button(
+            ui,
+            36.0,
+            p.surface_container,
+            p.surface_container_high,
+            |painter, c| paint_more_dots(painter, c, p.on_surface_variant),
+        );
+        if more_btn.clicked() {
+            ui.memory_mut(|mem| mem.toggle_popup(more_popup_id));
+        }
+        report.record_control(ui, "detail:more", more_btn.rect, true);
+        egui::popup_below_widget(
+            ui,
+            more_popup_id,
+            &more_btn,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
+                ui.set_min_width(140.0);
                 let edit = ui.button("Edit");
                 report.record_control(ui, "menu:Edit", edit.rect, false);
                 if edit.clicked() {
                     state.open_update_dialog();
                     *dialog_focus_armed = true;
-                    ui.close_menu();
+                    ui.memory_mut(|mem| mem.close_popup());
                 }
                 if info.receiver_present == Some(false) {
                     let verify = ui.button("Verify & unlock");
@@ -662,7 +679,7 @@ fn render_entry_hero_card(
                     if verify.clicked() {
                         state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
                         *dialog_focus_armed = true;
-                        ui.close_menu();
+                        ui.memory_mut(|mem| mem.close_popup());
                     }
                 }
                 let del = ui.button(egui::RichText::new("Delete").color(p.error));
@@ -670,11 +687,10 @@ fn render_entry_hero_card(
                 if del.clicked() {
                     state.open_remove_dialog();
                     *dialog_focus_armed = true;
-                    ui.close_menu();
+                    ui.memory_mut(|mem| mem.close_popup());
                 }
             },
         );
-        report.record_control(ui, "detail:more", more.response.rect, true);
     });
 }
 
@@ -963,18 +979,22 @@ fn render_metadata_card(ui: &mut egui::Ui, info: &VaultEntryInfo, p: &ThemePalet
                 .color(p.on_surface),
         );
         ui.add_space(SPACE_2);
-        if let Some(ref kind) = info.kind {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Kind").size(BODY_SMALL_SIZE).color(p.on_surface_muted));
-                ui.label(egui::RichText::new(kind).size(BODY_SMALL_SIZE).color(p.on_surface));
+        egui::Frame::NONE.fill(p.surface_container_low).corner_radius(CornerRadius::same(RADIUS_SMALL)).inner_margin(Margin::same(12)).show(ui, |ui| {
+            let w = ui.available_width();
+            if w.is_finite() { ui.set_min_width(w); ui.set_max_width(w); }
+            egui::Grid::new(("entry_details_grid", &info.name)).num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                if let Some(ref kind) = info.kind {
+                    ui.label(egui::RichText::new("Kind").size(BODY_SMALL_SIZE).color(p.on_surface_muted));
+                    ui.label(egui::RichText::new(kind).size(BODY_SMALL_SIZE).color(p.on_surface));
+                    ui.end_row();
+                }
+                if !info.tags.is_empty() {
+                    ui.label(egui::RichText::new("Tags").size(BODY_SMALL_SIZE).color(p.on_surface_muted));
+                    ui.add(egui::Label::new(egui::RichText::new(info.tags.join(", ")).size(BODY_SMALL_SIZE).color(p.on_surface)).wrap());
+                    ui.end_row();
+                }
             });
-        }
-        if !info.tags.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Tags").size(BODY_SMALL_SIZE).color(p.on_surface_muted));
-                ui.label(egui::RichText::new(info.tags.join(", ")).size(BODY_SMALL_SIZE).color(p.on_surface));
-            });
-        }
+        });
     }
     deliver_target
 }
@@ -1121,8 +1141,14 @@ fn render_entries_detail(
 }
 
 fn settings_group(ui: &mut egui::Ui, p: &ThemePalette, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    let stroke = if p.is_dark {
+        Stroke::NONE
+    } else {
+        Stroke::new(1.0_f32, p.outline_variant)
+    };
     egui::Frame::NONE
         .fill(p.surface_container_lowest)
+        .stroke(stroke)
         .corner_radius(CornerRadius::same(RADIUS_MEDIUM))
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
@@ -1156,7 +1182,7 @@ fn render_vault_settings_view(
                     ui.set_min_width(col_w);
 
                     ui.horizontal(|ui| {
-                        let back = tonal_button(ui, p, "← Back to vault", true);
+                        let back = back_tonal_button(ui, p, "Back to vault");
                         report.record_control(ui, "settings:Back to vault", back.rect, true);
                         if back.clicked() { state.view = ManagerView::Entries; }
                         ui.add_space(SPACE_2);
@@ -1242,7 +1268,7 @@ fn render_vault_settings_view(
                         });
                         ui.add_space(SPACE_3);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(format!("Version v{}", env!("CARGO_PKG_VERSION"))).size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+                            ui.label(egui::RichText::new(format!("Version v{}", current_app_version())).size(BODY_SMALL_SIZE).color(p.on_surface_variant));
                             if let Some(ref ver) = state.available_update {
                                 let upd = tonal_button(ui, p, &format!("Update to v{ver}"), true);
                                 report.record_control(ui, "settings:Update", upd.rect, true);
@@ -1310,7 +1336,6 @@ pub fn render_manager_view(
 
     render_header_bar(ctx, state, palette, dialog_focus_armed, report);
     render_update_banner_panel(ctx, state, palette, report);
-    render_status_banner_panel(ctx, state, palette, report);
 
     match state.view {
         ManagerView::VaultSettings => {
@@ -1347,4 +1372,6 @@ pub fn render_manager_view(
             }
         }
     }
+
+    render_status_toast(ctx, state, palette, report);
 }

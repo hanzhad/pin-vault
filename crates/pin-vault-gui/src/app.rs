@@ -12,7 +12,7 @@ use crate::state::{
     CoreSecretDeliverer, LogonState, PinPromptState, ReceiverPreset, SecretDeliverer,
     ThemePreference, VaultUiState,
 };
-use crate::theme::apply_theme;
+use crate::theme::{apply_theme, configure_system_fonts};
 pub use crate::widgets::clear_egui_sensitive_memory;
 
 const RECT_TOLERANCE: f32 = 0.5;
@@ -167,6 +167,7 @@ impl ManagerApp {
         mut state: VaultUiState,
         exit_code: Arc<Mutex<i32>>,
     ) -> Self {
+        configure_system_fonts(&cc.egui_ctx);
         state.start_background_update_check();
         state.set_async_outer(Arc::new(DefaultOuterLayer));
         Self {
@@ -308,6 +309,7 @@ impl PromptPinApp {
         state: PinPromptState,
         exit_code: Arc<Mutex<i32>>,
     ) -> Self {
+        configure_system_fonts(&cc.egui_ctx);
         Self {
             state,
             egui_ctx: Some(cc.egui_ctx.clone()),
@@ -398,6 +400,7 @@ impl LogonUnlockApp {
         mut state: LogonState,
         exit_code: Arc<Mutex<i32>>,
     ) -> Self {
+        configure_system_fonts(&cc.egui_ctx);
         state.set_async_outer(Arc::new(DefaultOuterLayer));
         Self {
             state,

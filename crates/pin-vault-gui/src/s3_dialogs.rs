@@ -7,9 +7,10 @@ use crate::state::{
     MIN_NEW_PIN_CHARS,
 };
 use crate::theme::{ThemePalette, BODY_MEDIUM_SIZE as BM, BODY_SMALL_SIZE as BS, LABEL_LARGE_SIZE as LL, RADIUS_LARGE as RL, RADIUS_PILL as RP, RADIUS_SMALL as RS, SPACE_1 as S1, SPACE_2 as S2, SPACE_3 as S3, TITLE_MEDIUM_SIZE as TM};
-use crate::widgets::{clear_egui_sensitive_memory as clear_mem, error_alert, field_error_text as ferr, filled_button, filter_chip, indeterminate_bar, show_sensitive_singleline as sens_input, status_badge, tactile_pin_field, tonal_button, StatusTone};
+use crate::widgets::{clear_egui_sensitive_memory as clear_mem, collapsible_toggle_button, error_alert, field_error_text as ferr, filled_button, filter_chip, icon_button, indeterminate_bar, m3_compact_text_input, m3_sensitive_input, m3_sensitive_toggle_input, m3_text_input, paint_close_x, status_badge, tactile_pin_field, tonal_button, StatusTone};
 
 const QUICK_KINDS: &[&str] = &["token", "api-key", "ssh-key", "password"];
+#[cfg(target_os = "windows")]
 const WSL_PRESET: &str = "wsl.exe -d Ubuntu-24.04 -- /usr/local/bin/receiver --stdin";
 
 pub(crate) fn text_btn(ui: &mut egui::Ui, p: &ThemePalette, label: &str, enabled: bool) -> egui::Response {
@@ -36,7 +37,7 @@ pub(crate) fn m3_modal_sheet(
             ui.painter().rect_filled(rect, 0.0, p.scrim);
         });
     let inner_w = ((screen.width() - 32.0).clamp(260.0, max_width) - 32.0).max(200.0);
-    let scroll_h = (screen.height() - 190.0).clamp(80.0, 320.0);
+    let scroll_h = (screen.height() - 190.0).clamp(80.0, 330.0);
     let fill = if p.is_dark { p.surface_container_high } else { p.surface_container_lowest };
     let stroke = if p.is_dark { Stroke::new(1.0_f32, p.outline_variant) } else { Stroke::NONE };
     let shadow = if p.is_dark {
@@ -74,14 +75,13 @@ fn text_field(
     ctrl: &str, focus: bool, err: Option<&str>, report: &mut FrameLayoutReport,
 ) {
     lbl(ui, p, label);
-    let r = ui.add(egui::TextEdit::singleline(val).hint_text(hint).desired_width(f32::INFINITY));
-    if focus { r.request_focus(); }
+    let r = m3_text_input(ui, p, egui::Id::new(ctrl), val, hint, false, err.is_some(), focus, None);
     report.record_control(ui, ctrl, r.rect, true);
     ferr(ui, p, err);
 }
 
 fn note_row(ui: &mut egui::Ui, p: &ThemePalette, note: &mut String, hint: &str, ctrl: &str, err: Option<&str>, report: &mut FrameLayoutReport) {
-    let r = sens_input(ui, egui::Id::new(ctrl), note, hint, false, false, Some(ui.available_width().max(80.0)));
+    let r = m3_sensitive_input(ui, p, egui::Id::new(ctrl), note, hint, false, err.is_some(), false, None);
     report.record_control(ui, ctrl, r.rect, true);
     ferr(ui, p, err);
 }
@@ -91,14 +91,9 @@ fn secret_row(
     ui: &mut egui::Ui, p: &ThemePalette, id: egui::Id, secret: &mut String,
     revealed: &mut bool, hint: &str, prefix: &str, err: Option<&str>, report: &mut FrameLayoutReport,
 ) {
-    ui.horizontal(|ui| {
-        let w = (ui.available_width() - 64.0).max(80.0);
-        let r = sens_input(ui, id, secret, hint, false, !*revealed, Some(w));
-        report.record_control(ui, &format!("modal:{prefix}:secret"), r.rect, true);
-        let t = text_btn(ui, p, if *revealed { "Hide" } else { "Show" }, true);
-        report.record_control(ui, &format!("modal:{prefix}:secret_toggle"), t.rect, true);
-        if t.clicked() { *revealed = !*revealed; }
-    });
+    let (r, t) = m3_sensitive_toggle_input(ui, p, id, secret, revealed, hint, err.is_some(), false);
+    report.record_control(ui, &format!("modal:{prefix}:secret"), r.rect, true);
+    report.record_control(ui, &format!("modal:{prefix}:secret_toggle"), t.rect, true);
     ferr(ui, p, err);
 }
 
@@ -111,8 +106,9 @@ fn kind_row(ui: &mut egui::Ui, p: &ThemePalette, kind: &mut String, prefix: &str
             if chip.clicked() { *kind = (*cand).to_string(); }
         }
     });
-    let r = ui.add(egui::TextEdit::singleline(kind).hint_text("token, api-key").desired_width(f32::INFINITY));
-    report.record_control(ui, &format!("modal:{prefix}:kind"), r.rect, true);
+    let ctrl = format!("modal:{prefix}:kind");
+    let r = m3_text_input(ui, p, egui::Id::new(&ctrl), kind, "token, api-key", false, err.is_some(), false, None);
+    report.record_control(ui, &ctrl, r.rect, true);
     ferr(ui, p, err);
 }
 
@@ -131,11 +127,7 @@ fn probe_badge(ui: &mut egui::Ui, p: &ThemePalette, cmd: &str, cache: &mut Recei
 }
 
 fn toggle_section(ui: &mut egui::Ui, p: &ThemePalette, open: &mut bool, title: &str, id: &str, report: &mut FrameLayoutReport) {
-    let arrow = if *open { "▾" } else { "▸" };
-    let r = ui.add(
-        egui::Button::new(egui::RichText::new(format!("{arrow} {title}")).size(BM).strong().color(p.primary))
-            .fill(Color32::TRANSPARENT).stroke(Stroke::NONE),
-    );
+    let r = collapsible_toggle_button(ui, *open, title, p.primary, BM, true);
     report.record_control(ui, id, r.rect, true);
     if r.clicked() { *open = !*open; }
 }
@@ -153,8 +145,9 @@ fn receivers_editor(
     let fill = if p.is_dark { p.surface_container } else { p.surface_container_low };
     if receivers.is_empty() && !legacy_cmd.trim().is_empty() {
         m3_card_frame(fill, RS, Margin::same(8)).show(ui, |ui| {
-            let cmd = ui.add(egui::TextEdit::singleline(legacy_cmd).hint_text("Command").code_editor().desired_width(f32::INFINITY));
-            report.record_control(ui, &format!("modal:{prefix}:recv_legacy"), cmd.rect, true);
+            let ctrl = format!("modal:{prefix}:recv_legacy");
+            let cmd = m3_compact_text_input(ui, p, egui::Id::new(&ctrl), legacy_cmd, "Command", true, false, false, None);
+            report.record_control(ui, &ctrl, cmd.rect, true);
             mutated |= cmd.changed();
             probe_badge(ui, p, legacy_cmd, probe);
         });
@@ -163,20 +156,25 @@ fn receivers_editor(
     let multi = receivers.len() > 1;
     for (idx, d) in receivers.iter_mut().enumerate() {
         ui.push_id((prefix, "r", idx), |ui| {
-            m3_card_frame(fill, RS, Margin::same(6)).show(ui, |ui| {
+            m3_card_frame(fill, RS, Margin::symmetric(8, 4)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let half = ((ui.available_width() - 44.0) * 0.5).max(70.0);
-                    let t = ui.add(egui::TextEdit::singleline(&mut d.target).hint_text(if multi { "Target*" } else { "Target" }).desired_width(half));
-                    report.record_control(ui, &format!("modal:{prefix}:recv_target_{idx}"), t.rect, true);
-                    let tg = ui.add(egui::TextEdit::singleline(&mut d.tags_csv).hint_text("Tags").desired_width(half));
-                    report.record_control(ui, &format!("modal:{prefix}:recv_tags_{idx}"), tg.rect, true);
-                    let rm = text_btn(ui, p, "×", true);
+                    let half = ((ui.available_width() - 46.0) * 0.5).max(70.0);
+                    let t_id = format!("modal:{prefix}:recv_target_{idx}");
+                    let t = m3_compact_text_input(ui, p, egui::Id::new(&t_id), &mut d.target, if multi { "Target*" } else { "Target" }, false, false, false, Some(half));
+                    report.record_control(ui, &t_id, t.rect, true);
+                    let tg_id = format!("modal:{prefix}:recv_tags_{idx}");
+                    let tg = m3_compact_text_input(ui, p, egui::Id::new(&tg_id), &mut d.tags_csv, "Tags", false, false, false, Some(half));
+                    report.record_control(ui, &tg_id, tg.rect, true);
+                    let rm = icon_button(ui, 28.0, Color32::TRANSPARENT, p.surface_container_high, |painter, c| {
+                        paint_close_x(painter, c, 12.0, p.on_surface_variant);
+                    });
                     report.record_control(ui, &format!("modal:{prefix}:recv_rm_{idx}"), rm.rect, true);
                     mutated |= t.changed() || tg.changed() || rm.clicked();
                     if rm.clicked() { remove_idx = Some(idx); }
                 });
-                let cmd = ui.add(egui::TextEdit::singleline(&mut d.command).hint_text("Command").code_editor().desired_width(f32::INFINITY));
-                report.record_control(ui, &format!("modal:{prefix}:recv_cmd_{idx}"), cmd.rect, true);
+                let cmd_id = format!("modal:{prefix}:recv_cmd_{idx}");
+                let cmd = m3_compact_text_input(ui, p, egui::Id::new(&cmd_id), &mut d.command, "Command", true, false, false, None);
+                report.record_control(ui, &cmd_id, cmd.rect, true);
                 mutated |= cmd.changed();
                 probe_badge(ui, p, &d.command, probe);
             });
@@ -194,14 +192,18 @@ fn receivers_editor(
             receivers.push(ReceiverDraft::default());
             mutated = true;
         }
-        let wsl = text_btn(ui, p, "+ WSL preset", true);
-        report.record_control(ui, &format!("modal:{prefix}:recv_wsl"), wsl.rect, true);
-        if wsl.clicked() {
-            receivers.push(ReceiverDraft { target: format!("wsl-{}", receivers.len() + 1), command: WSL_PRESET.into(), tags_csv: "wsl".into() });
-            mutated = true;
+        #[cfg(target_os = "windows")]
+        {
+            let wsl = text_btn(ui, p, "+ WSL preset", true);
+            report.record_control(ui, &format!("modal:{prefix}:recv_wsl"), wsl.rect, true);
+            if wsl.clicked() {
+                receivers.push(ReceiverDraft { target: format!("wsl-{}", receivers.len() + 1), command: WSL_PRESET.into(), tags_csv: "wsl".into() });
+                mutated = true;
+            }
         }
     });
     ferr(ui, p, error);
+    ui.add_space(S2);
     mutated
 }
 
@@ -211,7 +213,7 @@ fn footer_pair(
     secondary_id: &str, secondary: &str, enabled: bool, report: &mut FrameLayoutReport,
 ) -> (bool, bool) {
     let (mut ok, mut cancel) = (false, false);
-    ui.add_space(S2);
+    ui.add_space(S1);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let a = filled_button(ui, p, primary, enabled);
         report.record_control(ui, primary_id, a.rect, false);
@@ -297,7 +299,6 @@ pub(crate) fn render_add_entry_dialog(
                         lbl(ui, p, "Secret value");
                         secret_row(ui, p, egui::Id::new("s3_add_secret"), &mut f.secret, &mut f.secret_revealed, "Paste or type secret", "add", f.field_errors.secret.as_deref(), report);
                         text_field(ui, p, "Description (optional)", &mut f.description, "Short summary", "modal:add:description", false, f.field_errors.description.as_deref(), report);
-                        ui.add_space(S1);
                         toggle_section(ui, p, &mut f.delivery_section_open, "Delivery (receivers)", "modal:add:toggle_delivery", report);
                         if f.delivery_section_open {
                             let _ = receivers_editor(ui, p, &mut f.receivers, &mut f.receiver, &f.receiver_target, probe, f.field_errors.receiver.as_deref(), "add", report);

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle, Visuals};
 
 /// Page title font size in logical points.
@@ -191,6 +193,59 @@ impl ThemePalette {
             ThemePreference::Dark => Self::dark(),
         }
     }
+}
+
+/// Load native OS sans-serif and monospace fonts when available, falling back to bundled `egui` fonts.
+pub fn configure_system_fonts(ctx: &egui::Context) {
+    let loaded_id = egui::Id::new("pin_vault_system_fonts_loaded");
+    if ctx.data_mut(|d| {
+        if d.get_temp::<bool>(loaded_id) == Some(true) { true } else { d.insert_temp(loaded_id, true); false }
+    }) {
+        return;
+    }
+
+    let mut fonts = egui::FontDefinitions::default();
+    let mut changed = false;
+    for (name, family, candidates) in [
+        ("pin_vault_system_sans", FontFamily::Proportional, system_sans_candidates()),
+        ("pin_vault_system_mono", FontFamily::Monospace, system_mono_candidates()),
+    ] {
+        if let Some(bytes) = load_first_valid_font(candidates) {
+            fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.families.entry(family).or_default().insert(0, name.to_owned());
+            changed = true;
+        }
+    }
+    if changed {
+        ctx.set_fonts(fonts);
+    }
+}
+
+fn load_first_valid_font(candidates: &[&str]) -> Option<Vec<u8>> {
+    candidates.iter().find_map(|path| {
+        let bytes = std::fs::read(path).ok()?;
+        let valid = bytes.len() >= 4
+            && matches!(&bytes[..4], [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"ttcf");
+        valid.then_some(bytes)
+    })
+}
+
+fn system_sans_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    { &["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/HelveticaNeue.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/SFNSText.ttf"] }
+    #[cfg(target_os = "windows")]
+    { &[r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"] }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    { &["/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/inter/Inter-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"] }
+}
+
+fn system_mono_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    { &["/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc", "/System/Library/Fonts/Supplemental/Courier New.ttf"] }
+    #[cfg(target_os = "windows")]
+    { &[r"C:\Windows\Fonts\consola.ttf", r"C:\Windows\Fonts\CascadiaMono.ttf"] }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    { &["/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf"] }
 }
 
 /// Apply the design-system palette, typography, and spacing to an `egui::Context`.

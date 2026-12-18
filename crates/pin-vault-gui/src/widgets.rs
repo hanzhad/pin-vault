@@ -26,6 +26,9 @@ pub fn show_sensitive_singleline(
 ) -> egui::Response {
     let mut output = egui::TextEdit::singleline(buf)
         .id(id)
+        .frame(false)
+        .margin(Margin::ZERO)
+        .min_size(egui::vec2(0.0, 18.0))
         .password(password)
         .hint_text(hint)
         .desired_width(desired_width.unwrap_or(f32::INFINITY))
@@ -280,11 +283,16 @@ pub fn receiver_builder_ui(
             });
 
             ui.add_space(SPACE_XS);
-            ui.add(
-                egui::TextEdit::singleline(form_receiver)
-                    .hint_text("Executable path or command with arguments")
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY),
+            m3_text_input(
+                ui,
+                palette,
+                ui.make_persistent_id("receiver_builder_cmd"),
+                form_receiver,
+                "Executable path or command with arguments",
+                true,
+                field_error.is_some(),
+                false,
+                None,
             );
             field_error_text(ui, palette, field_error);
 
@@ -464,18 +472,167 @@ pub fn tactile_pin_field(
         .fill(p.surface_container_lowest)
         .stroke(stroke)
         .corner_radius(CornerRadius::same(RADIUS_SMALL))
-        .inner_margin(Margin::symmetric(12, 8))
+        .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 18.0;
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 60.0).max(80.0);
                 input_response = Some(show_sensitive_singleline(ui, id, pin, hint, auto_focus, !*show_pin, Some(w)));
                 let lbl = if *show_pin { "Hide" } else { "Show" };
-                if ui.add(egui::Button::new(egui::RichText::new(lbl).size(LABEL_SMALL_SIZE).color(p.on_surface_variant)).frame(false)).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new(lbl).size(LABEL_SMALL_SIZE).color(p.on_surface_variant)).frame(false).min_size(egui::vec2(0.0, 18.0))).clicked() {
                     *show_pin = !*show_pin;
                 }
             });
         });
     input_response.expect("tactile_pin_field renders input")
+}
+
+fn m3_input_frame(p: &ThemePalette, focused: bool, has_error: bool, margin: Margin) -> egui::Frame {
+    let stroke = if has_error { Stroke::new(2.0_f32, p.error) } else if focused { Stroke::new(2.0_f32, p.primary) } else { Stroke::new(1.0_f32, p.outline_variant) };
+    egui::Frame::NONE.fill(p.surface_container_lowest).stroke(stroke).corner_radius(CornerRadius::same(RADIUS_SMALL)).inner_margin(margin)
+}
+
+/// Render an M3 outlined single-line text input with focus and error borders.
+#[allow(clippy::too_many_arguments)]
+pub fn m3_text_input(ui: &mut egui::Ui, p: &ThemePalette, id: egui::Id, buf: &mut String, hint: &str, monospace: bool, has_error: bool, auto_focus: bool, desired_width: Option<f32>) -> egui::Response {
+    m3_text_input_inner(ui, p, id, buf, hint, monospace, has_error, auto_focus, desired_width, Margin::symmetric(12, 10))
+}
+
+/// Render a compact M3 outlined single-line text input for nested receiver cards.
+#[allow(clippy::too_many_arguments)]
+pub fn m3_compact_text_input(ui: &mut egui::Ui, p: &ThemePalette, id: egui::Id, buf: &mut String, hint: &str, monospace: bool, has_error: bool, auto_focus: bool, desired_width: Option<f32>) -> egui::Response {
+    m3_text_input_inner(ui, p, id, buf, hint, monospace, has_error, auto_focus, desired_width, Margin::symmetric(10, 5))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn m3_text_input_inner(ui: &mut egui::Ui, p: &ThemePalette, id: egui::Id, buf: &mut String, hint: &str, monospace: bool, has_error: bool, auto_focus: bool, desired_width: Option<f32>, margin: Margin) -> egui::Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let pad_x = f32::from(margin.left) + f32::from(margin.right);
+    let mut out = None;
+    m3_input_frame(p, focused, has_error, margin).show(ui, |ui| {
+        let inner_w = desired_width.map_or_else(|| ui.available_width().max(40.0), |w| (w - pad_x).max(40.0));
+        let mut edit = egui::TextEdit::singleline(buf).id(id).frame(false).margin(Margin::ZERO).min_size(egui::vec2(0.0, 18.0)).hint_text(hint).desired_width(inner_w);
+        if monospace { edit = edit.font(egui::TextStyle::Monospace); }
+        let resp = ui.add(edit);
+        if auto_focus { resp.request_focus(); }
+        out = Some(resp);
+    });
+    out.expect("m3_text_input renders input")
+}
+
+/// Render an M3 outlined sensitive single-line input that clears undo history each frame.
+#[allow(clippy::too_many_arguments)]
+pub fn m3_sensitive_input(ui: &mut egui::Ui, p: &ThemePalette, id: egui::Id, buf: &mut String, hint: &str, password: bool, has_error: bool, auto_focus: bool, desired_width: Option<f32>) -> egui::Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let mut out = None;
+    m3_input_frame(p, focused, has_error, Margin::symmetric(12, 10)).show(ui, |ui| {
+        let inner_w = desired_width.map_or_else(|| ui.available_width().max(40.0), |w| (w - 24.0).max(40.0));
+        out = Some(show_sensitive_singleline(ui, id, buf, hint, auto_focus, password, Some(inner_w)));
+    });
+    out.expect("m3_sensitive_input renders input")
+}
+
+/// Render an M3 outlined sensitive input with an inline Show/Hide toggle button.
+#[allow(clippy::too_many_arguments)]
+pub fn m3_sensitive_toggle_input(ui: &mut egui::Ui, p: &ThemePalette, id: egui::Id, buf: &mut String, revealed: &mut bool, hint: &str, has_error: bool, auto_focus: bool) -> (egui::Response, egui::Response) {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let (mut inp, mut tog) = (None, None);
+    m3_input_frame(p, focused, has_error, Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.spacing_mut().interact_size.y = 18.0;
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 60.0).max(80.0);
+            inp = Some(show_sensitive_singleline(ui, id, buf, hint, auto_focus, !*revealed, Some(w)));
+            let lbl = if *revealed { "Hide" } else { "Show" };
+            let t = ui.add(egui::Button::new(egui::RichText::new(lbl).size(LABEL_SMALL_SIZE).color(p.on_surface_variant)).frame(false).min_size(egui::vec2(0.0, 18.0)));
+            if t.clicked() { *revealed = !*revealed; }
+            tog = Some(t);
+        });
+    });
+    (inp.expect("renders input"), tog.expect("renders toggle"))
+}
+
+/// Paint a crisp vector chevron pointing right or down.
+pub fn paint_chevron(painter: &egui::Painter, c: egui::Pos2, size: f32, down: bool, color: Color32) {
+    let (r, s) = (size * 0.35, Stroke::new(1.75_f32, color));
+    let (p0, p1, p2) = if down {
+        (egui::pos2(c.x - r, c.y - r * 0.5), egui::pos2(c.x, c.y + r * 0.55), egui::pos2(c.x + r, c.y - r * 0.5))
+    } else {
+        (egui::pos2(c.x - r * 0.5, c.y - r), egui::pos2(c.x + r * 0.55, c.y), egui::pos2(c.x - r * 0.5, c.y + r))
+    };
+    painter.line_segment([p0, p1], s);
+    painter.line_segment([p1, p2], s);
+}
+
+/// Paint a crisp vector left-pointing arrow.
+pub fn paint_back_arrow(painter: &egui::Painter, c: egui::Pos2, size: f32, color: Color32) {
+    let (r, s) = (size * 0.38, Stroke::new(1.75_f32, color));
+    let left = egui::pos2(c.x - r, c.y);
+    painter.line_segment([left, egui::pos2(c.x + r, c.y)], s);
+    painter.line_segment([left, egui::pos2(left.x + r * 0.75, c.y - r * 0.75)], s);
+    painter.line_segment([left, egui::pos2(left.x + r * 0.75, c.y + r * 0.75)], s);
+}
+
+/// Paint a crisp vector close `X` glyph.
+pub fn paint_close_x(painter: &egui::Painter, c: egui::Pos2, size: f32, color: Color32) {
+    let (r, s) = (size * 0.32, Stroke::new(1.75_f32, color));
+    painter.line_segment([egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)], s);
+    painter.line_segment([egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)], s);
+}
+
+/// Paint three vertical overflow dots.
+pub fn paint_more_dots(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
+    for dy in [-4.5_f32, 0.0, 4.5] { painter.circle_filled(egui::pos2(c.x, c.y + dy), 1.6, color); }
+}
+
+/// Paint a clean vector key (secret) or terminal chevron (receiver) glyph inside an entry avatar.
+pub fn paint_entry_avatar_glyph(painter: &egui::Painter, c: egui::Pos2, has_receiver: bool, color: Color32) {
+    let s = Stroke::new(1.75_f32, color);
+    if has_receiver {
+        painter.line_segment([egui::pos2(c.x - 5.0, c.y - 3.5), egui::pos2(c.x - 1.0, c.y)], s);
+        painter.line_segment([egui::pos2(c.x - 1.0, c.y), egui::pos2(c.x - 5.0, c.y + 3.5)], s);
+        painter.line_segment([egui::pos2(c.x + 0.5, c.y + 3.5), egui::pos2(c.x + 5.5, c.y + 3.5)], s);
+    } else {
+        painter.circle_stroke(egui::pos2(c.x - 3.0, c.y), 3.2, s);
+        painter.line_segment([egui::pos2(c.x + 0.2, c.y), egui::pos2(c.x + 6.5, c.y)], s);
+        painter.line_segment([egui::pos2(c.x + 4.0, c.y), egui::pos2(c.x + 4.0, c.y + 2.8)], s);
+        painter.line_segment([egui::pos2(c.x + 6.2, c.y), egui::pos2(c.x + 6.2, c.y + 2.4)], s);
+    }
+}
+
+/// Render a circular vector icon button without Unicode font dependencies.
+pub fn icon_button(ui: &mut egui::Ui, size: f32, bg: Color32, hover_bg: Color32, paint: impl FnOnce(&egui::Painter, egui::Pos2)) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if resp.hovered() { hover_bg } else { bg };
+        if fill != Color32::TRANSPARENT { ui.painter().circle_filled(rect.center(), size * 0.5, fill); }
+        paint(ui.painter(), rect.center());
+    }
+    resp
+}
+
+/// Render a collapsible section toggle with a vector chevron and text label.
+pub fn collapsible_toggle_button(ui: &mut egui::Ui, open: bool, label: &str, color: Color32, font_size: f32, _strong: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(font_size), color);
+    let desired = egui::vec2(20.0 + galley.size().x + 4.0, galley.size().y.max(22.0) + 4.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        paint_chevron(ui.painter(), egui::pos2(rect.left() + 7.0, rect.center().y), 11.0, open, color);
+        ui.painter().galley(egui::pos2(rect.left() + 20.0, rect.center().y - galley.size().y * 0.5), galley, color);
+    }
+    resp
+}
+
+/// Render a tonal pill button with a vector left arrow and text label.
+pub fn back_tonal_button(ui: &mut egui::Ui, p: &ThemePalette, label: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(LABEL_LARGE_SIZE), p.on_primary_container);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(48.0 + galley.size().x, 40.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if resp.hovered() { p.surface_container_high } else { p.primary_container };
+        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_PILL), fill);
+        paint_back_arrow(ui.painter(), egui::pos2(rect.left() + 21.0, rect.center().y), 12.0, p.on_primary_container);
+        ui.painter().galley(egui::pos2(rect.left() + 34.0, rect.center().y - galley.size().y * 0.5), galley, p.on_primary_container);
+    }
+    resp
 }
 
 /// Render a 3 px M3 indeterminate linear progress bar for background Argon2id work.
@@ -515,8 +672,8 @@ pub fn collapsible_output_box(
     };
     let mut copied = None;
     ui.horizontal(|ui| {
-        let toggle = format!("{} {title} \u{00b7} {} lines", if *expanded { "\u{25be}" } else { "\u{25b8}" }, lines.len());
-        if ui.add(egui::Button::new(egui::RichText::new(toggle).size(LABEL_SMALL_SIZE).color(p.on_surface_variant)).frame(false)).clicked() {
+        let toggle = format!("{title} \u{00b7} {} lines", lines.len());
+        if collapsible_toggle_button(ui, *expanded, &toggle, p.on_surface_variant, LABEL_SMALL_SIZE, false).clicked() {
             *expanded = !*expanded;
         }
         if *expanded && !lines.is_empty() {

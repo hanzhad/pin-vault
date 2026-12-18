@@ -29,6 +29,9 @@ use crate::update_check::{
 /// Duration before a viewed secret or copied clipboard entry is cleared.
 pub const SECRET_AUTO_CLEAR_DURATION: Duration = Duration::from_secs(30);
 
+/// Duration before a transient status toast auto-dismisses.
+pub const TOAST_AUTO_DISMISS_DURATION: Duration = Duration::from_secs(4);
+
 /// Duration for displaying the empty-vault notice in `--unlock-on-logon` mode.
 pub const LOGON_EMPTY_NOTICE_DURATION: Duration = Duration::from_millis(1500);
 
@@ -1141,6 +1144,8 @@ pub struct VaultUiState {
     pub inspector_open: bool,
     pub tag_overflow_open: bool,
     pub status_banner: Option<StatusBanner>,
+    status_banner_shown_at: Option<Instant>,
+    status_banner_key: Option<(BannerKind, String)>,
     pub unlock_report: Option<UnlockReport>,
     pub viewed_secret: Option<ViewedSecretState>,
     pub clipboard_dirty: bool,
@@ -1183,6 +1188,8 @@ impl VaultUiState {
             inspector_open: false,
             tag_overflow_open: false,
             status_banner: None,
+            status_banner_shown_at: None,
+            status_banner_key: None,
             unlock_report: None,
             viewed_secret: None,
             clipboard_dirty: false,
@@ -2217,11 +2224,35 @@ impl VaultUiState {
                 "Clipboard cleared after 30-second timeout.",
             ));
         }
+
+        match self.status_banner.as_ref() {
+            Some(banner) => {
+                let key = (banner.kind, banner.message.clone());
+                if self.status_banner_key.as_ref() != Some(&key) {
+                    self.status_banner_key = Some(key);
+                    self.status_banner_shown_at = Some(now);
+                } else if self
+                    .status_banner_shown_at
+                    .is_some_and(|shown_at| now.saturating_duration_since(shown_at) >= TOAST_AUTO_DISMISS_DURATION)
+                {
+                    self.status_banner = None;
+                    self.status_banner_shown_at = None;
+                    self.status_banner_key = None;
+                }
+            }
+            None => {
+                self.status_banner_shown_at = None;
+                self.status_banner_key = None;
+            }
+        }
     }
 
     /// Return true when a countdown timer is active and needs periodic repainting.
     pub fn has_active_timers(&self) -> bool {
-        self.viewed_secret.is_some() || self.clipboard_dirty || self.update_check_rx.is_some()
+        self.viewed_secret.is_some()
+            || self.clipboard_dirty
+            || self.update_check_rx.is_some()
+            || self.status_banner.is_some()
     }
 
     /// Zeroize all secrets/PINs and request clipboard wipe if any secret was copied.
