@@ -562,3 +562,121 @@ fn s1b_escape_with_viewed_secret_and_unlock_report_does_not_duplicate_report_car
         rep.interactive_rects
     );
 }
+
+#[test]
+fn s2a_inspector_multi_receiver_and_secret_only_actions() {
+    let vault = TempVault::new("s2a-inspector");
+    let outer = MockOuter { name: "mock-outer" };
+    let pin = PinBuffer::from_string("vault-pin-123".to_string());
+
+    let receivers = vec![
+        ReceiverSpec::new(
+            "ci-runner".into(),
+            vec!["/usr/local/bin/ci-runners".into(), "unlock".into()],
+            vec!["recv-ci".into()],
+        )
+        .unwrap(),
+        ReceiverSpec::new(
+            "deploy-bot".into(),
+            vec!["/usr/local/bin/deploy".into(), "--stdin".into()],
+            vec!["prod".into()],
+        )
+        .unwrap(),
+    ];
+    let multi_meta = EntryMetadata::new_v2(
+        true,
+        Some("token".into()),
+        Some("Automation PAT".into()),
+        vec!["github".into()],
+        Some("PAT on stdin".into()),
+        Some("ci-runner".into()),
+    )
+    .unwrap();
+    encrypt_and_store_entry_receivers(
+        vault.path(),
+        "github-pat",
+        &pin,
+        &receivers,
+        &SecretBytes::new(b"ghp_multi".to_vec()).unwrap(),
+        "",
+        &multi_meta,
+        &outer,
+    )
+    .unwrap();
+
+    let secret_meta = EntryMetadata::new_v2(
+        false,
+        Some("password".into()),
+        Some("Recovery key".into()),
+        vec!["backup".into()],
+        None,
+        None,
+    )
+    .unwrap();
+    encrypt_and_store_entry(
+        vault.path(),
+        "recovery-key",
+        &pin,
+        &[],
+        &SecretBytes::new(b"rec-secret".to_vec()).unwrap(),
+        "",
+        &secret_meta,
+        &outer,
+    )
+    .unwrap();
+
+    let now = Instant::now();
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    state.select_entry(Some("github-pat".to_string()));
+    state.inspector_open = true;
+    let mut app = ManagerApp::new_headless(
+        state,
+        Box::new(MockOuter { name: "mock-outer" }),
+        Box::new(MockDeliverer),
+    );
+    let ctx = egui::Context::default();
+
+    // Multi-receiver entry in S2a drawer at 1080x720.
+    let (rep, out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    assert!(rep.clipped_or_empty_controls.is_empty());
+    assert!(rep.sidebar_rect.is_some());
+    assert!(has_control(&rep, "detail:Unlock & deliver"));
+    assert!(has_control(&rep, "detail:View secret"));
+    assert!(has_control(&rep, "detail:more"));
+    assert!(has_control(&rep, "inspector:close"));
+    assert!(!has_control(&rep, "detail:Edit"));
+    assert!(!has_control(&rep, "detail:Delete"));
+
+    let text = rendered_text(&ctx, &out);
+    assert!(text.contains("Receivers"), "missing Receivers section:\n{text}");
+    assert!(text.contains("ci-runner"), "missing first target:\n{text}");
+    assert!(text.contains("deploy-bot"), "missing second target:\n{text}");
+    assert!(text.contains("recv-ci"), "missing receiver tag:\n{text}");
+    assert!(
+        text.contains("Verified from encrypted file on unlock"),
+        "missing verification caption:\n{text}"
+    );
+    for forbidden in ["Encrypted on disk", "Local encrypted vault", "pin-vault4"] {
+        assert!(!text.contains(forbidden), "forbidden '{forbidden}' in S2a:\n{text}");
+    }
+
+    // Secret-only entry hides Unlock & deliver from header and shows Verify & unlock in More menu.
+    app.state.select_entry(Some("recovery-key".to_string()));
+    let (sec_rep, sec_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    assert!(sec_rep.clipped_or_empty_controls.is_empty());
+    assert!(has_control(&sec_rep, "detail:View secret"));
+    assert!(has_control(&sec_rep, "detail:more"));
+    assert!(!has_control(&sec_rep, "detail:Unlock & deliver"));
+    let sec_text = rendered_text(&ctx, &sec_out);
+    assert!(
+        sec_text.contains("Secret only — no delivery command configured."),
+        "missing secret-only caption:\n{sec_text}"
+    );
+
+    // Clicking More opens overflow menu with Verify & unlock.
+    let more_pos = find_control(&sec_rep, "detail:more");
+    let after_more = click_at(&ctx, &mut app, 1080.0, 720.0, more_pos, now);
+    assert!(has_control(&after_more, "menu:Verify & unlock"));
+    assert!(has_control(&after_more, "menu:Edit"));
+    assert!(has_control(&after_more, "menu:Delete"));
+}

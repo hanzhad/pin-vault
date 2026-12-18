@@ -14,8 +14,8 @@ use crate::state::{
 use crate::theme::{
     ThemePalette, BODY_MEDIUM_SIZE, BODY_SIZE, BODY_SMALL_SIZE, CAPTION_SIZE, CONTROL_HEIGHT,
     CORNER_RADIUS, HEADLINE_SMALL_SIZE, LABEL_SMALL_SIZE, PAGE_TITLE_SIZE, RADIUS_MEDIUM,
-    RADIUS_PILL, RADIUS_SEARCH_PILL, SECTION_HEADING_SIZE, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
-    SPACE_6, SPACE_MD, SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE, TITLE_SMALL_SIZE,
+    RADIUS_PILL, RADIUS_SEARCH_PILL, RADIUS_SMALL, SECTION_HEADING_SIZE, SPACE_1, SPACE_2,
+    SPACE_3, SPACE_4, SPACE_6, SPACE_MD, SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE, TITLE_SMALL_SIZE,
 };
 use crate::update_check::launch_updater;
 use crate::widgets::{
@@ -25,22 +25,6 @@ use crate::widgets::{
 
 const MAX_VISIBLE_FILTER_TAGS: usize = 5;
 const WIDE_INSPECTOR_BREAKPOINT: f32 = 920.0;
-
-fn primary_button(ui: &mut egui::Ui, palette: &ThemePalette, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).color(Color32::WHITE).strong())
-            .fill(palette.accent_primary)
-            .stroke(Stroke::new(1.0_f32, palette.accent_primary)),
-    )
-}
-
-fn danger_button(ui: &mut egui::Ui, palette: &ThemePalette, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).color(palette.danger_fg).strong())
-            .fill(palette.danger_bg)
-            .stroke(Stroke::new(1.0_f32, palette.danger)),
-    )
-}
 
 fn settings_icon_button(ui: &mut egui::Ui, palette: &ThemePalette) -> egui::Response {
     ui.add(
@@ -565,122 +549,132 @@ fn render_entry_hero_card(
     ui: &mut egui::Ui,
     state: &mut VaultUiState,
     info: &VaultEntryInfo,
-    palette: &ThemePalette,
+    p: &ThemePalette,
+    as_drawer: bool,
     dialog_focus_armed: &mut bool,
     report: &mut FrameLayoutReport,
 ) {
-    section_card(ui, palette, |ui| {
+    ui.horizontal(|ui| {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(&info.name)
-                    .size(PAGE_TITLE_SIZE)
+                    .size(HEADLINE_SMALL_SIZE)
                     .strong()
-                    .color(palette.text_primary),
+                    .color(p.on_surface),
             )
             .wrap(),
         );
-        ui.add_space(SPACE_XS);
-        ui.horizontal_wrapped(|ui| {
-            badge_pill(ui, "v4", palette.info_bg, palette.info_fg);
-            match info.receiver_present {
-                Some(true) => {
-                    badge_pill(ui, "Receiver", palette.success_bg, palette.success_fg);
-                }
-                Some(false) => {
-                    badge_pill(
-                        ui,
-                        "Secret only",
-                        palette.bg_elevated,
-                        palette.text_secondary,
-                    );
-                }
-                None => {
-                    badge_pill(
-                        ui,
-                        "Receiver unverified",
-                        palette.warning_bg,
-                        palette.warning_fg,
-                    );
-                }
-            }
-            if let Some(ref kind) = info.kind {
-                badge_pill(ui, kind, palette.bg_elevated, palette.text_primary);
-            }
-            for tag in &info.tags {
-                badge_pill(ui, tag, palette.bg_input, palette.text_secondary);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let close_label = if as_drawer { "×" } else { "← Back" };
+            let close = ui.add(
+                egui::Button::new(egui::RichText::new(close_label).color(p.on_surface_variant))
+                    .fill(p.surface_container)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(RADIUS_PILL)),
+            );
+            report.record_control(ui, "inspector:close", close.rect, true);
+            if close.clicked() {
+                state.inspector_open = false;
+                state.clear_viewed_secret();
             }
         });
+    });
 
-        if let Some(ref desc) = info.description {
-            ui.add_space(SPACE_SM);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(desc)
-                        .size(BODY_SIZE)
-                        .color(palette.text_secondary),
-                )
-                .wrap(),
-            );
-        }
+    if let Some(ref desc) = info.description {
+        ui.add_space(SPACE_1);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(desc)
+                    .size(BODY_MEDIUM_SIZE)
+                    .color(p.on_surface_variant),
+            )
+            .wrap(),
+        );
+    }
 
-        if info.receiver_present == Some(false) {
-            ui.add_space(SPACE_XS);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(
-                        "Display hint: no receiver in .meta; unlock verifies .bin",
-                    )
-                    .size(CAPTION_SIZE)
-                    .color(palette.text_muted),
-                )
-                .wrap(),
-            );
-        }
-
-        ui.add_space(SPACE_MD);
-        let is_viewing_this = state
-            .viewed_secret
-            .as_ref()
-            .is_some_and(|v| v.entry_name == info.name);
-
+    if info.kind.is_some() || !info.tags.is_empty() {
+        ui.add_space(SPACE_2);
         ui.horizontal_wrapped(|ui| {
-            let view_label = if is_viewing_this {
-                "Lock / Clear View"
-            } else {
-                "View Secret"
-            };
-            let view_resp = primary_button(ui, palette, view_label);
-            report.record_control(ui, &format!("detail:{view_label}"), view_resp.rect, true);
-            if view_resp.clicked() {
-                if is_viewing_this {
-                    state.clear_viewed_secret();
-                } else {
+            if let Some(ref kind) = info.kind {
+                badge_pill(ui, kind, p.surface_container, p.on_surface_variant);
+            }
+            for tag in info.tags.iter().take(3) {
+                badge_pill(ui, tag, p.surface_container, p.on_surface_muted);
+            }
+        });
+    }
+
+    ui.add_space(SPACE_4);
+    let is_viewing = state
+        .viewed_secret
+        .as_ref()
+        .is_some_and(|v| v.entry_name == info.name);
+    let has_receivers = info.receiver_present == Some(true) || !info.receivers.is_empty();
+
+    ui.horizontal_wrapped(|ui| {
+        if has_receivers {
+            let unlock = filled_button(ui, p, "Unlock & deliver", true);
+            report.record_control(ui, "detail:Unlock & deliver", unlock.rect, true);
+            if unlock.clicked() {
+                state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
+                *dialog_focus_armed = true;
+            }
+            if !is_viewing {
+                let view = tonal_button(ui, p, "View secret", true);
+                report.record_control(ui, "detail:View secret", view.rect, true);
+                if view.clicked() {
                     state.open_view_secret_prompt();
                     *dialog_focus_armed = true;
                 }
             }
-
-            let unlock_resp = ui.button("Unlock & Deliver");
-            report.record_control(ui, "detail:Unlock & Deliver", unlock_resp.rect, true);
-            if unlock_resp.clicked() {
-                state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
-                *dialog_focus_armed = true;
+        } else {
+            if !is_viewing {
+                let view = filled_button(ui, p, "View secret", true);
+                report.record_control(ui, "detail:View secret", view.rect, true);
+                if view.clicked() {
+                    state.open_view_secret_prompt();
+                    *dialog_focus_armed = true;
+                }
             }
-
-            let edit_resp = ui.button("Edit");
-            report.record_control(ui, "detail:Edit", edit_resp.rect, true);
-            if edit_resp.clicked() {
-                state.open_update_dialog();
-                *dialog_focus_armed = true;
+            if info.receiver_present.is_none() {
+                let unlock = tonal_button(ui, p, "Unlock & deliver", true);
+                report.record_control(ui, "detail:Unlock & deliver", unlock.rect, true);
+                if unlock.clicked() {
+                    state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
+                    *dialog_focus_armed = true;
+                }
             }
+        }
 
-            let delete_resp = danger_button(ui, palette, "Delete");
-            report.record_control(ui, "detail:Delete", delete_resp.rect, true);
-            if delete_resp.clicked() {
-                state.open_remove_dialog();
-                *dialog_focus_armed = true;
-            }
-        });
+        let more = ui.menu_button(
+            egui::RichText::new("More ⋮").color(p.on_surface_variant),
+            |ui| {
+                let edit = ui.button("Edit");
+                report.record_control(ui, "menu:Edit", edit.rect, false);
+                if edit.clicked() {
+                    state.open_update_dialog();
+                    *dialog_focus_armed = true;
+                    ui.close_menu();
+                }
+                if info.receiver_present == Some(false) {
+                    let verify = ui.button("Verify & unlock");
+                    report.record_control(ui, "menu:Verify & unlock", verify.rect, false);
+                    if verify.clicked() {
+                        state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
+                        *dialog_focus_armed = true;
+                        ui.close_menu();
+                    }
+                }
+                let del = ui.button(egui::RichText::new("Delete").color(p.error));
+                report.record_control(ui, "menu:Delete", del.rect, false);
+                if del.clicked() {
+                    state.open_remove_dialog();
+                    *dialog_focus_armed = true;
+                    ui.close_menu();
+                }
+            },
+        );
+        report.record_control(ui, "detail:more", more.response.rect, true);
     });
 }
 
@@ -873,121 +867,93 @@ fn render_viewed_secret_card(
     }
 }
 
-fn render_metadata_card(ui: &mut egui::Ui, info: &VaultEntryInfo, palette: &ThemePalette) {
-    section_card(ui, palette, |ui| {
+fn render_metadata_card(ui: &mut egui::Ui, info: &VaultEntryInfo, p: &ThemePalette) {
+    let has_receivers = info.receiver_present == Some(true) || !info.receivers.is_empty();
+    if has_receivers || info.receiver_present.is_none() {
         ui.label(
-            egui::RichText::new("Delivery & Metadata")
-                .size(SECTION_HEADING_SIZE)
+            egui::RichText::new("Receivers")
+                .size(TITLE_SMALL_SIZE)
                 .strong()
-                .color(palette.text_primary),
+                .color(p.on_surface),
         );
-        ui.add_space(SPACE_XS);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(
-                    "Display copy (.meta) — unlock executes AEAD-verified payload from .bin",
-                )
-                .size(CAPTION_SIZE)
-                .color(palette.text_muted),
-            )
-            .wrap(),
-        );
-        ui.add_space(SPACE_SM);
-
-        for (label, value) in [
-            ("Format", info.format.as_deref().unwrap_or("unknown")),
-            (
-                "Receiver target",
-                info.receiver_target.as_deref().unwrap_or("-"),
-            ),
-            ("Expects", info.expects.as_deref().unwrap_or("-")),
-        ] {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("{label}:"))
-                        .size(BODY_SIZE)
-                        .strong()
-                        .color(palette.text_secondary),
-                );
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(value)
-                            .size(BODY_SIZE)
-                            .color(palette.text_primary),
-                    )
-                    .wrap(),
-                );
-            });
-            ui.add_space(SPACE_XS);
-        }
-
+        ui.add_space(SPACE_2);
         if !info.receivers.is_empty() {
-            ui.label(
-                egui::RichText::new(format!("Receivers ({}, display copy):", info.receivers.len()))
-                    .size(BODY_SIZE)
-                    .strong()
-                    .color(palette.text_secondary),
-            );
-            ui.add_space(SPACE_XS);
             for recv in &info.receivers {
                 egui::Frame::NONE
-                    .fill(palette.bg_input)
-                    .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::same(8))
+                    .fill(p.surface_container_low)
+                    .corner_radius(CornerRadius::same(RADIUS_SMALL))
+                    .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        let max_w = ui.available_width();
-                        if max_w.is_finite() {
-                            ui.set_max_width(max_w);
-                            ui.set_min_width(max_w);
-                        }
+                        let w = ui.available_width();
+                        if w.is_finite() { ui.set_min_width(w); ui.set_max_width(w); }
                         ui.horizontal_wrapped(|ui| {
-                            let target = if recv.target.is_empty() { "(default)" } else { recv.target.as_str() };
-                            ui.label(egui::RichText::new(target).size(BODY_SIZE).strong().color(palette.text_primary));
+                            let t = if recv.target.is_empty() { "(default)" } else { recv.target.as_str() };
+                            ui.label(egui::RichText::new(t).size(TITLE_SMALL_SIZE).strong().color(p.on_surface));
                             for tag in &recv.tags {
-                                badge_pill(ui, tag, palette.bg_elevated, palette.text_secondary);
+                                badge_pill(ui, tag, p.surface_container, p.on_surface_muted);
                             }
                         });
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&recv.command).monospace().color(palette.text_primary))
-                                .wrap()
-                                .selectable(true),
-                        );
+                        ui.add(egui::Label::new(egui::RichText::new(&recv.command).monospace().size(BODY_SMALL_SIZE).color(p.on_surface_variant)).wrap().selectable(true));
                     });
-                ui.add_space(SPACE_XS);
+                ui.add_space(SPACE_2);
             }
-            return;
+        } else if let Some(ref cmd) = info.receiver_command {
+            egui::Frame::NONE
+                .fill(p.surface_container_low)
+                .corner_radius(CornerRadius::same(RADIUS_SMALL))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    let w = ui.available_width();
+                    if w.is_finite() { ui.set_min_width(w); ui.set_max_width(w); }
+                    if let Some(ref target) = info.receiver_target {
+                        ui.label(egui::RichText::new(target).size(TITLE_SMALL_SIZE).strong().color(p.on_surface));
+                    }
+                    ui.add(egui::Label::new(egui::RichText::new(cmd).monospace().size(BODY_SMALL_SIZE).color(p.on_surface_variant)).wrap().selectable(true));
+                });
+            ui.add_space(SPACE_2);
         }
         ui.label(
-            egui::RichText::new("Receiver command (display copy):")
-                .size(BODY_SIZE)
-                .strong()
-                .color(palette.text_secondary),
+            egui::RichText::new("Verified from encrypted file on unlock")
+                .size(BODY_SMALL_SIZE)
+                .color(p.on_surface_muted),
         );
-        ui.add_space(SPACE_XS);
-        egui::Frame::NONE
-            .fill(palette.bg_input)
-            .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::same(8))
-            .show(ui, |ui| {
-                let max_w = ui.available_width();
-                if max_w.is_finite() {
-                    ui.set_max_width(max_w);
-                    ui.set_min_width(max_w);
-                }
-                let cmd_text = info.receiver_command.as_deref().unwrap_or("-");
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(cmd_text)
-                            .monospace()
-                            .color(palette.text_primary),
-                    )
-                    .wrap()
-                    .selectable(info.receiver_command.is_some()),
-                );
+        if let Some(ref exp) = info.expects {
+            ui.label(
+                egui::RichText::new(format!("Expects: {exp}"))
+                    .size(BODY_SMALL_SIZE)
+                    .color(p.on_surface_muted),
+            );
+        }
+    } else {
+        ui.label(
+            egui::RichText::new("Secret only — no delivery command configured.")
+                .size(BODY_SMALL_SIZE)
+                .color(p.on_surface_muted),
+        );
+    }
+
+    if info.kind.is_some() || !info.tags.is_empty() {
+        ui.add_space(SPACE_4);
+        ui.label(
+            egui::RichText::new("Details")
+                .size(TITLE_SMALL_SIZE)
+                .strong()
+                .color(p.on_surface),
+        );
+        ui.add_space(SPACE_2);
+        if let Some(ref kind) = info.kind {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Kind").size(BODY_SMALL_SIZE).color(p.on_surface_muted));
+                ui.label(egui::RichText::new(kind).size(BODY_SMALL_SIZE).color(p.on_surface));
             });
-    });
+        }
+        if !info.tags.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Tags").size(BODY_SMALL_SIZE).color(p.on_surface_muted));
+                ui.label(egui::RichText::new(info.tags.join(", ")).size(BODY_SMALL_SIZE).color(p.on_surface));
+            });
+        }
+    }
 }
 
 fn render_unlock_report_card(
@@ -1101,7 +1067,7 @@ fn render_entries_detail(
                     render_viewed_secret_card(ctx, ui, state, palette, now, report);
                     ui.add_space(SPACE_MD);
                 }
-                render_entry_hero_card(ui, state, &info, palette, dialog_focus_armed, report);
+                render_entry_hero_card(ui, state, &info, palette, as_drawer, dialog_focus_armed, report);
                 ui.add_space(SPACE_MD);
                 render_metadata_card(ui, &info, palette);
             }
