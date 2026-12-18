@@ -335,3 +335,65 @@ fn worker_runs_vault_lifecycle_and_streams_delivery_events() {
     let (_, delete_res) = collect_updates(&mut delete_handle);
     assert!(matches!(delete_res, WorkerResult::Delete(Ok(()))));
 }
+
+#[test]
+fn worker_unlock_continues_after_auth_failed_once_an_entry_decrypted() {
+    let vault = TempVault::new("worker-mixed-pin");
+    let outer: Arc<dyn OuterLayer> = Arc::new(MockOuter);
+    let pin_a = PinBuffer::new(b"123456".to_vec());
+    let pin_b = PinBuffer::new(b"654321".to_vec());
+
+    for (name, pin) in [("first", &pin_a), ("second", &pin_b), ("third", &pin_a)] {
+        let mut h = spawn_save_entry(
+            SaveEntryRequest {
+                vault_dir: vault.path().to_path_buf(),
+                name: name.to_string(),
+                pin: pin.clone(),
+                receivers: vec![ReceiverSpec {
+                    target: "ok".to_string(),
+                    argv: ok_receiver_argv(),
+                    tags: Vec::new(),
+                }],
+                secret: SecretBytes::new(b"val\n".to_vec()).unwrap(),
+                note: Zeroizing::new(String::new()),
+                meta: EntryMetadata::new_v2(true, None, None, Vec::new(), None, None).unwrap(),
+            },
+            Arc::clone(&outer),
+            None,
+        );
+        let (_, res) = collect_updates(&mut h);
+        assert!(matches!(res, WorkerResult::Save(Ok(()))));
+    }
+
+    let mut unlock = spawn_unlock_entries(
+        UnlockRequest {
+            vault_dir: vault.path().to_path_buf(),
+            entry_names: vec![
+                "first".to_string(),
+                "second".to_string(),
+                "third".to_string(),
+            ],
+            pin: pin_a,
+            targets: Vec::new(),
+            tags: Vec::new(),
+            options: DeliveryOptions::gui(),
+        },
+        Arc::clone(&outer),
+        None,
+    );
+    let (_, res) = collect_updates(&mut unlock);
+    match res {
+        WorkerResult::Unlock(Ok(batch)) => {
+            assert_eq!(batch.outcomes.len(), 3);
+            assert_eq!(batch.outcomes[0].entry, "first");
+            assert_eq!(batch.outcomes[0].status, UnlockEntryStatus::Delivered);
+            assert_eq!(batch.outcomes[1].entry, "second");
+            assert!(matches!(batch.outcomes[1].status, UnlockEntryStatus::Failed(_)));
+            assert_eq!(batch.outcomes[2].entry, "third");
+            assert_eq!(batch.outcomes[2].status, UnlockEntryStatus::Delivered);
+            assert_eq!(batch.delivered_count(), 2);
+            assert_eq!(batch.failed_count(), 1);
+        }
+        other => panic!("expected Unlock(Ok), got {other:?}"),
+    }
+}

@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -143,11 +143,20 @@ pub struct WorkerHandle {
 impl WorkerHandle {
     pub fn poll(&mut self) -> Vec<WorkerUpdate> {
         let mut updates = Vec::new();
-        while let Ok(upd) = self.rx.try_recv() {
-            if matches!(upd, WorkerUpdate::Finished(_)) {
-                self.finished = true;
+        loop {
+            match self.rx.try_recv() {
+                Ok(upd) => {
+                    if matches!(upd, WorkerUpdate::Finished(_)) {
+                        self.finished = true;
+                    }
+                    updates.push(upd);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.finished = true;
+                    break;
+                }
             }
-            updates.push(upd);
         }
         if self.finished {
             if let Some(h) = self.join.take() {
@@ -209,6 +218,7 @@ pub fn spawn_unlock_entries(
         let total = req.entry_names.len();
         let meta_entries = MetaStore::list_entries(&req.vault_dir).unwrap_or_default();
         let mut outcomes = Vec::with_capacity(total);
+        let mut any_decrypted = false;
 
         for (idx, name) in req.entry_names.iter().enumerate() {
             emit(tx, ctx, WorkerUpdate::Progress {
@@ -217,8 +227,14 @@ pub fn spawn_unlock_entries(
                 message: format!("Decrypting {name}..."),
             });
             let record = match decrypt_entry(&req.vault_dir, name, &req.pin, outer.as_ref()) {
-                Ok(rec) => rec,
-                Err(err @ CoreError::AuthFailed(_)) | Err(err @ CoreError::OuterLayer(_)) => {
+                Ok(rec) => {
+                    any_decrypted = true;
+                    rec
+                }
+                Err(err @ CoreError::OuterLayer(_)) => {
+                    return WorkerResult::Unlock(Err(err));
+                }
+                Err(err @ CoreError::AuthFailed(_)) if !any_decrypted => {
                     return WorkerResult::Unlock(Err(err));
                 }
                 Err(err) => {
@@ -331,4 +347,24 @@ pub fn spawn_verify_pin(
             verify_pin_any(&vault_dir, &names, &pin, outer.as_ref()).map(|(matched, _)| matched),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn worker_handle_transitions_to_not_running_on_panic_disconnect() {
+        let mut handle = spawn_job(None, |_tx, _ctx| {
+            panic!("simulated worker panic");
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while handle.is_running() && Instant::now() < deadline {
+            let _ = handle.poll();
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!handle.is_running());
+        assert!(handle.join.is_none());
+    }
 }
