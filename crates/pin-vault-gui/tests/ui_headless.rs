@@ -831,7 +831,7 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         true,
         0,
     );
-    let copy_btn = find_control_center(&revealed_rep, "viewed:Copy Secret");
+    let copy_btn = find_control_center(&revealed_rep, "viewed:Copy");
     let (_, copy_out) = click_manager(&ctx, &mut app, 700.0, 440.0, copy_btn, t_copy);
     assert!(app.state.clipboard_dirty);
     assert!(clipboard_texts(&copy_out).contains(&"super-secret-token-42".to_string()));
