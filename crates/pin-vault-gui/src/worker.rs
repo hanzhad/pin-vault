@@ -190,6 +190,32 @@ pub struct SaveEntryRequest {
     pub meta: EntryMetadata,
 }
 
+pub struct AddEntryRequest {
+    pub vault_dir: PathBuf,
+    pub name: String,
+    pub pin: PinBuffer,
+    pub existing_names: Vec<String>,
+    pub receivers: Vec<ReceiverSpec>,
+    pub secret: SecretBytes,
+    pub note: Zeroizing<String>,
+    pub meta: EntryMetadata,
+}
+
+pub struct UpdateEntryRequest {
+    pub vault_dir: PathBuf,
+    pub entry_name: String,
+    pub pin: PinBuffer,
+    pub new_secret: Option<SecretBytes>,
+    pub new_receivers: Option<Vec<ReceiverSpec>>,
+    pub replace_note: bool,
+    pub note: Zeroizing<String>,
+    pub kind: Option<String>,
+    pub description: Option<String>,
+    pub tags: Vec<String>,
+    pub expects: Option<String>,
+    pub receiver_target: Option<String>,
+}
+
 fn emit(tx: &Sender<WorkerUpdate>, ctx: &Option<egui::Context>, update: WorkerUpdate) {
     let _ = tx.send(update);
     if let Some(c) = ctx {
@@ -304,6 +330,61 @@ pub fn spawn_save_entry(
         emit(tx, ctx, WorkerUpdate::Progress { completed: 0, total: 1, message: format!("Encrypting {}...", req.name) });
         WorkerResult::Save(encrypt_and_store_entry_receivers(
             &req.vault_dir, &req.name, &req.pin, &req.receivers, &req.secret, req.note.as_str(), &req.meta, outer.as_ref(),
+        ))
+    })
+}
+
+pub fn spawn_add_entry(
+    req: AddEntryRequest,
+    outer: Arc<dyn OuterLayer>,
+    ctx: Option<egui::Context>,
+) -> WorkerHandle {
+    spawn_job(ctx, move |tx, ctx| {
+        if !req.existing_names.is_empty() {
+            emit(tx, ctx, WorkerUpdate::Progress { completed: 0, total: 2, message: "Verifying PIN...".into() });
+            if let Err(err) = verify_pin_any(&req.vault_dir, &req.existing_names, &req.pin, outer.as_ref()) {
+                return WorkerResult::Save(Err(err));
+            }
+        }
+        emit(tx, ctx, WorkerUpdate::Progress { completed: 1, total: 2, message: format!("Encrypting {}...", req.name) });
+        WorkerResult::Save(encrypt_and_store_entry_receivers(
+            &req.vault_dir, &req.name, &req.pin, &req.receivers, &req.secret, req.note.as_str(), &req.meta, outer.as_ref(),
+        ))
+    })
+}
+
+pub fn spawn_update_entry(
+    req: UpdateEntryRequest,
+    outer: Arc<dyn OuterLayer>,
+    ctx: Option<egui::Context>,
+) -> WorkerHandle {
+    spawn_job(ctx, move |tx, ctx| {
+        emit(tx, ctx, WorkerUpdate::Progress { completed: 0, total: 2, message: format!("Decrypting {}...", req.entry_name) });
+        let existing = match decrypt_entry(&req.vault_dir, &req.entry_name, &req.pin, outer.as_ref()) {
+            Ok(rec) => rec,
+            Err(err) => return WorkerResult::Save(Err(err)),
+        };
+        let final_secret = req.new_secret.unwrap_or_else(|| existing.secret.clone());
+        let final_receivers = req.new_receivers.unwrap_or_else(|| existing.receivers.clone());
+        let final_note = if req.replace_note {
+            req.note
+        } else {
+            Zeroizing::new(existing.note.as_str().to_string())
+        };
+        let meta = match EntryMetadata::new_v2(
+            !final_receivers.is_empty(),
+            req.kind,
+            req.description,
+            req.tags,
+            req.expects,
+            req.receiver_target,
+        ) {
+            Ok(m) => m,
+            Err(err) => return WorkerResult::Save(Err(err)),
+        };
+        emit(tx, ctx, WorkerUpdate::Progress { completed: 1, total: 2, message: format!("Encrypting {}...", req.entry_name) });
+        WorkerResult::Save(encrypt_and_store_entry_receivers(
+            &req.vault_dir, &req.entry_name, &req.pin, &final_receivers, &final_secret, final_note.as_str(), &meta, outer.as_ref(),
         ))
     })
 }

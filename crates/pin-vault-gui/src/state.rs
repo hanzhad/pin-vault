@@ -1067,6 +1067,12 @@ pub fn resolve_gui_vault_dir(
 }
 
 /// Headless-testable state machine for Mode 1 (Desktop Vault Manager).
+#[derive(Debug, Clone)]
+enum DialogWorkerKind {
+    Add { name: String },
+    Update { name: String },
+}
+
 pub struct VaultUiState {
     pub vault_dir: PathBuf,
     pub view: ManagerView,
@@ -1091,6 +1097,10 @@ pub struct VaultUiState {
     pub available_update: Option<String>,
     pub update_dismissed: bool,
     update_check_rx: Option<Receiver<Option<String>>>,
+    async_outer: Option<std::sync::Arc<dyn OuterLayer>>,
+    dialog_worker: Option<crate::worker::WorkerHandle>,
+    dialog_worker_kind: Option<DialogWorkerKind>,
+    dialog_busy_message: Option<String>,
 }
 
 impl VaultUiState {
@@ -1122,9 +1132,234 @@ impl VaultUiState {
             available_update: initial_update,
             update_dismissed: false,
             update_check_rx: None,
+            async_outer: None,
+            dialog_worker: None,
+            dialog_worker_kind: None,
+            dialog_busy_message: None,
         };
         state.refresh()?;
         Ok(state)
+    }
+
+    pub fn set_async_outer(&mut self, outer: std::sync::Arc<dyn OuterLayer>) {
+        self.async_outer = Some(outer);
+    }
+
+    pub fn has_async_outer(&self) -> bool {
+        self.async_outer.is_some()
+    }
+
+    pub fn is_dialog_busy(&self) -> bool {
+        self.dialog_worker.is_some()
+    }
+
+    pub fn dialog_busy_message(&self) -> Option<&str> {
+        self.dialog_busy_message.as_deref()
+    }
+
+    /// Start a non-blocking add-entry worker from Step 2 of `AddEntry`.
+    pub fn start_add_entry_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::{spawn_add_entry, AddEntryRequest};
+        let Some(outer) = self.async_outer.clone() else {
+            return false;
+        };
+        if self.dialog_worker.is_some() {
+            return true;
+        }
+        self.dialog_pin_revealed = false;
+        let prepared = match &mut self.active_dialog {
+            ActiveDialog::AddEntry(form) => {
+                form.error = None;
+                if form.step != DialogStep::Pin {
+                    Err(CoreError::InvalidInput("complete entry fields before submitting PIN".into()))
+                } else {
+                    let pin_text = std::mem::take(&mut form.pin);
+                    let confirm_text = std::mem::take(&mut form.confirm_pin);
+                    validate_add_entry_form(&self.vault_dir, form).map(|v| (v, pin_text, confirm_text))
+                }
+            }
+            _ => return false,
+        };
+        let (validated, pin_text, confirm_text) = match prepared {
+            Ok(v) => v,
+            Err(err) => {
+                self.record_add_error(&err);
+                return false;
+            }
+        };
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        let confirm = PinBuffer::from_string((*confirm_text).clone());
+        drop(pin_text);
+        drop(confirm_text);
+        let existing_names: Vec<String> = self.entries.iter().map(|e| e.name.clone()).collect();
+        let pin_check = if pin.is_empty() {
+            Err(CoreError::AuthFailed("no PIN given".into()))
+        } else if existing_names.is_empty() {
+            match pin.char_count() {
+                Ok(n) if n < MIN_NEW_PIN_CHARS => Err(CoreError::InvalidInput(format!(
+                    "PIN must be at least {MIN_NEW_PIN_CHARS} characters"
+                ))),
+                Err(e) => Err(e),
+                Ok(_) if pin != confirm => Err(CoreError::InvalidInput("PIN confirmation does not match".into())),
+                Ok(_) => Ok(()),
+            }
+        } else {
+            Ok(())
+        };
+        if let Err(err) = pin_check {
+            self.record_add_error(&err);
+            return false;
+        }
+        let name = validated.name.clone();
+        self.dialog_worker_kind = Some(DialogWorkerKind::Add { name: name.clone() });
+        self.dialog_busy_message = Some(format!("Encrypting {name}..."));
+        self.dialog_worker = Some(spawn_add_entry(
+            AddEntryRequest {
+                vault_dir: self.vault_dir.clone(),
+                name,
+                pin,
+                existing_names,
+                receivers: validated.receivers,
+                secret: validated.secret,
+                note: validated.note,
+                meta: validated.meta,
+            },
+            outer,
+            ctx,
+        ));
+        true
+    }
+
+    /// Start a non-blocking update-entry worker from Step 2 of `UpdateEntry`.
+    pub fn start_update_entry_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::{spawn_update_entry, UpdateEntryRequest};
+        let Some(outer) = self.async_outer.clone() else {
+            return false;
+        };
+        if self.dialog_worker.is_some() {
+            return true;
+        }
+        self.dialog_pin_revealed = false;
+        let prepared = match &mut self.active_dialog {
+            ActiveDialog::UpdateEntry(form) => {
+                form.error = None;
+                if form.step != DialogStep::Pin {
+                    Err(CoreError::InvalidInput("complete entry fields before submitting PIN".into()))
+                } else {
+                    let pin_text = std::mem::take(&mut form.pin);
+                    validate_update_entry_form(form).map(|v| (v, pin_text))
+                }
+            }
+            _ => return false,
+        };
+        let (validated, pin_text) = match prepared {
+            Ok(v) => v,
+            Err(err) => {
+                self.record_update_error(&err);
+                return false;
+            }
+        };
+        if pin_text.is_empty() {
+            self.record_update_error(&CoreError::AuthFailed("no PIN given".into()));
+            return false;
+        }
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+        let name = validated.entry_name.clone();
+        self.dialog_worker_kind = Some(DialogWorkerKind::Update { name: name.clone() });
+        self.dialog_busy_message = Some(format!("Updating {name}..."));
+        self.dialog_worker = Some(spawn_update_entry(
+            UpdateEntryRequest {
+                vault_dir: self.vault_dir.clone(),
+                entry_name: validated.entry_name,
+                pin,
+                new_secret: validated.new_secret,
+                new_receivers: validated.new_receivers,
+                replace_note: validated.replace_note,
+                note: validated.note,
+                kind: validated.kind,
+                description: validated.description,
+                tags: validated.tags,
+                expects: validated.expects,
+                receiver_target: validated.receiver_target,
+            },
+            outer,
+            ctx,
+        ));
+        true
+    }
+
+    fn record_add_error(&mut self, err: &CoreError) {
+        let msg = friendly_error_message(err);
+        if let ActiveDialog::AddEntry(ref mut form) = self.active_dialog {
+            form.clear_pins();
+            form.reset_reveal_flags();
+            form.error = Some(msg.clone());
+            if form.step == DialogStep::Pin {
+                if msg.contains("confirmation") {
+                    form.field_errors.confirm_pin = Some(msg);
+                } else {
+                    form.field_errors.pin = Some(msg);
+                }
+            }
+        }
+    }
+
+    fn record_update_error(&mut self, err: &CoreError) {
+        let msg = friendly_error_message(err);
+        if let ActiveDialog::UpdateEntry(ref mut form) = self.active_dialog {
+            form.clear_pins();
+            form.reset_reveal_flags();
+            form.error = Some(msg.clone());
+            if form.step == DialogStep::Pin {
+                form.field_errors.pin = Some(msg);
+            }
+        }
+    }
+
+    /// Poll any active non-blocking dialog worker without blocking the UI thread.
+    pub fn poll_dialog_worker(&mut self) {
+        use crate::worker::{WorkerResult, WorkerUpdate};
+        let updates = match self.dialog_worker.as_mut() {
+            Some(handle) => handle.poll(),
+            None => return,
+        };
+        let mut finished = None;
+        for upd in updates {
+            match upd {
+                WorkerUpdate::Progress { message, .. } => {
+                    self.dialog_busy_message = Some(message);
+                }
+                WorkerUpdate::Delivery(_) => {}
+                WorkerUpdate::Finished(res) => finished = Some(res),
+            }
+        }
+        let disconnected = self.dialog_worker.as_ref().is_some_and(|h| !h.is_running());
+        if finished.is_none() && !disconnected {
+            return;
+        }
+        self.dialog_worker = None;
+        self.dialog_busy_message = None;
+        let kind = self.dialog_worker_kind.take();
+        if let Some(WorkerResult::Save(res)) = finished {
+            match (kind, res) {
+                (Some(DialogWorkerKind::Add { name }), Ok(())) => {
+                    self.close_dialog();
+                    let _ = self.refresh();
+                    self.selected_entry = Some(name.clone());
+                    self.status_banner = Some(StatusBanner::success(format!("Added entry '{name}'.")));
+                }
+                (Some(DialogWorkerKind::Add { .. }), Err(err)) => self.record_add_error(&err),
+                (Some(DialogWorkerKind::Update { name }), Ok(())) => {
+                    self.close_dialog();
+                    let _ = self.refresh();
+                    self.selected_entry = Some(name.clone());
+                    self.status_banner = Some(StatusBanner::success(format!("Updated entry '{name}'.")));
+                }
+                (Some(DialogWorkerKind::Update { .. }), Err(err)) => self.record_update_error(&err),
+                _ => {}
+            }
+        }
     }
 
     /// Start a detached background update check when the cache is missing or stale.
