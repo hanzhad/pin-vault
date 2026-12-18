@@ -3101,6 +3101,7 @@ mod tests {
             tags: Vec::new(),
             expects: None,
             receiver_target: None,
+            receivers: Vec::new(),
         });
         assert!(!upd.replace_receiver);
         upd.receiver = sample_receiver();
@@ -3202,6 +3203,7 @@ mod tests {
             tags: vec!["ci".into()],
             expects: None,
             receiver_target: None,
+            receivers: Vec::new(),
         });
         assert!(validate_update_fields_inline(&upd, &mut cache).is_empty());
 

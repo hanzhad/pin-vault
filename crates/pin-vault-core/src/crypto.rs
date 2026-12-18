@@ -6,7 +6,10 @@ use rand::RngCore;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CoreError;
-use crate::memory::{DecryptedRecord, DerivedKey, PinBuffer, SecretBytes, MAX_SECRET_BYTES};
+use crate::memory::{
+    validate_receivers, DecryptedRecord, DerivedKey, PinBuffer, ReceiverSpec, SecretBytes,
+    MAX_RECEIVERS, MAX_SECRET_BYTES,
+};
 use crate::meta::{validate_entry_name, EntryFormat};
 
 pub const ENVELOPE_MAGIC: &[u8; 4] = b"PVLT";
@@ -35,6 +38,7 @@ pub const MIN_P_COST: u32 = 1;
 pub const MAX_P_COST: u32 = 16;
 
 pub const PAYLOAD_VERSION_1: u8 = 1;
+pub const PAYLOAD_VERSION_2: u8 = 2;
 
 /// Argon2id parameters stored in the `pin-vault4` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +251,61 @@ pub fn encode_inner_payload(
     Ok(out)
 }
 
+fn push_len_str(out: &mut Vec<u8>, s: &str, label: &str) -> Result<(), CoreError> {
+    let len = u32::try_from(s.len())
+        .map_err(|_| CoreError::InvalidInput(format!("{label} too long")))?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+    Ok(())
+}
+
+fn push_str_list(out: &mut Vec<u8>, items: &[String], label: &str) -> Result<(), CoreError> {
+    let count = u16::try_from(items.len())
+        .map_err(|_| CoreError::InvalidInput(format!("too many {label}s")))?;
+    out.extend_from_slice(&count.to_le_bytes());
+    for item in items {
+        push_len_str(out, item, label)?;
+    }
+    Ok(())
+}
+
+/// Serialize canonical v2 inner payload with multiple receivers inside a `Zeroizing<Vec<u8>>`.
+pub fn encode_inner_payload_v2(
+    receivers: &[ReceiverSpec],
+    secret: &SecretBytes,
+    note: &str,
+) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+    validate_receivers(receivers)?;
+    validate_note(note)?;
+    let recv_count = u16::try_from(receivers.len())
+        .map_err(|_| CoreError::InvalidInput("too many receivers".into()))?;
+    let secret_len = u32::try_from(secret.len())
+        .map_err(|_| CoreError::InvalidInput("secret length overflow".into()))?;
+    if secret_len == 0 || secret_len as usize > MAX_SECRET_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "secret length must be 1..={MAX_SECRET_BYTES} bytes"
+        )));
+    }
+    let note_len = u32::try_from(note.len())
+        .map_err(|_| CoreError::InvalidInput("note length overflow".into()))?;
+
+    let mut out = Zeroizing::new(Vec::with_capacity(
+        1 + 2 + 4 + secret.len() + 4 + note.len(),
+    ));
+    out.push(PAYLOAD_VERSION_2);
+    out.extend_from_slice(&recv_count.to_le_bytes());
+    for recv in receivers {
+        push_len_str(&mut out, &recv.target, "receiver target")?;
+        push_str_list(&mut out, &recv.argv, "receiver argument")?;
+        push_str_list(&mut out, &recv.tags, "receiver tag")?;
+    }
+    out.extend_from_slice(&secret_len.to_le_bytes());
+    out.extend_from_slice(secret.as_bytes());
+    out.extend_from_slice(&note_len.to_le_bytes());
+    out.extend_from_slice(note.as_bytes());
+    Ok(out)
+}
+
 fn take_slice<'a>(cursor: &mut &'a [u8], len: usize) -> Result<&'a [u8], CoreError> {
     if cursor.len() < len {
         return Err(CoreError::AuthFailed("truncated inner payload".into()));
@@ -280,26 +339,57 @@ impl Drop for ZeroizingArgv {
     }
 }
 
-/// Parse canonical v2 inner payload with bounds checks before allocations.
+fn take_str_list(cursor: &mut &[u8], label: &str) -> Result<ZeroizingArgv, CoreError> {
+    let count = take_u16_le(cursor)? as usize;
+    if count.saturating_mul(4) > cursor.len() {
+        return Err(CoreError::AuthFailed(format!("invalid {label} count")));
+    }
+    let mut items = ZeroizingArgv(Vec::with_capacity(count));
+    for _ in 0..count {
+        let len = take_u32_le(cursor)? as usize;
+        let bytes = take_slice(cursor, len)?;
+        let s = std::str::from_utf8(bytes)
+            .map_err(|_| CoreError::AuthFailed(format!("{label} is not valid UTF-8")))?;
+        items.0.push(s.to_string());
+    }
+    Ok(items)
+}
+
+fn parse_v2_receivers(cursor: &mut &[u8]) -> Result<Vec<ReceiverSpec>, CoreError> {
+    let count = take_u16_le(cursor)? as usize;
+    if count > MAX_RECEIVERS || count.saturating_mul(8) > cursor.len() {
+        return Err(CoreError::AuthFailed("invalid receiver count".into()));
+    }
+    let mut receivers = Vec::with_capacity(count);
+    for _ in 0..count {
+        let tlen = take_u32_le(cursor)? as usize;
+        let target = std::str::from_utf8(take_slice(cursor, tlen)?)
+            .map_err(|_| CoreError::AuthFailed("receiver target is not valid UTF-8".into()))?
+            .to_string();
+        let mut argv = take_str_list(cursor, "receiver argument")?;
+        let mut tags = take_str_list(cursor, "receiver tag")?;
+        let spec = ReceiverSpec::new(
+            target,
+            std::mem::take(&mut argv.0),
+            std::mem::take(&mut tags.0),
+        )
+        .map_err(|_| CoreError::AuthFailed("invalid receiver specification".into()))?;
+        receivers.push(spec);
+    }
+    validate_receivers(&receivers)
+        .map_err(|_| CoreError::AuthFailed("invalid receiver list".into()))?;
+    Ok(receivers)
+}
+
+/// Parse canonical v1 or v2 inner payload with bounds checks before allocations.
 pub fn parse_inner_payload(plaintext: &[u8]) -> Result<DecryptedRecord, CoreError> {
     let mut cursor = plaintext;
     let version = take_u8(&mut cursor)?;
-    if version != PAYLOAD_VERSION_1 {
-        return Err(CoreError::AuthFailed("unsupported inner payload version".into()));
-    }
-
-    let argv_count = take_u16_le(&mut cursor)? as usize;
-    if argv_count.saturating_mul(4) > cursor.len() {
-        return Err(CoreError::AuthFailed("invalid receiver argument count".into()));
-    }
-    let mut receiver_argv = ZeroizingArgv(Vec::with_capacity(argv_count));
-    for _ in 0..argv_count {
-        let arg_len = take_u32_le(&mut cursor)? as usize;
-        let arg_bytes = take_slice(&mut cursor, arg_len)?;
-        let arg = std::str::from_utf8(arg_bytes)
-            .map_err(|_| CoreError::AuthFailed("receiver argument is not valid UTF-8".into()))?;
-        receiver_argv.0.push(arg.to_string());
-    }
+    let (mut receiver_argv, receivers) = match version {
+        PAYLOAD_VERSION_1 => (take_str_list(&mut cursor, "receiver argument")?, None),
+        PAYLOAD_VERSION_2 => (ZeroizingArgv(Vec::new()), Some(parse_v2_receivers(&mut cursor)?)),
+        _ => return Err(CoreError::AuthFailed("unsupported inner payload version".into())),
+    };
 
     let secret_len = take_u32_le(&mut cursor)? as usize;
     if secret_len == 0 || secret_len > MAX_SECRET_BYTES {
@@ -326,21 +416,21 @@ pub fn parse_inner_payload(plaintext: &[u8]) -> Result<DecryptedRecord, CoreErro
         ));
     }
 
-    Ok(DecryptedRecord::new(
-        EntryFormat::PinVault4,
-        std::mem::take(&mut receiver_argv.0),
-        secret,
-        note,
-    ))
+    Ok(match receivers {
+        Some(list) => DecryptedRecord::with_receivers(EntryFormat::PinVault4, list, secret, note),
+        None => DecryptedRecord::new(
+            EntryFormat::PinVault4,
+            std::mem::take(&mut receiver_argv.0),
+            secret,
+            note,
+        ),
+    })
 }
 
-/// Encrypt an entry into a `pin-vault4` inner envelope using explicit KDF parameters.
-pub fn encrypt_v4_with_params(
+fn encrypt_v4_payload(
     entry_name: &str,
     pin: &PinBuffer,
-    receiver_argv: &[String],
-    secret: &SecretBytes,
-    note: &str,
+    payload: &[u8],
     params: KdfParams,
 ) -> Result<Vec<u8>, CoreError> {
     validate_entry_name(entry_name)?;
@@ -364,14 +454,13 @@ pub fn encrypt_v4_with_params(
 
     let aad = build_aad(&header, entry_name)?;
     let key = derive_key_v4(pin, &salt, params)?;
-    let payload = encode_inner_payload(receiver_argv, secret, note)?;
 
     let cipher = XChaCha20Poly1305::new(key.as_bytes().into());
     let ciphertext = cipher
         .encrypt(
             XNonce::from_slice(&nonce),
             Payload {
-                msg: payload.as_slice(),
+                msg: payload,
                 aad: &aad,
             },
         )
@@ -389,6 +478,32 @@ pub fn encrypt_v4_with_params(
     Ok(out)
 }
 
+/// Encrypt an entry into a `pin-vault4` inner envelope using explicit KDF parameters.
+pub fn encrypt_v4_with_params(
+    entry_name: &str,
+    pin: &PinBuffer,
+    receiver_argv: &[String],
+    secret: &SecretBytes,
+    note: &str,
+    params: KdfParams,
+) -> Result<Vec<u8>, CoreError> {
+    let payload = encode_inner_payload(receiver_argv, secret, note)?;
+    encrypt_v4_payload(entry_name, pin, payload.as_slice(), params)
+}
+
+/// Encrypt a multi-receiver entry into a `pin-vault4` v2 envelope using explicit KDF parameters.
+pub fn encrypt_v4_receivers_with_params(
+    entry_name: &str,
+    pin: &PinBuffer,
+    receivers: &[ReceiverSpec],
+    secret: &SecretBytes,
+    note: &str,
+    params: KdfParams,
+) -> Result<Vec<u8>, CoreError> {
+    let payload = encode_inner_payload_v2(receivers, secret, note)?;
+    encrypt_v4_payload(entry_name, pin, payload.as_slice(), params)
+}
+
 /// Encrypt an entry into a `pin-vault4` inner envelope using active KDF parameters.
 pub fn encrypt_v4(
     entry_name: &str,
@@ -401,6 +516,24 @@ pub fn encrypt_v4(
         entry_name,
         pin,
         receiver_argv,
+        secret,
+        note,
+        KdfParams::active(),
+    )
+}
+
+/// Encrypt a multi-receiver entry into a `pin-vault4` v2 envelope using active KDF parameters.
+pub fn encrypt_v4_receivers(
+    entry_name: &str,
+    pin: &PinBuffer,
+    receivers: &[ReceiverSpec],
+    secret: &SecretBytes,
+    note: &str,
+) -> Result<Vec<u8>, CoreError> {
+    encrypt_v4_receivers_with_params(
+        entry_name,
+        pin,
+        receivers,
         secret,
         note,
         KdfParams::active(),

@@ -115,6 +115,15 @@ pub fn validate_non_empty_label(label: &str, field: &str) -> Result<(), CoreErro
     Ok(())
 }
 
+/// Non-secret display metadata for one receiver stored in `<name>.meta`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiverMetadata {
+    pub target: String,
+    pub command: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
 /// Non-secret metadata stored in `<name>.meta`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryMetadata {
@@ -129,6 +138,8 @@ pub struct EntryMetadata {
     pub tags: Vec<String>,
     pub expects: Option<String>,
     pub receiver_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receivers: Vec<ReceiverMetadata>,
 }
 
 impl EntryMetadata {
@@ -164,6 +175,7 @@ impl EntryMetadata {
             tags,
             expects,
             receiver_target,
+            receivers: Vec::new(),
         })
     }
 
@@ -199,6 +211,9 @@ impl EntryMetadata {
         if let Some(ref rt) = parsed.receiver_target {
             validate_non_empty_label(rt, "receiver_target").ok()?;
         }
+        for recv in &mut parsed.receivers {
+            recv.tags = normalize_tags(std::mem::take(&mut recv.tags)).ok()?;
+        }
         Some(parsed)
     }
 }
@@ -215,6 +230,8 @@ pub struct VaultEntryInfo {
     pub tags: Vec<String>,
     pub expects: Option<String>,
     pub receiver_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receivers: Vec<ReceiverMetadata>,
 }
 
 impl VaultEntryInfo {
@@ -231,6 +248,7 @@ impl VaultEntryInfo {
                 tags: m.tags,
                 expects: m.expects,
                 receiver_target: m.receiver_target,
+                receivers: m.receivers,
             },
             None => Self {
                 name,
@@ -242,8 +260,18 @@ impl VaultEntryInfo {
                 tags: Vec::new(),
                 expects: None,
                 receiver_target: None,
+                receivers: Vec::new(),
             },
         }
+    }
+
+    /// Return true when `tag` matches an entry tag or any receiver tag.
+    pub fn matches_tag(&self, tag: &str) -> bool {
+        self.tags.iter().any(|t| t == tag)
+            || self
+                .receivers
+                .iter()
+                .any(|r| r.tags.iter().any(|t| t == tag))
     }
 }
 
