@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals};
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle, Visuals};
 
 /// Page title font size in logical points.
 pub const PAGE_TITLE_SIZE: f32 = 20.0;
@@ -36,6 +36,28 @@ pub const CONTROL_HEIGHT: f32 = 32.0;
 /// Corner radius for cards, alerts, and controls in logical points.
 pub const CORNER_RADIUS: f32 = 8.0;
 
+/// M3 typography, spacing, and corner-radius tokens.
+pub const HEADLINE_SMALL_SIZE: f32 = 22.0;
+pub const TITLE_MEDIUM_SIZE: f32 = 16.0;
+pub const TITLE_SMALL_SIZE: f32 = 14.0;
+pub const BODY_MEDIUM_SIZE: f32 = 14.0;
+pub const BODY_SMALL_SIZE: f32 = 12.5;
+pub const LABEL_LARGE_SIZE: f32 = 14.0;
+pub const LABEL_SMALL_SIZE: f32 = 11.5;
+pub const MONO_BODY_SIZE: f32 = 13.0;
+pub const SPACE_1: f32 = 4.0;
+pub const SPACE_2: f32 = 8.0;
+pub const SPACE_3: f32 = 12.0;
+pub const SPACE_4: f32 = 16.0;
+pub const SPACE_6: f32 = 24.0;
+pub const SPACE_8: f32 = 32.0;
+pub const RADIUS_CHIP: u8 = 8;
+pub const RADIUS_SMALL: u8 = 12;
+pub const RADIUS_MEDIUM: u8 = 16;
+pub const RADIUS_PILL: u8 = 20;
+pub const RADIUS_SEARCH_PILL: u8 = 22;
+pub const RADIUS_LARGE: u8 = 24;
+
 /// Theme preference for GUI windows.
 pub use crate::state::ThemePreference;
 
@@ -67,69 +89,92 @@ pub struct ThemePalette {
     pub info: Color32,
     pub info_bg: Color32,
     pub info_fg: Color32,
+    // Material 3 surface, text, accent, and semantic tokens
+    pub surface: Color32,
+    pub surface_container_lowest: Color32,
+    pub surface_container_low: Color32,
+    pub surface_container: Color32,
+    pub surface_container_high: Color32,
+    pub surface_container_highest: Color32,
+    pub outline_variant: Color32,
+    pub outline: Color32,
+    pub scrim: Color32,
+    pub on_surface: Color32,
+    pub on_surface_variant: Color32,
+    pub on_surface_muted: Color32,
+    pub primary: Color32,
+    pub on_primary: Color32,
+    pub primary_hover: Color32,
+    pub primary_container: Color32,
+    pub on_primary_container: Color32,
+    pub success_container: Color32,
+    pub on_success_container: Color32,
+    pub warning_container: Color32,
+    pub on_warning_container: Color32,
+    pub error: Color32,
+    pub error_container: Color32,
+    pub on_error_container: Color32,
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb(((hex >> 16) & 0xFF) as u8, ((hex >> 8) & 0xFF) as u8, (hex & 0xFF) as u8)
 }
 
 impl ThemePalette {
-    /// Return the dark theme color palette with WCAG AA contrast ratios.
-    pub const fn dark() -> Self {
+    #[allow(clippy::too_many_arguments)]
+    const fn from_m3(
+        is_dark: bool,
+        surface: Color32, surface_container_lowest: Color32, surface_container_low: Color32,
+        surface_container: Color32, surface_container_high: Color32, surface_container_highest: Color32,
+        outline_variant: Color32, outline: Color32, scrim: Color32,
+        on_surface: Color32, on_surface_variant: Color32, on_surface_muted: Color32,
+        primary: Color32, on_primary: Color32, primary_hover: Color32,
+        primary_container: Color32, on_primary_container: Color32,
+        success: Color32, success_container: Color32, on_success_container: Color32,
+        warning: Color32, warning_container: Color32, on_warning_container: Color32,
+        error: Color32, error_container: Color32, on_error_container: Color32,
+        accent_primary: Color32,
+    ) -> Self {
         Self {
-            is_dark: true,
-            bg_canvas: Color32::from_rgb(17, 21, 28),
-            bg_sidebar: Color32::from_rgb(22, 27, 36),
-            bg_card: Color32::from_rgb(27, 34, 45),
-            bg_elevated: Color32::from_rgb(34, 43, 57),
-            bg_input: Color32::from_rgb(19, 24, 32),
-            border_subtle: Color32::from_rgb(44, 55, 72),
-            border_strong: Color32::from_rgb(67, 83, 107),
-            text_primary: Color32::from_rgb(241, 245, 249),
-            text_secondary: Color32::from_rgb(203, 213, 225),
-            text_muted: Color32::from_rgb(154, 168, 189),
-            accent_primary: Color32::from_rgb(37, 99, 235),
-            accent_text: Color32::from_rgb(147, 197, 253),
-            success: Color32::from_rgb(52, 211, 153),
-            success_bg: Color32::from_rgb(15, 46, 36),
-            success_fg: Color32::from_rgb(110, 231, 183),
-            warning: Color32::from_rgb(251, 191, 36),
-            warning_bg: Color32::from_rgb(51, 35, 10),
-            warning_fg: Color32::from_rgb(253, 230, 138),
-            danger: Color32::from_rgb(248, 113, 113),
-            danger_bg: Color32::from_rgb(56, 20, 25),
-            danger_fg: Color32::from_rgb(254, 202, 202),
-            info: Color32::from_rgb(56, 189, 248),
-            info_bg: Color32::from_rgb(14, 41, 59),
-            info_fg: Color32::from_rgb(186, 230, 253),
+            is_dark, bg_canvas: surface, bg_sidebar: surface_container_low,
+            bg_card: surface_container_lowest, bg_elevated: surface_container,
+            bg_input: surface_container_lowest, border_subtle: outline_variant,
+            border_strong: outline, text_primary: on_surface, text_secondary: on_surface_variant,
+            text_muted: on_surface_muted, accent_primary, accent_text: primary,
+            success, success_bg: success_container, success_fg: on_success_container,
+            warning, warning_bg: warning_container, warning_fg: on_warning_container,
+            danger: error, danger_bg: error_container, danger_fg: on_error_container,
+            info: primary, info_bg: primary_container, info_fg: on_primary_container,
+            surface, surface_container_lowest, surface_container_low, surface_container,
+            surface_container_high, surface_container_highest, outline_variant, outline, scrim,
+            on_surface, on_surface_variant, on_surface_muted, primary, on_primary, primary_hover,
+            primary_container, on_primary_container, success_container, on_success_container,
+            warning_container, on_warning_container, error, error_container, on_error_container,
         }
     }
 
-    /// Return the light theme color palette with WCAG AA contrast ratios.
+    /// Return the Material 3 Dark theme palette with WCAG AA contrast ratios.
+    pub const fn dark() -> Self {
+        Self::from_m3(
+            true, rgb(0x131314), rgb(0x0E0E0F), rgb(0x1B1C1E), rgb(0x202124), rgb(0x282A2D),
+            rgb(0x33363A), rgb(0x444746), rgb(0x8E918F), Color32::from_black_alpha(133),
+            rgb(0xE3E3E3), rgb(0xC4C7C5), rgb(0x9AA0A6), rgb(0xA8C7FA), rgb(0x062E6F),
+            rgb(0xC2D7FC), rgb(0x004A77), rgb(0xC2E7FF), rgb(0x6DD58C), rgb(0x0F5223),
+            rgb(0xC4EED0), rgb(0xFDD663), rgb(0x5C3800), rgb(0xFEEFC3), rgb(0xF2B8B5),
+            rgb(0x8C1D18), rgb(0xF9DEDC), rgb(0x0B57D0),
+        )
+    }
+
+    /// Return the Material 3 Light theme palette with WCAG AA contrast ratios.
     pub const fn light() -> Self {
-        Self {
-            is_dark: false,
-            bg_canvas: Color32::from_rgb(244, 246, 250),
-            bg_sidebar: Color32::from_rgb(235, 240, 247),
-            bg_card: Color32::from_rgb(255, 255, 255),
-            bg_elevated: Color32::from_rgb(248, 250, 252),
-            bg_input: Color32::from_rgb(255, 255, 255),
-            border_subtle: Color32::from_rgb(208, 217, 230),
-            border_strong: Color32::from_rgb(148, 163, 184),
-            text_primary: Color32::from_rgb(15, 23, 42),
-            text_secondary: Color32::from_rgb(51, 65, 85),
-            text_muted: Color32::from_rgb(71, 85, 105),
-            accent_primary: Color32::from_rgb(29, 78, 216),
-            accent_text: Color32::from_rgb(29, 78, 216),
-            success: Color32::from_rgb(4, 120, 87),
-            success_bg: Color32::from_rgb(220, 252, 231),
-            success_fg: Color32::from_rgb(6, 95, 70),
-            warning: Color32::from_rgb(146, 64, 14),
-            warning_bg: Color32::from_rgb(254, 243, 199),
-            warning_fg: Color32::from_rgb(120, 53, 15),
-            danger: Color32::from_rgb(185, 28, 28),
-            danger_bg: Color32::from_rgb(254, 226, 226),
-            danger_fg: Color32::from_rgb(153, 27, 27),
-            info: Color32::from_rgb(3, 105, 161),
-            info_bg: Color32::from_rgb(224, 242, 254),
-            info_fg: Color32::from_rgb(7, 89, 133),
-        }
+        Self::from_m3(
+            false, rgb(0xF8FAFD), rgb(0xFFFFFF), rgb(0xF0F4F9), rgb(0xE9EEF6), rgb(0xDDE3EA),
+            rgb(0xD3DCE6), rgb(0xC4C7C5), rgb(0x747775), Color32::from_black_alpha(82),
+            rgb(0x1F1F1F), rgb(0x444746), rgb(0x5E6368), rgb(0x0B57D0), rgb(0xFFFFFF),
+            rgb(0x0842A0), rgb(0xD3E3FD), rgb(0x041E49), rgb(0x146C2E), rgb(0xC4EED0),
+            rgb(0x072711), rgb(0x9A5B00), rgb(0xFEEFC3), rgb(0x3F2400), rgb(0xB3261E),
+            rgb(0xF9DEDC), rgb(0x410E0B), rgb(0x0B57D0),
+        )
     }
 
     /// Resolve a `ThemePalette` from a preference and system dark-mode flag.
@@ -167,8 +212,8 @@ pub fn apply_theme(ctx: &egui::Context, pref: ThemePreference) -> ThemePalette {
     };
     let palette = ThemePalette::resolve(pref, system_dark);
 
-    let radius = CornerRadius::same(CORNER_RADIUS as u8);
-    let control_radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(RADIUS_LARGE);
+    let control_radius = CornerRadius::same(RADIUS_PILL);
 
     let mut visuals = if palette.is_dark {
         Visuals::dark()
@@ -179,12 +224,13 @@ pub fn apply_theme(ctx: &egui::Context, pref: ThemePreference) -> ThemePalette {
     visuals.dark_mode = palette.is_dark;
     visuals.override_text_color = Some(palette.text_primary);
     visuals.panel_fill = palette.bg_canvas;
-    visuals.window_fill = palette.bg_card;
+    visuals.window_fill = palette.surface_container_high;
     visuals.extreme_bg_color = palette.bg_input;
-    visuals.faint_bg_color = palette.bg_elevated;
+    visuals.faint_bg_color = palette.surface_container_low;
     visuals.code_bg_color = palette.bg_elevated;
     visuals.window_corner_radius = radius;
-    visuals.window_stroke = Stroke::new(1.0_f32, palette.border_subtle);
+    visuals.window_stroke = if palette.is_dark { Stroke::new(1.0_f32, palette.outline_variant) } else { Stroke::NONE };
+    visuals.window_shadow = if palette.is_dark { Shadow::NONE } else { Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(30) } };
     visuals.menu_corner_radius = control_radius;
     visuals.hyperlink_color = palette.accent_text;
     visuals.warn_fg_color = palette.warning;
@@ -201,13 +247,13 @@ pub fn apply_theme(ctx: &egui::Context, pref: ThemePreference) -> ThemePalette {
 
     visuals.widgets.inactive.bg_fill = palette.bg_elevated;
     visuals.widgets.inactive.weak_bg_fill = palette.bg_elevated;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette.border_subtle);
+    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, palette.text_primary);
     visuals.widgets.inactive.corner_radius = control_radius;
 
-    visuals.widgets.hovered.bg_fill = palette.bg_elevated;
-    visuals.widgets.hovered.weak_bg_fill = palette.bg_elevated;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, palette.border_strong);
+    visuals.widgets.hovered.bg_fill = palette.surface_container_high;
+    visuals.widgets.hovered.weak_bg_fill = palette.surface_container_high;
+    visuals.widgets.hovered.bg_stroke = Stroke::NONE;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, palette.text_primary);
     visuals.widgets.hovered.corner_radius = control_radius;
 

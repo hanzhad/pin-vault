@@ -1335,10 +1335,10 @@ fn icon_and_desktop_assets_are_valid() {
     assert!(icon.rgba.chunks_exact(4).any(|px| px[3] > 0));
 
     let ico = pin_vault_gui::icon::encode_ico_bytes();
-    assert!(ico.len() > 6 + 4 * 16);
+    assert!(ico.len() > 6 + 5 * 16);
     assert_eq!(&ico[0..4], &[0, 0, 1, 0]);
-    assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), 4);
-    for (idx, expected_dim) in [16u8, 32, 48, 64].into_iter().enumerate() {
+    assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), 5);
+    for (idx, expected_dim) in [16u8, 32, 48, 64, 0].into_iter().enumerate() {
         let entry = &ico[6 + idx * 16..6 + (idx + 1) * 16];
         assert_eq!(entry[0], expected_dim);
         assert_eq!(entry[1], expected_dim);
