@@ -168,6 +168,7 @@ impl ManagerApp {
         exit_code: Arc<Mutex<i32>>,
     ) -> Self {
         state.start_background_update_check();
+        state.set_async_outer(Arc::new(DefaultOuterLayer));
         Self {
             state,
             outer: Box::new(DefaultOuterLayer),
@@ -209,6 +210,7 @@ impl ManagerApp {
     pub fn render_manager_frame(&mut self, ctx: &egui::Context, now: Instant) -> FrameLayoutReport {
         let mut report = FrameLayoutReport::new(ctx.screen_rect());
         self.state.tick(now);
+        self.state.poll_dialog_worker_at(now);
 
         if self.state.take_clipboard_wipe_request() {
             ctx.copy_text(String::new());
@@ -235,7 +237,9 @@ impl ManagerApp {
             }
         }
 
-        if self.state.has_active_timers() {
+        if self.state.is_dialog_busy() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else if self.state.has_active_timers() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
 
@@ -391,9 +395,10 @@ impl LogonUnlockApp {
     /// Construct the production logon unlock app with `eframe` context and system backends.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        state: LogonState,
+        mut state: LogonState,
         exit_code: Arc<Mutex<i32>>,
     ) -> Self {
+        state.set_async_outer(Arc::new(DefaultOuterLayer));
         Self {
             state,
             outer: Box::new(DefaultOuterLayer),
@@ -421,6 +426,20 @@ impl LogonUnlockApp {
         }
     }
 
+    /// Construct a headless logon unlock app configured for non-blocking background workers.
+    pub fn new_headless_async(mut state: LogonState, outer: Arc<dyn OuterLayer>) -> Self {
+        let initial_exit = state.exit_code;
+        state.set_async_outer(outer);
+        Self {
+            state,
+            outer: Box::new(DefaultOuterLayer),
+            deliverer: Box::new(CoreSecretDeliverer),
+            egui_ctx: None,
+            exit_code: Arc::new(Mutex::new(initial_exit)),
+            focus_armed: true,
+        }
+    }
+
     /// Return the current process exit code stored by the app.
     pub fn exit_code(&self) -> i32 {
         *self.exit_code.lock().unwrap()
@@ -432,8 +451,12 @@ impl LogonUnlockApp {
         self.state.tick(now);
 
         if ctx.input(|i| i.viewport().close_requested()) {
-            self.state.dismiss_or_cancel();
-            clear_egui_sensitive_memory(ctx);
+            if self.state.is_unlocking() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else {
+                self.state.dismiss_or_cancel();
+                clear_egui_sensitive_memory(ctx);
+            }
         }
 
         let palette = apply_theme(ctx, ThemePreference::System);

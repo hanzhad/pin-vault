@@ -148,6 +148,57 @@ pub enum UnlockScope {
     All,
     Selected(String),
     ByTag,
+    ByTarget,
+    EntryTarget { entry: String, target: String },
+}
+
+/// Live streaming state for the focused S4a/S4b Unlock modal.
+pub struct DialogUnlockLive {
+    pub statuses: Vec<(String, LogonDeliveryStatus)>,
+    pub output: crate::worker::CapturedOutputBuffer,
+    pub output_expanded: bool,
+    pub output_filter: crate::widgets::OutputFilter,
+    pub summary: Option<crate::worker::UnlockBatchResult>,
+    pub target_input: String,
+}
+
+impl Default for DialogUnlockLive {
+    fn default() -> Self {
+        Self {
+            statuses: Vec::new(),
+            output: crate::worker::CapturedOutputBuffer::new(),
+            output_expanded: false,
+            output_filter: crate::widgets::OutputFilter::All,
+            summary: None,
+            target_input: String::new(),
+        }
+    }
+}
+
+impl DialogUnlockLive {
+    pub fn clear(&mut self) {
+        self.statuses.clear();
+        self.output.clear();
+        self.output_expanded = false;
+        self.output_filter = crate::widgets::OutputFilter::All;
+        self.summary = None;
+        self.target_input.clear();
+    }
+
+    pub fn upsert_status(&mut self, label: String, status: LogonDeliveryStatus) {
+        if let Some(row) = self.statuses.iter_mut().find(|(l, _)| *l == label) {
+            row.1 = status;
+        } else {
+            self.statuses.push((label, status));
+        }
+    }
+}
+
+/// AEAD-verified receiver entry displayed in the S2b revealed secret panel.
+pub struct VerifiedReceiverDisplay {
+    pub target: String,
+    pub tags: Vec<String>,
+    pub command: Zeroizing<String>,
 }
 
 /// Decrypted secret held in zeroizing memory for the View Secret panel.
@@ -159,6 +210,7 @@ pub struct ViewedSecretState {
     pub note: Zeroizing<String>,
     pub receiver_count: usize,
     pub receiver_command: Zeroizing<String>,
+    pub verified_receivers: Vec<VerifiedReceiverDisplay>,
     pub revealed: bool,
     pub expires_at: Instant,
 }
@@ -175,6 +227,15 @@ impl ViewedSecretState {
         note.push_str(rec.note.as_str());
         let receiver_count = rec.receiver_argv.len();
         let receiver_command = Zeroizing::new(format_receiver_argv(&rec.receiver_argv));
+        let verified_receivers = rec
+            .receivers
+            .iter()
+            .map(|r| VerifiedReceiverDisplay {
+                target: r.target.clone(),
+                tags: r.tags.clone(),
+                command: Zeroizing::new(format_receiver_argv(&r.argv)),
+            })
+            .collect();
         Self {
             entry_name,
             format: rec.format,
@@ -183,6 +244,7 @@ impl ViewedSecretState {
             note,
             receiver_count,
             receiver_command,
+            verified_receivers,
             revealed: false,
             expires_at: now + SECRET_AUTO_CLEAR_DURATION,
         }
@@ -201,6 +263,10 @@ impl ViewedSecretState {
         self.secret_utf8 = None;
         self.note.zeroize();
         self.receiver_command.zeroize();
+        for recv in &mut self.verified_receivers {
+            recv.command.zeroize();
+        }
+        self.verified_receivers.clear();
         self.receiver_count = 0;
         self.revealed = false;
     }
@@ -413,6 +479,8 @@ pub struct AddEntryForm {
     pub pin: Zeroizing<String>,
     pub confirm_pin: Zeroizing<String>,
     pub pin_revealed: bool,
+    pub delivery_section_open: bool,
+    pub org_section_open: bool,
     pub field_errors: FieldErrors,
     pub error: Option<String>,
 }
@@ -436,6 +504,8 @@ impl AddEntryForm {
             pin: Zeroizing::new(String::new()),
             confirm_pin: Zeroizing::new(String::new()),
             pin_revealed: false,
+            delivery_section_open: false,
+            org_section_open: false,
             field_errors: FieldErrors::default(),
             error: None,
         }
@@ -519,6 +589,7 @@ pub struct UpdateEntryForm {
     pub receiver_target: String,
     pub pin: Zeroizing<String>,
     pub pin_revealed: bool,
+    pub delivery_section_open: bool,
     pub field_errors: FieldErrors,
     pub error: Option<String>,
 }
@@ -553,6 +624,7 @@ impl UpdateEntryForm {
             receiver_target: info.receiver_target.clone().unwrap_or_default(),
             pin: Zeroizing::new(String::new()),
             pin_revealed: false,
+            delivery_section_open: false,
             field_errors: FieldErrors::default(),
             error: None,
         }
@@ -1047,6 +1119,16 @@ pub fn resolve_gui_vault_dir(
 }
 
 /// Headless-testable state machine for Mode 1 (Desktop Vault Manager).
+#[derive(Debug, Clone)]
+enum DialogWorkerKind {
+    Add { name: String },
+    Update { name: String },
+    Unlock,
+    Reveal { name: String },
+    Delete { name: String },
+    Repin,
+}
+
 pub struct VaultUiState {
     pub vault_dir: PathBuf,
     pub view: ManagerView,
@@ -1056,6 +1138,8 @@ pub struct VaultUiState {
     pub tag_filter: Option<String>,
     pub kind_filter: Option<String>,
     pub selected_entry: Option<String>,
+    pub inspector_open: bool,
+    pub tag_overflow_open: bool,
     pub status_banner: Option<StatusBanner>,
     pub unlock_report: Option<UnlockReport>,
     pub viewed_secret: Option<ViewedSecretState>,
@@ -1066,9 +1150,20 @@ pub struct VaultUiState {
     pub receiver_probe_cache: ReceiverProbeCache,
     pub dialog_pin_revealed: bool,
     pub active_dialog: ActiveDialog,
+    pub unlock_live: DialogUnlockLive,
     pub available_update: Option<String>,
     pub update_dismissed: bool,
     update_check_rx: Option<Receiver<Option<String>>>,
+    async_outer: Option<std::sync::Arc<dyn OuterLayer>>,
+    dialog_worker: Option<crate::worker::WorkerHandle>,
+    dialog_worker_kind: Option<DialogWorkerKind>,
+    dialog_busy_message: Option<String>,
+}
+
+struct ResolvedUnlockScope {
+    entry_names: Vec<String>,
+    targets: Vec<String>,
+    tags: Vec<String>,
 }
 
 impl VaultUiState {
@@ -1085,6 +1180,8 @@ impl VaultUiState {
             tag_filter: None,
             kind_filter: None,
             selected_entry: None,
+            inspector_open: false,
+            tag_overflow_open: false,
             status_banner: None,
             unlock_report: None,
             viewed_secret: None,
@@ -1095,12 +1192,499 @@ impl VaultUiState {
             receiver_probe_cache: ReceiverProbeCache::new(),
             dialog_pin_revealed: false,
             active_dialog: ActiveDialog::None,
+            unlock_live: DialogUnlockLive::default(),
             available_update: initial_update,
             update_dismissed: false,
             update_check_rx: None,
+            async_outer: None,
+            dialog_worker: None,
+            dialog_worker_kind: None,
+            dialog_busy_message: None,
         };
         state.refresh()?;
         Ok(state)
+    }
+
+    pub fn set_async_outer(&mut self, outer: std::sync::Arc<dyn OuterLayer>) {
+        self.async_outer = Some(outer);
+    }
+
+    pub fn has_async_outer(&self) -> bool {
+        self.async_outer.is_some()
+    }
+
+    pub fn is_dialog_busy(&self) -> bool {
+        self.dialog_worker.is_some()
+    }
+
+    pub fn dialog_busy_message(&self) -> Option<&str> {
+        self.dialog_busy_message.as_deref()
+    }
+
+    /// Start a non-blocking add-entry worker from Step 2 of `AddEntry`.
+    pub fn start_add_entry_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::{spawn_add_entry, AddEntryRequest};
+        let Some(outer) = self.async_outer.clone() else {
+            return false;
+        };
+        if self.dialog_worker.is_some() {
+            return true;
+        }
+        self.dialog_pin_revealed = false;
+        let prepared = match &mut self.active_dialog {
+            ActiveDialog::AddEntry(form) => {
+                form.error = None;
+                if form.step != DialogStep::Pin {
+                    Err(CoreError::InvalidInput("complete entry fields before submitting PIN".into()))
+                } else {
+                    let pin_text = std::mem::take(&mut form.pin);
+                    let confirm_text = std::mem::take(&mut form.confirm_pin);
+                    validate_add_entry_form(&self.vault_dir, form).map(|v| (v, pin_text, confirm_text))
+                }
+            }
+            _ => return false,
+        };
+        let (validated, pin_text, confirm_text) = match prepared {
+            Ok(v) => v,
+            Err(err) => {
+                self.record_add_error(&err);
+                return false;
+            }
+        };
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        let confirm = PinBuffer::from_string((*confirm_text).clone());
+        drop(pin_text);
+        drop(confirm_text);
+        let existing_names: Vec<String> = self.entries.iter().map(|e| e.name.clone()).collect();
+        let pin_check = if pin.is_empty() {
+            Err(CoreError::AuthFailed("no PIN given".into()))
+        } else if existing_names.is_empty() {
+            match pin.char_count() {
+                Ok(n) if n < MIN_NEW_PIN_CHARS => Err(CoreError::InvalidInput(format!(
+                    "PIN must be at least {MIN_NEW_PIN_CHARS} characters"
+                ))),
+                Err(e) => Err(e),
+                Ok(_) if pin != confirm => Err(CoreError::InvalidInput("PIN confirmation does not match".into())),
+                Ok(_) => Ok(()),
+            }
+        } else {
+            Ok(())
+        };
+        if let Err(err) = pin_check {
+            self.record_add_error(&err);
+            return false;
+        }
+        let name = validated.name.clone();
+        self.dialog_worker_kind = Some(DialogWorkerKind::Add { name: name.clone() });
+        self.dialog_busy_message = Some(format!("Encrypting {name}..."));
+        self.dialog_worker = Some(spawn_add_entry(
+            AddEntryRequest {
+                vault_dir: self.vault_dir.clone(),
+                name,
+                pin,
+                existing_names,
+                receivers: validated.receivers,
+                secret: validated.secret,
+                note: validated.note,
+                meta: validated.meta,
+            },
+            outer,
+            ctx,
+        ));
+        true
+    }
+
+    /// Start a non-blocking update-entry worker from Step 2 of `UpdateEntry`.
+    pub fn start_update_entry_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::{spawn_update_entry, UpdateEntryRequest};
+        let Some(outer) = self.async_outer.clone() else {
+            return false;
+        };
+        if self.dialog_worker.is_some() {
+            return true;
+        }
+        self.dialog_pin_revealed = false;
+        let prepared = match &mut self.active_dialog {
+            ActiveDialog::UpdateEntry(form) => {
+                form.error = None;
+                if form.step != DialogStep::Pin {
+                    Err(CoreError::InvalidInput("complete entry fields before submitting PIN".into()))
+                } else {
+                    let pin_text = std::mem::take(&mut form.pin);
+                    validate_update_entry_form(form).map(|v| (v, pin_text))
+                }
+            }
+            _ => return false,
+        };
+        let (validated, pin_text) = match prepared {
+            Ok(v) => v,
+            Err(err) => {
+                self.record_update_error(&err);
+                return false;
+            }
+        };
+        if pin_text.is_empty() {
+            self.record_update_error(&CoreError::AuthFailed("no PIN given".into()));
+            return false;
+        }
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+        let name = validated.entry_name.clone();
+        self.dialog_worker_kind = Some(DialogWorkerKind::Update { name: name.clone() });
+        self.dialog_busy_message = Some(format!("Updating {name}..."));
+        self.dialog_worker = Some(spawn_update_entry(
+            UpdateEntryRequest {
+                vault_dir: self.vault_dir.clone(),
+                entry_name: validated.entry_name,
+                pin,
+                new_secret: validated.new_secret,
+                new_receivers: validated.new_receivers,
+                replace_note: validated.replace_note,
+                note: validated.note,
+                kind: validated.kind,
+                description: validated.description,
+                tags: validated.tags,
+                expects: validated.expects,
+                receiver_target: validated.receiver_target,
+            },
+            outer,
+            ctx,
+        ));
+        true
+    }
+
+    fn record_add_error(&mut self, err: &CoreError) {
+        let msg = friendly_error_message(err);
+        if let ActiveDialog::AddEntry(ref mut form) = self.active_dialog {
+            form.clear_pins();
+            form.reset_reveal_flags();
+            form.error = Some(msg.clone());
+            if form.step == DialogStep::Pin {
+                if msg.contains("confirmation") {
+                    form.field_errors.confirm_pin = Some(msg);
+                } else {
+                    form.field_errors.pin = Some(msg);
+                }
+            }
+        }
+    }
+
+    fn record_update_error(&mut self, err: &CoreError) {
+        let msg = friendly_error_message(err);
+        if let ActiveDialog::UpdateEntry(ref mut form) = self.active_dialog {
+            form.clear_pins();
+            form.reset_reveal_flags();
+            form.error = Some(msg.clone());
+            if form.step == DialogStep::Pin {
+                form.field_errors.pin = Some(msg);
+            }
+        }
+    }
+
+    fn resolve_unlock_scope(
+        &self,
+        scope: &UnlockScope,
+        tag_input: &str,
+        target_in: &str,
+    ) -> Result<ResolvedUnlockScope, CoreError> {
+        let (entry_names, targets, tags) = match scope {
+            UnlockScope::All => (self.entries.iter().map(|e| e.name.clone()).collect(), Vec::new(), Vec::new()),
+            UnlockScope::Selected(name) => (vec![name.clone()], Vec::new(), Vec::new()),
+            UnlockScope::ByTag => {
+                validate_tag(tag_input)?;
+                let names = self.entries.iter().filter(|e| e.matches_tag(tag_input)).map(|e| e.name.clone()).collect();
+                (names, Vec::new(), vec![tag_input.to_string()])
+            }
+            UnlockScope::ByTarget => {
+                if target_in.is_empty() {
+                    return Err(CoreError::InvalidInput("Enter a target name.".into()));
+                }
+                let names = self.entries.iter().filter(|e| e.receivers.iter().any(|r| r.target == target_in)).map(|e| e.name.clone()).collect();
+                (names, vec![target_in.to_string()], Vec::new())
+            }
+            UnlockScope::EntryTarget { entry, target } => {
+                if target.trim().is_empty() {
+                    return Err(CoreError::InvalidInput("Enter a target name.".into()));
+                }
+                (vec![entry.clone()], vec![target.clone()], Vec::new())
+            }
+        };
+        if entry_names.is_empty() {
+            return Err(CoreError::NotFound("No matching entries to unlock.".into()));
+        }
+        Ok(ResolvedUnlockScope { entry_names, targets, tags })
+    }
+
+    /// Start a non-blocking unlock worker using `DeliveryOptions::gui()`.
+    pub fn start_unlock_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::{spawn_unlock_entries, UnlockRequest};
+        use pin_vault_core::delivery::DeliveryOptions;
+        let Some(outer) = self.async_outer.clone() else {
+            return false;
+        };
+        if self.dialog_worker.is_some() {
+            return true;
+        }
+        self.dialog_pin_revealed = false;
+        let (scope, tag_input, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::Unlock { scope, tag_input, pin, error } => {
+                *error = None;
+                (scope.clone(), tag_input.trim().to_string(), std::mem::take(pin))
+            }
+            _ => return false,
+        };
+        if pin_text.is_empty() {
+            if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                *error = Some("Enter a PIN.".into());
+            }
+            return false;
+        }
+        let target_in = self.unlock_live.target_input.trim().to_string();
+        let resolved = match self.resolve_unlock_scope(&scope, &tag_input, &target_in) {
+            Ok(v) => v,
+            Err(err) => {
+                if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                    *error = Some(friendly_error_message(&err));
+                }
+                return false;
+            }
+        };
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+        self.unlock_live.statuses.clear();
+        self.unlock_live.output.clear();
+        self.unlock_live.output_expanded = false;
+        self.unlock_live.output_filter = crate::widgets::OutputFilter::All;
+        self.unlock_live.summary = None;
+        self.dialog_worker_kind = Some(DialogWorkerKind::Unlock);
+        self.dialog_busy_message = Some("Decrypting...".into());
+        self.dialog_worker = Some(spawn_unlock_entries(
+            UnlockRequest {
+                vault_dir: self.vault_dir.clone(),
+                entry_names: resolved.entry_names,
+                pin,
+                targets: resolved.targets,
+                tags: resolved.tags,
+                options: DeliveryOptions::gui(),
+            },
+            outer,
+            ctx,
+        ));
+        true
+    }
+
+    /// Start a non-blocking reveal worker for `ViewSecretPrompt`.
+    pub fn start_reveal_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::spawn_reveal_entry;
+        let Some(outer) = self.async_outer.clone() else { return false; };
+        if self.dialog_worker.is_some() { return true; }
+        self.dialog_pin_revealed = false;
+        let (entry_name, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::ViewSecretPrompt { entry_name, pin, error } => {
+                *error = None;
+                (entry_name.clone(), std::mem::take(pin))
+            }
+            _ => return false,
+        };
+        if pin_text.is_empty() {
+            if let ActiveDialog::ViewSecretPrompt { error, .. } = &mut self.active_dialog {
+                *error = Some("Enter a PIN.".into());
+            }
+            return false;
+        }
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+        self.dialog_worker_kind = Some(DialogWorkerKind::Reveal { name: entry_name.clone() });
+        self.dialog_busy_message = Some(format!("Decrypting {entry_name}..."));
+        self.dialog_worker = Some(spawn_reveal_entry(self.vault_dir.clone(), entry_name, pin, outer, ctx));
+        true
+    }
+
+    /// Start a non-blocking delete worker for `RemoveEntry` Step 2.
+    pub fn start_delete_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::spawn_delete_entry;
+        let Some(outer) = self.async_outer.clone() else { return false; };
+        if self.dialog_worker.is_some() { return true; }
+        self.dialog_pin_revealed = false;
+        let (entry_name, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::RemoveEntry { entry_name, step, pin, confirmed, error } => {
+                *error = None;
+                if !*confirmed {
+                    *error = Some("Check confirmation before removing this entry.".into());
+                    return false;
+                }
+                if *step != DialogStep::Pin {
+                    *step = DialogStep::Pin;
+                }
+                (entry_name.clone(), std::mem::take(pin))
+            }
+            _ => return false,
+        };
+        if pin_text.is_empty() {
+            if let ActiveDialog::RemoveEntry { error, .. } = &mut self.active_dialog {
+                *error = Some("Enter a PIN.".into());
+            }
+            return false;
+        }
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+        self.dialog_worker_kind = Some(DialogWorkerKind::Delete { name: entry_name.clone() });
+        self.dialog_busy_message = Some(format!("Deleting {entry_name}..."));
+        self.dialog_worker = Some(spawn_delete_entry(self.vault_dir.clone(), entry_name, pin, outer, ctx));
+        true
+    }
+
+    /// Start a non-blocking atomic repin worker for `Repin`.
+    pub fn start_repin_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::spawn_repin_all;
+        let Some(outer) = self.async_outer.clone() else { return false; };
+        if self.dialog_worker.is_some() { return true; }
+        self.dialog_pin_revealed = false;
+        let (old_text, new_text, confirm_text) = match &mut self.active_dialog {
+            ActiveDialog::Repin { old_pin, new_pin, confirm_pin, error } => {
+                *error = None;
+                (std::mem::take(old_pin), std::mem::take(new_pin), std::mem::take(confirm_pin))
+            }
+            _ => return false,
+        };
+        let old_pin = PinBuffer::from_string((*old_text).clone());
+        let new_pin = PinBuffer::from_string((*new_text).clone());
+        let confirm = PinBuffer::from_string((*confirm_text).clone());
+        drop(old_text);
+        drop(new_text);
+        drop(confirm_text);
+        let err_msg = if old_pin.is_empty() {
+            Some("Enter the current vault PIN.".to_string())
+        } else if new_pin.char_count().unwrap_or(0) < MIN_NEW_PIN_CHARS {
+            Some(format!("New PIN must be at least {MIN_NEW_PIN_CHARS} characters."))
+        } else if new_pin != confirm {
+            Some("New PIN confirmation does not match.".to_string())
+        } else {
+            None
+        };
+        if let Some(msg) = err_msg {
+            if let ActiveDialog::Repin { error, .. } = &mut self.active_dialog {
+                *error = Some(msg);
+            }
+            return false;
+        }
+        self.dialog_worker_kind = Some(DialogWorkerKind::Repin);
+        self.dialog_busy_message = Some("Re-encrypting vault entries...".into());
+        self.dialog_worker = Some(spawn_repin_all(self.vault_dir.clone(), old_pin, new_pin, outer, ctx));
+        true
+    }
+
+    /// Poll any active non-blocking dialog worker without blocking the UI thread.
+    pub fn poll_dialog_worker(&mut self) {
+        self.poll_dialog_worker_at(Instant::now());
+    }
+
+    /// Poll any active non-blocking dialog worker using the supplied timestamp.
+    pub fn poll_dialog_worker_at(&mut self, now: Instant) {
+        use crate::worker::{WorkerResult, WorkerUpdate};
+        use pin_vault_core::delivery::DeliveryEvent;
+        let updates = match self.dialog_worker.as_mut() {
+            Some(handle) => handle.poll(),
+            None => return,
+        };
+        let mut finished = None;
+        for upd in updates {
+            match upd {
+                WorkerUpdate::Progress { message, .. } => {
+                    self.dialog_busy_message = Some(message);
+                }
+                WorkerUpdate::Delivery(ev) => match ev {
+                    DeliveryEvent::Started { entry, target } => {
+                        let lbl = if target.is_empty() { entry } else { format!("{entry} · {target}") };
+                        self.unlock_live.upsert_status(lbl, LogonDeliveryStatus::Delivering);
+                    }
+                    DeliveryEvent::Output(chunk) => {
+                        self.unlock_live.output.push_chunk(&chunk);
+                    }
+                    DeliveryEvent::OutputTruncated { .. } => {}
+                    DeliveryEvent::Finished { entry, target, result } => {
+                        let lbl = if target.is_empty() { entry } else { format!("{entry} · {target}") };
+                        let st = match result {
+                            Ok(()) => LogonDeliveryStatus::Delivered,
+                            Err(e) => LogonDeliveryStatus::Failed(e.to_string()),
+                        };
+                        self.unlock_live.upsert_status(lbl, st);
+                    }
+                },
+                WorkerUpdate::Finished(res) => finished = Some(res),
+            }
+        }
+        let disconnected = self.dialog_worker.as_ref().is_some_and(|h| !h.is_running());
+        if finished.is_none() && !disconnected {
+            return;
+        }
+        self.dialog_worker = None;
+        self.dialog_busy_message = None;
+        let kind = self.dialog_worker_kind.take();
+        match (kind, finished) {
+            (Some(DialogWorkerKind::Add { name }), Some(WorkerResult::Save(Ok(())))) => {
+                self.close_dialog();
+                let _ = self.refresh();
+                self.selected_entry = Some(name.clone());
+                self.status_banner = Some(StatusBanner::success(format!("Added entry '{name}'.")));
+            }
+            (Some(DialogWorkerKind::Add { .. }), Some(WorkerResult::Save(Err(err)))) => self.record_add_error(&err),
+            (Some(DialogWorkerKind::Update { name }), Some(WorkerResult::Save(Ok(())))) => {
+                self.close_dialog();
+                let _ = self.refresh();
+                self.selected_entry = Some(name.clone());
+                self.status_banner = Some(StatusBanner::success(format!("Updated entry '{name}'.")));
+            }
+            (Some(DialogWorkerKind::Update { .. }), Some(WorkerResult::Save(Err(err)))) => self.record_update_error(&err),
+            (Some(DialogWorkerKind::Unlock), Some(WorkerResult::Unlock(Ok(batch)))) => {
+                self.unlock_live.output_expanded = batch.has_failures();
+                self.unlock_live.summary = Some(batch);
+            }
+            (Some(DialogWorkerKind::Unlock), Some(WorkerResult::Unlock(Err(err)))) => {
+                let msg = friendly_error_message(&err);
+                if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                    *error = Some(msg);
+                }
+            }
+            (Some(DialogWorkerKind::Reveal { name }), Some(WorkerResult::Reveal(Ok(rec)))) => {
+                self.clear_viewed_secret();
+                self.viewed_secret = Some(ViewedSecretState::from_record(name.clone(), rec, now));
+                self.close_dialog();
+                self.status_banner = Some(StatusBanner::info(format!("Decrypted '{name}' (masked). Auto-clears in 30 seconds.")));
+            }
+            (Some(DialogWorkerKind::Reveal { .. }), Some(WorkerResult::Reveal(Err(err)))) => {
+                let msg = friendly_error_message(&err);
+                if let ActiveDialog::ViewSecretPrompt { error, .. } = &mut self.active_dialog {
+                    *error = Some(msg);
+                }
+            }
+            (Some(DialogWorkerKind::Delete { name }), Some(WorkerResult::Delete(Ok(())))) => {
+                if self.viewed_secret.as_ref().is_some_and(|v| v.entry_name == name) {
+                    self.clear_viewed_secret();
+                }
+                self.close_dialog();
+                let _ = self.refresh();
+                self.status_banner = Some(StatusBanner::success(format!("Removed entry '{name}'.")));
+            }
+            (Some(DialogWorkerKind::Delete { .. }), Some(WorkerResult::Delete(Err(err)))) => {
+                let msg = friendly_error_message(&err);
+                if let ActiveDialog::RemoveEntry { error, .. } = &mut self.active_dialog {
+                    *error = Some(msg);
+                }
+            }
+            (Some(DialogWorkerKind::Repin), Some(WorkerResult::Repin(Ok(count)))) => {
+                self.close_dialog();
+                let _ = self.refresh();
+                self.status_banner = Some(StatusBanner::success(format!("Re-encrypted {count} entry(s) with the new PIN.")));
+            }
+            (Some(DialogWorkerKind::Repin), Some(WorkerResult::Repin(Err(err)))) => {
+                let msg = friendly_error_message(&err);
+                if let ActiveDialog::Repin { error, .. } = &mut self.active_dialog {
+                    *error = Some(msg);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Start a detached background update check when the cache is missing or stale.
@@ -1247,6 +1831,7 @@ impl VaultUiState {
         self.dialog_pin_revealed = false;
         self.active_dialog.zeroize_sensitive();
         self.active_dialog = ActiveDialog::None;
+        self.unlock_live.clear();
     }
 
     /// Open the Unlock dialog for the requested scope.
@@ -1353,38 +1938,29 @@ impl VaultUiState {
             return Err(CoreError::AuthFailed("no PIN given".into()));
         }
 
-        let target_names: Vec<String> = match scope {
-            UnlockScope::All => self.entries.iter().map(|e| e.name.clone()).collect(),
-            UnlockScope::Selected(ref name) => vec![name.clone()],
-            UnlockScope::ByTag => {
-                if let Err(err) = validate_tag(&tag_input) {
-                    self.dialog_pin_revealed = false;
-                    if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
-                        *error = Some(friendly_error_message(&err));
-                    }
-                    return Err(err);
+        let target_in = self.unlock_live.target_input.trim().to_string();
+        let resolved = match self.resolve_unlock_scope(&scope, &tag_input, &target_in) {
+            Ok(v) => v,
+            Err(err) => {
+                self.dialog_pin_revealed = false;
+                if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                    *error = Some(friendly_error_message(&err));
                 }
-                self.entries
-                    .iter()
-                    .filter(|e| e.matches_tag(&tag_input))
-                    .map(|e| e.name.clone())
-                    .collect()
+                return Err(err);
             }
         };
-
-        if target_names.is_empty() {
-            self.dialog_pin_revealed = false;
-            let msg = "No matching entries to unlock.".to_string();
-            if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
-                *error = Some(msg.clone());
-            }
-            return Err(CoreError::NotFound(msg));
-        }
 
         let pin = PinBuffer::from_string((*pin_text).clone());
         drop(pin_text);
 
-        let res = self.execute_unlock(&target_names, &pin, outer, deliverer);
+        let res = self.execute_unlock(
+            &resolved.entry_names,
+            &resolved.targets,
+            &resolved.tags,
+            &pin,
+            outer,
+            deliverer,
+        );
         drop(pin);
 
         self.dialog_pin_revealed = false;
@@ -1419,6 +1995,8 @@ impl VaultUiState {
     fn execute_unlock(
         &self,
         target_names: &[String],
+        targets: &[String],
+        tags: &[String],
         pin: &PinBuffer,
         outer: &dyn OuterLayer,
         deliverer: &dyn SecretDeliverer,
@@ -1430,13 +2008,25 @@ impl VaultUiState {
             match decrypt_entry(&self.vault_dir, name, pin, outer) {
                 Ok(rec) => {
                     any_decrypted = true;
-                    if rec.receivers.is_empty() {
+                    let entry_tags = self
+                        .entries
+                        .iter()
+                        .find(|e| e.name == *name)
+                        .map(|e| e.tags.as_slice())
+                        .unwrap_or(&[]);
+                    let selected = pin_vault_core::delivery::filter_receivers(
+                        &rec.receivers,
+                        entry_tags,
+                        targets,
+                        tags,
+                    );
+                    if selected.is_empty() {
                         results.push(EntryUnlockStatus {
                             name: name.clone(),
                             outcome: EntryUnlockOutcome::SkippedNoReceiver,
                         });
-                    } else if rec.receivers.len() == 1 {
-                        match deliverer.deliver(name, &rec.receivers[0].argv, &rec.secret) {
+                    } else if selected.len() == 1 {
+                        match deliverer.deliver(name, &selected[0].argv, &rec.secret) {
                             Ok(()) => results.push(EntryUnlockStatus {
                                 name: name.clone(),
                                 outcome: EntryUnlockOutcome::Delivered,
@@ -1447,7 +2037,7 @@ impl VaultUiState {
                             }),
                         }
                     } else {
-                        for recv in &rec.receivers {
+                        for recv in selected {
                             let label = if recv.target.is_empty() {
                                 name.clone()
                             } else {
@@ -1673,6 +2263,12 @@ impl VaultUiState {
                 }
                 Err(ref err) => {
                     form.reset_reveal_flags();
+                    if form.field_errors.receiver.is_some() || form.field_errors.expects.is_some() {
+                        form.delivery_section_open = true;
+                    }
+                    if form.field_errors.kind.is_some() || form.field_errors.tags.is_some() || form.field_errors.note.is_some() {
+                        form.org_section_open = true;
+                    }
                     form.error = Some(friendly_error_message(err));
                 }
             }
@@ -1799,6 +2395,9 @@ impl VaultUiState {
                 }
                 Err(ref err) => {
                     form.reset_reveal_flags();
+                    if form.field_errors.receiver.is_some() || form.field_errors.expects.is_some() || form.field_errors.secret.is_some() || form.field_errors.note.is_some() {
+                        form.delivery_section_open = true;
+                    }
                     form.error = Some(friendly_error_message(err));
                 }
             }
@@ -2188,22 +2787,21 @@ impl Drop for PinPromptState {
     }
 }
 
+/// Per-receiver or per-entry delivery state tracked during Mode 3 (`--unlock-on-logon`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogonDeliveryStatus {
+    Delivering,
+    Delivered,
+    Skipped,
+    Failed(String),
+}
+
 /// Phase of Mode 3 (`--unlock-on-logon`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogonPhase {
-    EmptyNotice {
-        started_at: Instant,
-    },
-    PromptPin {
-        attempts_used: u8,
-        max_attempts: u8,
-        error: Option<String>,
-    },
-    Error {
-        title: String,
-        message: String,
-        exit_code: i32,
-    },
+    EmptyNotice { started_at: Instant },
+    PromptPin { attempts_used: u8, max_attempts: u8, error: Option<String> },
+    Error { title: String, message: String, exit_code: i32 },
     Done,
 }
 
@@ -2216,63 +2814,191 @@ pub struct LogonState {
     pub phase: LogonPhase,
     pub exit_code: i32,
     pub should_close: bool,
+    async_outer: Option<std::sync::Arc<dyn OuterLayer>>,
+    active_worker: Option<crate::worker::WorkerHandle>,
+    pub progress_message: Option<String>,
+    pub delivery_statuses: Vec<(String, LogonDeliveryStatus)>,
+    pub output_buffer: crate::worker::CapturedOutputBuffer,
+    pub output_filter: crate::widgets::OutputFilter,
+    pub output_expanded: bool,
+    pub last_batch_summary: Option<String>,
 }
 
 impl LogonState {
+    fn new_shell(vault_dir: Option<PathBuf>, entries: Vec<VaultEntryInfo>, phase: LogonPhase, exit_code: i32) -> Self {
+        Self {
+            vault_dir, entries, pin_input: Zeroizing::new(String::new()), pin_revealed: false,
+            phase, exit_code, should_close: false, async_outer: None, active_worker: None,
+            progress_message: None, delivery_statuses: Vec::new(),
+            output_buffer: crate::worker::CapturedOutputBuffer::new(),
+            output_filter: crate::widgets::OutputFilter::All, output_expanded: false,
+            last_batch_summary: None,
+        }
+    }
+
     /// Initialize logon unlock state from a vault directory without prompting for PIN.
     pub fn from_vault_result(vault_res: Result<PathBuf, CoreError>, now: Instant) -> Self {
         match vault_res {
-            Err(err) => Self {
-                vault_dir: None,
-                entries: Vec::new(),
-                pin_input: Zeroizing::new(String::new()),
-                pin_revealed: false,
-                exit_code: err.exit_code().as_i32(),
-                phase: LogonPhase::Error {
-                    title: "Vault Error".to_string(),
-                    message: friendly_error_message(&err),
-                    exit_code: err.exit_code().as_i32(),
-                },
-                should_close: false,
-            },
+            Err(err) => {
+                let code = err.exit_code().as_i32();
+                Self::new_shell(None, Vec::new(), LogonPhase::Error { title: "Vault Error".into(), message: friendly_error_message(&err), exit_code: code }, code)
+            }
             Ok(dir) => match MetaStore::list_entries(&dir) {
-                Err(err) => Self {
-                    vault_dir: Some(dir),
-                    entries: Vec::new(),
-                    pin_input: Zeroizing::new(String::new()),
-                    pin_revealed: false,
-                    exit_code: err.exit_code().as_i32(),
-                    phase: LogonPhase::Error {
-                        title: "Vault Read Error".to_string(),
-                        message: friendly_error_message(&err),
-                        exit_code: err.exit_code().as_i32(),
-                    },
-                    should_close: false,
-                },
-                Ok(entries) if entries.is_empty() => Self {
-                    vault_dir: Some(dir),
-                    entries,
-                    pin_input: Zeroizing::new(String::new()),
-                    pin_revealed: false,
-                    phase: LogonPhase::EmptyNotice { started_at: now },
-                    exit_code: ExitCode::Success.as_i32(),
-                    should_close: false,
-                },
-                Ok(entries) => Self {
-                    vault_dir: Some(dir),
-                    entries,
-                    pin_input: Zeroizing::new(String::new()),
-                    pin_revealed: false,
-                    phase: LogonPhase::PromptPin {
-                        attempts_used: 0,
-                        max_attempts: 3,
-                        error: None,
-                    },
-                    exit_code: ExitCode::AuthFailed.as_i32(),
-                    should_close: false,
-                },
+                Err(err) => {
+                    let code = err.exit_code().as_i32();
+                    Self::new_shell(Some(dir), Vec::new(), LogonPhase::Error { title: "Vault Read Error".into(), message: friendly_error_message(&err), exit_code: code }, code)
+                }
+                Ok(entries) if entries.is_empty() => Self::new_shell(Some(dir), entries, LogonPhase::EmptyNotice { started_at: now }, ExitCode::Success.as_i32()),
+                Ok(entries) => Self::new_shell(Some(dir), entries, LogonPhase::PromptPin { attempts_used: 0, max_attempts: 3, error: None }, ExitCode::AuthFailed.as_i32()),
             },
         }
+    }
+
+    pub fn set_async_outer(&mut self, outer: std::sync::Arc<dyn OuterLayer>) { self.async_outer = Some(outer); }
+    pub fn has_async_outer(&self) -> bool { self.async_outer.is_some() }
+    pub fn is_unlocking(&self) -> bool { self.active_worker.is_some() }
+
+    fn upsert_delivery_status(&mut self, label: String, status: LogonDeliveryStatus) {
+        if let Some(existing) = self.delivery_statuses.iter_mut().find(|(l, _)| *l == label) {
+            existing.1 = status;
+        } else {
+            self.delivery_statuses.push((label, status));
+        }
+    }
+
+    /// Launch a non-blocking unlock worker using `DeliveryOptions::gui()`.
+    pub fn start_unlock_async(&mut self, outer: std::sync::Arc<dyn OuterLayer>, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::widgets::OutputFilter;
+        use crate::worker::{spawn_unlock_entries, UnlockRequest};
+        use pin_vault_core::delivery::DeliveryOptions;
+        if self.is_unlocking() { return false; }
+        self.pin_revealed = false;
+        let LogonPhase::PromptPin { attempts_used, max_attempts, .. } = self.phase else { return false; };
+        if self.pin_input.is_empty() {
+            self.phase = LogonPhase::PromptPin { attempts_used, max_attempts, error: Some("Enter a PIN.".into()) };
+            return false;
+        }
+        let Some(vault_dir) = self.vault_dir.clone() else { return false; };
+        let pin = PinBuffer::from_string(std::mem::take(&mut *self.pin_input));
+        let entry_names = self.entries.iter().map(|e| e.name.clone()).collect();
+        self.output_buffer.clear();
+        self.delivery_statuses.clear();
+        self.output_filter = OutputFilter::All;
+        self.output_expanded = false;
+        self.last_batch_summary = None;
+        self.progress_message = Some("Decrypting...".into());
+        self.phase = LogonPhase::PromptPin { attempts_used, max_attempts, error: None };
+        let req = UnlockRequest { vault_dir, entry_names, pin, targets: Vec::new(), tags: Vec::new(), options: DeliveryOptions::gui() };
+        self.active_worker = Some(spawn_unlock_entries(req, outer, ctx));
+        true
+    }
+
+    /// Submit entered PIN through the configured async worker backend.
+    pub fn submit_pin_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        self.async_outer.clone().is_some_and(|outer| self.start_unlock_async(outer, ctx))
+    }
+
+    /// Poll streaming progress, `DeliveryEvent`, and completion updates from the active worker.
+    pub fn poll_worker(&mut self) -> bool {
+        use crate::worker::{UnlockEntryStatus as St, WorkerResult, WorkerUpdate as Upd};
+        use pin_vault_core::delivery::{format_delivery_label, DeliveryEvent as Ev};
+
+        let Some(ref mut handle) = self.active_worker else { return false; };
+        let updates = handle.poll();
+        let still_running = handle.is_running();
+        let mut finished = None;
+        for upd in updates {
+            match upd {
+                Upd::Progress { message, .. } => self.progress_message = Some(message),
+                Upd::Delivery(Ev::Started { entry, target }) => {
+                    let lbl = format_delivery_label(&entry, &target);
+                    self.progress_message = Some(format!("Delivering {lbl}..."));
+                    self.upsert_delivery_status(lbl, LogonDeliveryStatus::Delivering);
+                }
+                Upd::Delivery(Ev::Output(chunk)) => self.output_buffer.push_chunk(&chunk),
+                Upd::Delivery(Ev::Finished { entry, target, result }) => {
+                    let lbl = format_delivery_label(&entry, &target);
+                    match result {
+                        Ok(()) => self.upsert_delivery_status(lbl, LogonDeliveryStatus::Delivered),
+                        Err(e) => {
+                            self.output_expanded = true;
+                            self.upsert_delivery_status(lbl, LogonDeliveryStatus::Failed(friendly_error_message(&e)));
+                        }
+                    }
+                }
+                Upd::Finished(WorkerResult::Unlock(res)) => finished = Some(res),
+                _ => {}
+            }
+        }
+        if finished.is_none() && still_running { return false; }
+
+        self.active_worker = None;
+        self.progress_message = None;
+        let Some(res) = finished else {
+            self.exit_code = ExitCode::ExecutionOrIo.as_i32();
+            self.phase = LogonPhase::Error { title: "Unlock failed".into(), message: "Worker exited unexpectedly.".into(), exit_code: self.exit_code };
+            return true;
+        };
+        let (attempts_used, max_attempts) = match self.phase {
+            LogonPhase::PromptPin { attempts_used, max_attempts, .. } => (attempts_used, max_attempts),
+            _ => (0, 3),
+        };
+        match res {
+            Err(err @ CoreError::OuterLayer(_)) => {
+                self.exit_code = err.exit_code().as_i32();
+                self.phase = LogonPhase::Error { title: "Device protection unavailable".into(), message: friendly_error_message(&err), exit_code: self.exit_code };
+            }
+            Err(err @ CoreError::AuthFailed(_)) => {
+                let next = attempts_used.saturating_add(1);
+                if next < max_attempts {
+                    let rem = max_attempts.saturating_sub(next);
+                    let noun = if rem == 1 { "attempt" } else { "attempts" };
+                    self.phase = LogonPhase::PromptPin { attempts_used: next, max_attempts, error: Some(format!("Incorrect PIN. {rem} {noun} left.")) };
+                } else {
+                    self.exit_code = err.exit_code().as_i32();
+                    self.phase = LogonPhase::Error { title: "Unlock failed".into(), message: format!("Incorrect PIN after {max_attempts} attempts. {}", friendly_error_message(&err)), exit_code: self.exit_code };
+                }
+            }
+            Err(err) => {
+                self.exit_code = err.exit_code().as_i32();
+                self.phase = LogonPhase::Error { title: "Unlock failed".into(), message: friendly_error_message(&err), exit_code: self.exit_code };
+            }
+            Ok(batch) => {
+                let mut failures = Vec::new();
+                for o in &batch.outcomes {
+                    match &o.status {
+                        St::Skipped => self.upsert_delivery_status(o.entry.clone(), LogonDeliveryStatus::Skipped),
+                        St::Delivered if o.receivers.is_empty() => self.upsert_delivery_status(o.entry.clone(), LogonDeliveryStatus::Delivered),
+                        St::Failed(msg) if o.receivers.is_empty() => {
+                            self.upsert_delivery_status(o.entry.clone(), LogonDeliveryStatus::Failed(msg.clone()));
+                            failures.push(format!("{}: {msg}", o.entry));
+                        }
+                        St::Failed(_) => {
+                            for r in &o.receivers {
+                                if let Err(e) = &r.result {
+                                    failures.push(format!("{}: {}", format_delivery_label(&o.entry, &r.target), friendly_error_message(e)));
+                                }
+                            }
+                        }
+                        St::Delivered => {}
+                    }
+                }
+                let (del, skp) = (batch.delivered_count(), batch.skipped_count());
+                self.last_batch_summary = Some(if skp > 0 { format!("{del} delivered, {skp} skipped") } else { format!("{del} delivered") });
+                if !batch.has_failures() {
+                    self.output_expanded = false;
+                    self.output_buffer.clear();
+                    self.exit_code = ExitCode::Success.as_i32();
+                    self.phase = LogonPhase::Done;
+                    self.should_close = true;
+                } else {
+                    self.output_expanded = true;
+                    self.exit_code = ExitCode::ExecutionOrIo.as_i32();
+                    self.phase = LogonPhase::Error { title: "Unlock errors".into(), message: failures.join("\n"), exit_code: self.exit_code };
+                }
+            }
+        }
+        true
     }
 
     /// Advance the empty-vault auto-close timer.
@@ -2286,7 +3012,7 @@ impl LogonState {
         }
     }
 
-    /// Submit entered PIN and unlock every entry in ASCII order.
+    /// Submit entered PIN and unlock every entry in ASCII order (synchronous fallback for headless mocks).
     pub fn submit_pin(&mut self, outer: &dyn OuterLayer, deliverer: &dyn SecretDeliverer) {
         self.pin_revealed = false;
         let (attempts_used, max_attempts) = match self.phase {
@@ -2386,10 +3112,15 @@ impl LogonState {
         }
     }
 
-    /// Dismiss an error or notice or cancel the PIN prompt.
+    /// Dismiss an error or notice or cancel the PIN prompt (no-op while unlocking is in flight).
     pub fn dismiss_or_cancel(&mut self) {
+        if self.is_unlocking() {
+            return;
+        }
         self.pin_revealed = false;
         self.pin_input.zeroize();
+        self.output_buffer.clear();
+        self.delivery_statuses.clear();
         match &self.phase {
             LogonPhase::EmptyNotice { .. } | LogonPhase::Done => {
                 self.exit_code = ExitCode::Success.as_i32();
@@ -2405,16 +3136,18 @@ impl LogonState {
         self.should_close = true;
     }
 
-    /// Zeroize PIN input on exit.
+    /// Zeroize PIN input and RAM output buffers on exit.
     pub fn on_exit(&mut self) {
         self.pin_revealed = false;
         self.pin_input.zeroize();
+        self.output_buffer.clear();
     }
 }
 
 impl Drop for LogonState {
     fn drop(&mut self) {
         self.pin_input.zeroize();
+        self.output_buffer.clear();
     }
 }
 

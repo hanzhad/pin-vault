@@ -47,8 +47,10 @@ pub fn wsl_unc_from_linux_home(distro: &str, linux_home: &str) -> Result<PathBuf
 
 #[cfg(windows)]
 fn resolve_wsl_distro_vault_dir(distro: &str) -> Result<PathBuf, CoreError> {
-    let output = Command::new("wsl.exe")
-        .args(["-d", distro, "--", "sh", "-c", "printf %s \"$HOME\""])
+    let mut cmd = Command::new("wsl.exe");
+    cmd.args(["-d", distro, "--", "sh", "-c", "printf %s \"$HOME\""]);
+    crate::delivery::configure_no_window(&mut cmd);
+    let output = cmd
         .output()
         .map_err(|e| CoreError::Io(format!("failed to execute wsl.exe: {e}")))?;
     if !output.status.success() {

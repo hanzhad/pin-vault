@@ -95,11 +95,13 @@ fn read_bounded_stdout(
 }
 
 fn run_custom_wrap(exe: &str, op: &str, data: &[u8]) -> Result<Zeroizing<Vec<u8>>, CoreError> {
-    let mut child = Command::new(exe)
-        .arg(op)
+    let mut cmd = Command::new(exe);
+    cmd.arg(op)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::delivery::configure_no_window(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| CoreError::OuterLayer(format!("failed to start PIN_VAULT_WRAP ({exe}): {e}")))?;
 
@@ -264,6 +266,8 @@ fn run_wsl_dpapi(op: &str, data: &[u8]) -> Result<Zeroizing<Vec<u8>>, CoreError>
         .args([
             "-NoProfile",
             "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
             "-ExecutionPolicy",
             "Bypass",
             "-Command",

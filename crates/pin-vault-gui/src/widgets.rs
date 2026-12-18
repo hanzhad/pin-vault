@@ -1,11 +1,17 @@
+use std::time::Duration;
+
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke};
+use pin_vault_core::delivery::OutputStream;
+use zeroize::Zeroizing;
 
 use crate::state::{
     tokenize_receiver_preview, ReceiverMode, ReceiverPreset, ReceiverProbeCache,
     ReceiverProbeResult,
 };
 use crate::theme::{
-    ThemePalette, BODY_SIZE, CAPTION_SIZE, CARD_PADDING, CORNER_RADIUS, SPACE_SM, SPACE_XS,
+    ThemePalette, BODY_SIZE, CAPTION_SIZE, CARD_PADDING, CORNER_RADIUS, LABEL_LARGE_SIZE,
+    LABEL_SMALL_SIZE, MONO_BODY_SIZE, RADIUS_CHIP, RADIUS_PILL, RADIUS_SMALL, SPACE_1, SPACE_2,
+    SPACE_SM, SPACE_XS,
 };
 
 /// Render a single-line sensitive `TextEdit` and clear its undo history on every frame.
@@ -368,6 +374,177 @@ pub fn receiver_builder_ui(
 
         ui.add_space(SPACE_SM);
     });
+}
+
+/// Semantic tone for M3 inline status badges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusTone {
+    Neutral,
+    Success,
+    Warning,
+    Error,
+}
+
+/// One captured output line rendered inside `collapsible_output_box`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputLine {
+    pub label: String,
+    pub stream: OutputStream,
+    pub text: Zeroizing<String>,
+}
+
+/// Filter selection for `collapsible_output_box`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputFilter {
+    All,
+    Failed,
+    Label(String),
+}
+
+fn pill_button(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32, enabled: bool) -> egui::Response {
+    let text = egui::RichText::new(label).size(LABEL_LARGE_SIZE).color(fg);
+    let btn = egui::Button::new(text)
+        .fill(bg)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(RADIUS_PILL))
+        .min_size(egui::vec2(0.0, 40.0));
+    ui.add_enabled(enabled, btn)
+}
+
+/// Render an M3 filled primary pill button (`height: 40 px`, `Stroke::NONE`).
+pub fn filled_button(ui: &mut egui::Ui, p: &ThemePalette, label: &str, enabled: bool) -> egui::Response {
+    pill_button(ui, label, p.primary, p.on_primary, enabled)
+}
+
+/// Render an M3 tonal secondary pill button (`height: 40 px`, `Stroke::NONE`).
+pub fn tonal_button(ui: &mut egui::Ui, p: &ThemePalette, label: &str, enabled: bool) -> egui::Response {
+    pill_button(ui, label, p.primary_container, p.on_primary_container, enabled)
+}
+
+/// Render an M3 filter chip (`height: 32 px`, `radius: 8 px`).
+pub fn filter_chip(ui: &mut egui::Ui, p: &ThemePalette, label: &str, selected: bool) -> egui::Response {
+    let (bg, fg) = if selected { (p.primary_container, p.on_primary_container) } else { (p.surface_container, p.on_surface_variant) };
+    let text = egui::RichText::new(label).size(LABEL_SMALL_SIZE).color(fg);
+    ui.add(egui::Button::new(text).fill(bg).stroke(Stroke::NONE).corner_radius(CornerRadius::same(RADIUS_CHIP)).min_size(egui::vec2(0.0, 32.0)))
+}
+
+/// Render a semantic M3 inline status badge.
+pub fn status_badge(ui: &mut egui::Ui, p: &ThemePalette, text: &str, tone: StatusTone) -> egui::Response {
+    let (bg, fg) = match tone {
+        StatusTone::Neutral => (p.surface_container, p.on_surface_variant),
+        StatusTone::Success => (p.success_container, p.on_success_container),
+        StatusTone::Warning => (p.warning_container, p.on_warning_container),
+        StatusTone::Error => (p.error_container, p.on_error_container),
+    };
+    badge_pill(ui, text, bg, fg)
+}
+
+/// Render an M3 tactile PIN input container with Show/Hide toggle and undoer wipe.
+#[allow(clippy::too_many_arguments)]
+pub fn tactile_pin_field(
+    ui: &mut egui::Ui,
+    p: &ThemePalette,
+    id: egui::Id,
+    pin: &mut String,
+    show_pin: &mut bool,
+    hint: &str,
+    auto_focus: bool,
+    has_error: bool,
+) -> egui::Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let stroke = if has_error {
+        Stroke::new(2.0_f32, p.error)
+    } else if focused {
+        Stroke::new(2.0_f32, p.primary)
+    } else {
+        Stroke::new(1.0_f32, p.outline_variant)
+    };
+    let mut input_response = None;
+    egui::Frame::NONE
+        .fill(p.surface_container_lowest)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(RADIUS_SMALL))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 60.0).max(80.0);
+                input_response = Some(show_sensitive_singleline(ui, id, pin, hint, auto_focus, !*show_pin, Some(w)));
+                let lbl = if *show_pin { "Hide" } else { "Show" };
+                if ui.add(egui::Button::new(egui::RichText::new(lbl).size(LABEL_SMALL_SIZE).color(p.on_surface_variant)).frame(false)).clicked() {
+                    *show_pin = !*show_pin;
+                }
+            });
+        });
+    input_response.expect("tactile_pin_field renders input")
+}
+
+/// Render a 3 px M3 indeterminate linear progress bar for background Argon2id work.
+pub fn indeterminate_bar(ui: &mut egui::Ui, p: &ThemePalette, active: bool) {
+    let width = ui.available_width().max(60.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 3.0), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let radius = CornerRadius::same(2);
+    ui.painter().rect_filled(rect, radius, p.surface_container_highest);
+    if active {
+        let t = (ui.input(|i| i.time) * 0.9).fract() as f32;
+        let seg_w = rect.width() * 0.35;
+        let start = rect.left() + (rect.width() + seg_w) * t - seg_w;
+        let seg = egui::Rect::from_min_max(egui::pos2(start.max(rect.left()), rect.top()), egui::pos2((start + seg_w).min(rect.right()), rect.bottom()));
+        if seg.width() > 0.0 {
+            ui.painter().rect_filled(seg, radius, p.primary);
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+}
+
+/// Render a collapsible monospace output log; returns copied text if `Copy output` is clicked.
+pub fn collapsible_output_box(
+    ui: &mut egui::Ui,
+    p: &ThemePalette,
+    title: &str,
+    lines: &[OutputLine],
+    filter: &mut OutputFilter,
+    expanded: &mut bool,
+) -> Option<String> {
+    let matches_filter = |l: &OutputLine, f: &OutputFilter| match f {
+        OutputFilter::All => true,
+        OutputFilter::Failed => l.stream == OutputStream::Stderr,
+        OutputFilter::Label(target) => &l.label == target,
+    };
+    let mut copied = None;
+    ui.horizontal(|ui| {
+        let toggle = format!("{} {title} \u{00b7} {} lines", if *expanded { "\u{25be}" } else { "\u{25b8}" }, lines.len());
+        if ui.add(egui::Button::new(egui::RichText::new(toggle).size(LABEL_SMALL_SIZE).color(p.on_surface_variant)).frame(false)).clicked() {
+            *expanded = !*expanded;
+        }
+        if *expanded && !lines.is_empty() {
+            ui.add_space(SPACE_2);
+            if filter_chip(ui, p, "All", *filter == OutputFilter::All).clicked() { *filter = OutputFilter::All; }
+            if filter_chip(ui, p, "Errors", *filter == OutputFilter::Failed).clicked() { *filter = OutputFilter::Failed; }
+            if ui.add(egui::Button::new(egui::RichText::new("Copy output").size(LABEL_SMALL_SIZE).color(p.primary)).frame(false)).clicked() {
+                copied = Some(lines.iter().filter(|l| matches_filter(l, filter)).map(|l| format!("[{}] {}", l.label, l.text.as_str())).collect::<Vec<_>>().join("\n"));
+            }
+        }
+    });
+    if *expanded {
+        ui.add_space(SPACE_1);
+        egui::Frame::NONE
+            .fill(p.surface_container_lowest)
+            .stroke(Stroke::new(1.0_f32, p.outline_variant))
+            .corner_radius(CornerRadius::same(RADIUS_SMALL))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    for line in lines.iter().filter(|l| matches_filter(l, filter)) {
+                        let color = if line.stream == OutputStream::Stderr { p.error } else { p.on_surface };
+                        ui.add(egui::Label::new(egui::RichText::new(format!("[{}] {}", line.label, line.text.as_str())).size(MONO_BODY_SIZE).family(egui::FontFamily::Monospace).color(color)).wrap());
+                    }
+                });
+            });
+    }
+    copied
 }
 
 #[cfg(test)]
