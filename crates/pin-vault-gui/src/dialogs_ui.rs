@@ -4,16 +4,19 @@ use eframe::egui::{self, Color32, Stroke};
 use pin_vault_core::OuterLayer;
 
 use crate::app::FrameLayoutReport;
+use crate::s3_dialogs::{m3_modal_sheet, text_btn};
 use crate::state::{
-    ActiveDialog, DialogStep, ReceiverPreset, SecretDeliverer, UnlockScope,
+    ActiveDialog, DialogStep, LogonDeliveryStatus, ReceiverPreset, SecretDeliverer, UnlockScope,
     VaultUiState, MIN_NEW_PIN_CHARS,
 };
 use crate::theme::{
-    ThemePalette, BODY_SIZE, CAPTION_SIZE, CONTROL_HEIGHT, SPACE_SM, SPACE_XS,
+    ThemePalette, BODY_SIZE, BODY_SMALL_SIZE, CAPTION_SIZE, CONTROL_HEIGHT, RADIUS_SMALL,
+    SPACE_1, SPACE_2, SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE,
 };
 use crate::widgets::{
-    badge_pill, clear_egui_sensitive_memory, error_alert, show_sensitive_singleline,
-    warning_alert,
+    clear_egui_sensitive_memory, collapsible_output_box, error_alert, filled_button, filter_chip,
+    indeterminate_bar, show_sensitive_singleline, status_badge, tactile_pin_field, warning_alert,
+    StatusTone,
 };
 
 fn modal_bounds(ctx: &egui::Context) -> (f32, f32, f32, egui::Rect, egui::Pos2) {
@@ -95,181 +98,195 @@ fn render_pin_row(
     .inner
 }
 
+fn render_live_statuses(ui: &mut egui::Ui, p: &ThemePalette, rows: &[(String, LogonDeliveryStatus)]) {
+    let fill = if p.is_dark { p.surface_container } else { p.surface_container_low };
+    for (lbl, st) in rows {
+        egui::Frame::NONE
+            .fill(fill)
+            .corner_radius(egui::CornerRadius::same(RADIUS_SMALL))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(lbl).size(BODY_SMALL_SIZE).color(p.on_surface));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (txt, tone) = match st {
+                            LogonDeliveryStatus::Delivering => ("Delivering", StatusTone::Neutral),
+                            LogonDeliveryStatus::Delivered => ("Delivered", StatusTone::Success),
+                            LogonDeliveryStatus::Skipped => ("Skipped", StatusTone::Neutral),
+                            LogonDeliveryStatus::Failed(_) => ("Failed", StatusTone::Error),
+                        };
+                        status_badge(ui, p, txt, tone);
+                    });
+                });
+            });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_unlock_dialog(
     ctx: &egui::Context,
     state: &mut VaultUiState,
-    palette: &ThemePalette,
+    p: &ThemePalette,
     outer: &dyn OuterLayer,
     deliverer: &dyn SecretDeliverer,
     take_focus: bool,
     dialog_focus_armed: &mut bool,
     report: &mut FrameLayoutReport,
 ) {
-    let (max_w, max_h, scroll_max_h, screen, top_pos) = modal_bounds(ctx);
+    let busy = state.is_dialog_busy();
+    let busy_msg = state.dialog_busy_message().map(str::to_string);
     let available_tags = state.available_tags();
-    let entries_snapshot = state.entries.clone();
-    let mut submit = false;
-    let mut close = false;
+    let entry_count = state.entries.len();
+    let (mut submit, mut close) = (false, false);
 
-    let win_resp = egui::Window::new("Unlock Entries")
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(top_pos)
-        .constrain_to(screen.shrink(8.0))
-        .default_width(max_w)
-        .min_width(max_w)
-        .max_size(egui::vec2(max_w, max_h))
-        .show(ctx, |ui| {
-            ui.set_max_width((max_w - 32.0).max(200.0));
-            if let ActiveDialog::Unlock {
-                ref scope,
-                ref mut tag_input,
-                ref mut pin,
-                ref error,
-            } = state.active_dialog
-            {
-                let mut enter_pressed = false;
-                let scroll_w = (ui.available_width() - 14.0).max(160.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("unlock_modal_scroll")
-                    .max_height(scroll_max_h)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(scroll_w));
-                        match scope {
-                            UnlockScope::All => {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "Unlock and deliver all {} entry(s) in the vault.",
-                                            entries_snapshot.len()
-                                        ))
-                                        .size(BODY_SIZE)
-                                        .color(palette.text_primary),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                            UnlockScope::Selected(name) => {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "Unlock and deliver entry '{name}'."
-                                        ))
-                                        .size(BODY_SIZE)
-                                        .color(palette.text_primary),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                            UnlockScope::ByTag => {
-                                field_label(ui, palette, "Tag:");
-                                let tag_resp = ui.add(
-                                    egui::TextEdit::singleline(tag_input)
-                                        .hint_text("Enter tag name")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                report.record_control(ui, "modal:unlock:tag_input", tag_resp.rect, true);
-
-                                if !available_tags.is_empty() {
-                                    ui.add_space(SPACE_XS);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(
-                                            egui::RichText::new("Existing tags:")
-                                                .size(CAPTION_SIZE)
-                                                .color(palette.text_muted),
-                                        );
-                                        for tag in &available_tags {
-                                            let active = tag_input.trim() == tag;
-                                            let chip = ui.selectable_label(active, tag);
-                                            report.record_control(
-                                                ui,
-                                                &format!("modal:unlock:tag_chip:{tag}"),
-                                                chip.rect,
-                                                true,
-                                            );
-                                            if chip.clicked() {
-                                                *tag_input = tag.clone();
-                                            }
-                                        }
-                                    });
-                                }
-
-                                ui.add_space(SPACE_XS);
-                                let match_count = crate::state::tag_match_count(&entries_snapshot, tag_input);
-                                let match_text = if match_count == 1 {
-                                    "1 matching entry".to_string()
-                                } else {
-                                    format!("{match_count} matching entries")
-                                };
-                                badge_pill(
-                                    ui,
-                                    &match_text,
-                                    if match_count > 0 {
-                                        palette.info_bg
-                                    } else {
-                                        palette.bg_elevated
-                                    },
-                                    if match_count > 0 {
-                                        palette.info_fg
-                                    } else {
-                                        palette.text_secondary
-                                    },
-                                );
-                            }
-                        }
-
-                        ui.add_space(SPACE_SM);
-                        field_label(ui, palette, "Vault PIN:");
-                        let pin_resp = render_pin_row(
-                            ui,
-                            egui::Id::new("unlock_pin_input"),
-                            &mut *pin,
-                            "Enter vault PIN",
-                            take_focus,
-                            &mut state.dialog_pin_revealed,
-                            report,
-                            "modal:unlock:pin",
-                            true,
-                        );
-                        if pin_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            enter_pressed = true;
-                        }
-                        if let Some(ref err) = error {
-                            ui.add_space(SPACE_XS);
-                            error_alert(ui, palette, err);
-                        }
-                    });
-
-                ui.add_space(SPACE_SM);
-                ui.separator();
+    let esc = m3_modal_sheet(ctx, p, "modal:Unlock", 420.0, busy, report, |ui, scroll_h, report| {
+        if state.unlock_live.summary.is_some() {
+            ui.label(egui::RichText::new("Unlock summary").size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+            if let Some(ref s) = state.unlock_live.summary {
                 ui.horizontal_wrapped(|ui| {
-                    let unlock_resp = primary_button(ui, palette, "Unlock");
-                    report.record_control(ui, "modal:unlock:Unlock", unlock_resp.rect, false);
-                    if unlock_resp.clicked() || enter_pressed {
-                        submit = true;
+                    status_badge(ui, p, &format!("Delivered {}", s.delivered_count()), StatusTone::Success);
+                    if s.skipped_count() > 0 {
+                        status_badge(ui, p, &format!("Skipped {}", s.skipped_count()), StatusTone::Neutral);
                     }
-                    let cancel_resp = ui.button("Cancel");
-                    report.record_control(ui, "modal:unlock:Cancel", cancel_resp.rect, false);
-                    if cancel_resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        close = true;
+                    if s.failed_count() > 0 {
+                        status_badge(ui, p, &format!("Failed {}", s.failed_count()), StatusTone::Error);
                     }
                 });
             }
+            egui::ScrollArea::vertical().id_salt("s4b_summary_scroll").max_height(scroll_h).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = SPACE_1;
+                render_live_statuses(ui, p, &state.unlock_live.statuses);
+                if let Some(copied) = collapsible_output_box(
+                    ui,
+                    p,
+                    "s4b_out",
+                    state.unlock_live.output.lines(),
+                    &mut state.unlock_live.output_filter,
+                    &mut state.unlock_live.output_expanded,
+                ) {
+                    ctx.copy_text(copied);
+                }
+            });
+            ui.add_space(SPACE_2);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let done = filled_button(ui, p, "Done", true);
+                report.record_control(ui, "modal:unlock:Done", done.rect, false);
+                if done.clicked() { close = true; }
+            });
+            return;
+        }
+
+        let (title, submit_lbl) = match &state.active_dialog {
+            ActiveDialog::Unlock { scope: UnlockScope::Selected(n), .. } => (format!("Unlock \"{n}\""), "Unlock & deliver"),
+            ActiveDialog::Unlock { scope: UnlockScope::EntryTarget { entry, target }, .. } => (format!("Deliver \"{entry}\" → {target}"), "Deliver"),
+            _ => ("Unlock vault".to_string(), "Unlock"),
+        };
+        ui.label(egui::RichText::new(title).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+
+        egui::ScrollArea::vertical().id_salt("s4a_unlock_scroll").max_height(scroll_h).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = SPACE_2;
+            let entries = &state.entries;
+            let target_in = &mut state.unlock_live.target_input;
+            let pin_rev = &mut state.dialog_pin_revealed;
+            if let ActiveDialog::Unlock { ref mut scope, ref mut tag_input, ref mut pin, ref error } = state.active_dialog {
+                let is_batch = matches!(scope, UnlockScope::All | UnlockScope::ByTag | UnlockScope::ByTarget);
+                if is_batch {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if filter_chip(ui, p, &format!("All ({entry_count})"), matches!(scope, UnlockScope::All)).clicked() {
+                                *scope = UnlockScope::All;
+                            }
+                            if filter_chip(ui, p, "By tag", matches!(scope, UnlockScope::ByTag)).clicked() {
+                                *scope = UnlockScope::ByTag;
+                            }
+                            if filter_chip(ui, p, "By target", matches!(scope, UnlockScope::ByTarget)).clicked() {
+                                *scope = UnlockScope::ByTarget;
+                            }
+                        });
+                    });
+                }
+                match scope {
+                    UnlockScope::ByTag => {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            let r = ui.add(egui::TextEdit::singleline(tag_input).hint_text("Tag name").desired_width(f32::INFINITY));
+                            report.record_control(ui, "modal:unlock:tag", r.rect, true);
+                            if !available_tags.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    for t in available_tags.iter().take(6) {
+                                        if filter_chip(ui, p, t, tag_input.trim() == t.as_str()).clicked() {
+                                            *tag_input = t.clone();
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        let matched = entries.iter().filter(|e| !tag_input.trim().is_empty() && e.matches_tag(tag_input.trim())).count();
+                        status_badge(ui, p, &format!("Matches: {matched} entries"), StatusTone::Neutral);
+                    }
+                    UnlockScope::ByTarget => {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            let r = ui.add(egui::TextEdit::singleline(target_in).hint_text("Receiver target name").desired_width(f32::INFINITY));
+                            report.record_control(ui, "modal:unlock:target", r.rect, true);
+                        });
+                        let t = target_in.trim();
+                        let matched = entries.iter().filter(|e| !t.is_empty() && e.receivers.iter().any(|r| r.target == t)).count();
+                        status_badge(ui, p, &format!("Matches: {matched} entries"), StatusTone::Neutral);
+                    }
+                    UnlockScope::Selected(name) => {
+                        let has_recv = entries.iter().find(|e| e.name == *name).is_some_and(|e| e.receiver_present != Some(false));
+                        let sub = if has_recv {
+                            "Enter PIN to decrypt and deliver to configured receivers."
+                        } else {
+                            "Verify encrypted payload and run any configured receiver."
+                        };
+                        ui.label(egui::RichText::new(sub).size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+                    }
+                    UnlockScope::EntryTarget { target, .. } => {
+                        ui.label(egui::RichText::new(format!("Deliver to target \"{target}\" only.")).size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+                    }
+                    UnlockScope::All => {}
+                }
+
+                ui.add_enabled_ui(!busy, |ui| {
+                    let pr = tactile_pin_field(ui, p, egui::Id::new("s4_unlock_pin"), pin, pin_rev, "Vault PIN", take_focus, error.is_some());
+                    report.record_control(ui, "modal:unlock:pin", pr.rect, true);
+                    if pr.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                });
+                if let Some(ref err) = error {
+                    error_alert(ui, p, err);
+                }
+            }
+            if busy {
+                indeterminate_bar(ui, p, true);
+                ui.label(egui::RichText::new(busy_msg.as_deref().unwrap_or("Unlocking...")).size(BODY_SMALL_SIZE).color(p.on_surface_muted));
+                render_live_statuses(ui, p, &state.unlock_live.statuses);
+            }
         });
 
-    if let Some(resp) = win_resp {
-        report.record_modal("modal:Unlock", resp.response.rect);
-    }
+        ui.add_space(SPACE_2);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let lbl = if busy { "Unlocking..." } else { submit_lbl };
+            let ok = filled_button(ui, p, lbl, !busy);
+            report.record_control(ui, "modal:unlock:Unlock", ok.rect, false);
+            let cancel = text_btn(ui, p, "Cancel", !busy);
+            report.record_control(ui, "modal:unlock:Cancel", cancel.rect, false);
+            if !busy && ok.clicked() { submit = true; }
+            if !busy && cancel.clicked() { close = true; }
+        });
+    });
 
-    if submit {
-        if state.submit_unlock_dialog(outer, deliverer).is_err() {
+    if submit && !busy {
+        clear_egui_sensitive_memory(ctx);
+        if state.has_async_outer() {
+            if !state.start_unlock_async(Some(ctx.clone())) {
+                *dialog_focus_armed = true;
+            }
+        } else if state.submit_unlock_dialog(outer, deliverer).is_err() {
             *dialog_focus_armed = true;
         }
-        clear_egui_sensitive_memory(ctx);
-    } else if close {
+    } else if (close || esc) && !busy {
         state.close_dialog();
         clear_egui_sensitive_memory(ctx);
     }
