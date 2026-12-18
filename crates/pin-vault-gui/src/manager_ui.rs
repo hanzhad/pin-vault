@@ -435,6 +435,10 @@ fn render_home_entry_row(
     resp.clicked()
 }
 
+fn inspector_visible(state: &VaultUiState) -> bool {
+    state.inspector_open || state.viewed_secret.is_some()
+}
+
 fn clear_home_filters(state: &mut VaultUiState) {
     state.search_text.clear();
     state.tag_filter = None;
@@ -535,8 +539,9 @@ fn render_home_list(
                     } else {
                         list_frame.inner_margin(Margin::symmetric(0, 4)).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
+                            let show_insp = inspector_visible(state);
                             for (i, entry) in filtered.iter().enumerate() {
-                                let sel = state.inspector_open && state.selected_entry.as_deref() == Some(entry.name.as_str());
+                                let sel = show_insp && state.selected_entry.as_deref() == Some(entry.name.as_str());
                                 if render_home_entry_row(ui, entry, sel, i + 1 < filtered.len(), p, report) {
                                     state.select_entry(Some(entry.name.clone()));
                                     state.inspector_open = true;
@@ -544,7 +549,7 @@ fn render_home_list(
                             }
                         });
                     }
-                    if !state.inspector_open && state.unlock_report.is_some() {
+                    if !inspector_visible(state) && state.unlock_report.is_some() {
                         ui.add_space(SPACE_4);
                         render_unlock_report_card(ui, state, p, report);
                     }
@@ -1426,7 +1431,7 @@ pub fn render_manager_view(
             );
         }
         ManagerView::Entries => {
-            let show_inspector = state.inspector_open || state.viewed_secret.is_some();
+            let show_inspector = inspector_visible(state);
             let wide = ctx.screen_rect().width() >= WIDE_INSPECTOR_BREAKPOINT;
             if show_inspector && wide {
                 render_entries_detail(ctx, state, palette, now, dialog_focus_armed, true, report);

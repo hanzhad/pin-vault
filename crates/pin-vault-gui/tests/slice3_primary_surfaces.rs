@@ -9,7 +9,10 @@ use pin_vault_core::{
     OuterLayer, PinBuffer, ReceiverSpec, SecretBytes,
 };
 use pin_vault_gui::app::{FrameLayoutReport, ManagerApp};
-use pin_vault_gui::state::{ActiveDialog, ManagerView, SecretDeliverer, ThemePreference, VaultUiState};
+use pin_vault_gui::state::{
+    ActiveDialog, EntryUnlockOutcome, EntryUnlockStatus, ManagerView, SecretDeliverer,
+    ThemePreference, UnlockReport, VaultUiState,
+};
 use zeroize::Zeroizing;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -517,4 +520,45 @@ fn s1b_search_and_tag_chip_overflow_cap_cover_multi_receiver_targets_and_tags() 
             assert!(!app.state.inspector_open);
         }
     }
+}
+
+#[test]
+fn s1b_escape_with_viewed_secret_and_unlock_report_does_not_duplicate_report_card() {
+    let vault = TempVault::new("s1b-esc-report");
+    let outer = MockOuter { name: "mock-outer" };
+    seed_entry(vault.path(), "ci-token", "vault-pin-123", b"tok-123");
+    let now = Instant::now();
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    state.select_entry(Some("ci-token".to_string()));
+    state.inspector_open = true;
+    state.open_view_secret_prompt();
+    if let ActiveDialog::ViewSecretPrompt { pin: ref mut p, .. } = state.active_dialog {
+        *p = Zeroizing::new("vault-pin-123".to_string());
+    }
+    state.submit_view_secret_prompt(&outer, now).unwrap();
+    state.unlock_report = Some(UnlockReport {
+        results: vec![EntryUnlockStatus {
+            name: "ci-token".to_string(),
+            outcome: EntryUnlockOutcome::Delivered,
+        }],
+    });
+
+    let mut app = ManagerApp::new_headless(
+        state,
+        Box::new(MockOuter { name: "mock-outer" }),
+        Box::new(MockDeliverer),
+    );
+    let ctx = egui::Context::default();
+    let _ = press_key(&ctx, &mut app, 1080.0, 720.0, egui::Key::Escape, now);
+    let (rep, _) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    let dismiss_count = rep
+        .interactive_rects
+        .iter()
+        .filter(|(label, _)| label == "report:Dismiss")
+        .count();
+    assert!(
+        dismiss_count <= 1,
+        "expected at most 1 report:Dismiss control, got {dismiss_count}: {:?}",
+        rep.interactive_rects
+    );
 }
