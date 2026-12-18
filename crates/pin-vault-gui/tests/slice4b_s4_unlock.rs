@@ -10,7 +10,7 @@ use pin_vault_core::storage::{encrypt_and_store_entry_receivers, ensure_vault_di
 use pin_vault_core::{CoreError, OuterLayer, PinBuffer, ReceiverSpec, SecretBytes};
 use pin_vault_gui::app::{FrameLayoutReport, ManagerApp};
 use pin_vault_gui::state::{
-    ActiveDialog, CoreSecretDeliverer, ThemePreference, UnlockScope, VaultUiState,
+    ActiveDialog, CoreSecretDeliverer, SecretDeliverer, ThemePreference, UnlockScope, VaultUiState,
 };
 use zeroize::Zeroizing;
 
@@ -294,4 +294,58 @@ fn s4_unlock_wrong_pin_preserves_submit_and_renders_clean_across_themes() {
             );
         }
     }
+}
+
+#[derive(Default, Clone)]
+struct RecordingDeliverer {
+    calls: Arc<Mutex<Vec<(String, Vec<String>)>>>,
+}
+
+impl SecretDeliverer for RecordingDeliverer {
+    fn deliver(&self, entry_name: &str, argv: &[String], _secret: &SecretBytes) -> Result<(), CoreError> {
+        self.calls.lock().unwrap().push((entry_name.to_string(), argv.to_vec()));
+        Ok(())
+    }
+}
+
+#[test]
+fn s4_sync_unlock_filters_receivers_by_target_and_rejects_empty_target() {
+    let vault = TempVault::new("sync-target");
+    seed_two_receiver_entry(vault.path(), "github-pat", "123456", false);
+
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    let deliverer = RecordingDeliverer::default();
+
+    // Empty ByTarget input must be rejected.
+    state.open_unlock_dialog(UnlockScope::ByTarget);
+    if let ActiveDialog::Unlock { ref mut pin, .. } = state.active_dialog {
+        *pin = Zeroizing::new("123456".into());
+    }
+    assert!(state.submit_unlock_dialog(&MockOuter, &deliverer).is_err());
+    assert!(deliverer.calls.lock().unwrap().is_empty());
+
+    // EntryTarget delivers only to svc-b.
+    state.open_unlock_dialog(UnlockScope::EntryTarget {
+        entry: "github-pat".into(),
+        target: "svc-b".into(),
+    });
+    if let ActiveDialog::Unlock { ref mut pin, .. } = state.active_dialog {
+        *pin = Zeroizing::new("123456".into());
+    }
+    state.submit_unlock_dialog(&MockOuter, &deliverer).unwrap();
+    let calls = deliverer.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].1.iter().any(|a| a.contains("ok-b")));
+
+    // ByTarget delivers only to svc-b.
+    deliverer.calls.lock().unwrap().clear();
+    state.open_unlock_dialog(UnlockScope::ByTarget);
+    state.unlock_live.target_input = "svc-b".into();
+    if let ActiveDialog::Unlock { ref mut pin, .. } = state.active_dialog {
+        *pin = Zeroizing::new("123456".into());
+    }
+    state.submit_unlock_dialog(&MockOuter, &deliverer).unwrap();
+    let calls2 = deliverer.calls.lock().unwrap().clone();
+    assert_eq!(calls2.len(), 1);
+    assert!(calls2[0].1.iter().any(|a| a.contains("ok-b")));
 }

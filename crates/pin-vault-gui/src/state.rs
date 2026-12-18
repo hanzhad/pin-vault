@@ -1370,6 +1370,40 @@ impl VaultUiState {
         }
     }
 
+    fn resolve_unlock_scope(
+        &self,
+        scope: &UnlockScope,
+        tag_input: &str,
+        target_in: &str,
+    ) -> Result<(Vec<String>, Vec<String>, Vec<String>), CoreError> {
+        let (entry_names, targets, tags) = match scope {
+            UnlockScope::All => (self.entries.iter().map(|e| e.name.clone()).collect(), Vec::new(), Vec::new()),
+            UnlockScope::Selected(name) => (vec![name.clone()], Vec::new(), Vec::new()),
+            UnlockScope::ByTag => {
+                validate_tag(tag_input)?;
+                let names = self.entries.iter().filter(|e| e.matches_tag(tag_input)).map(|e| e.name.clone()).collect();
+                (names, Vec::new(), vec![tag_input.to_string()])
+            }
+            UnlockScope::ByTarget => {
+                if target_in.is_empty() {
+                    return Err(CoreError::InvalidInput("Enter a target name.".into()));
+                }
+                let names = self.entries.iter().filter(|e| e.receivers.iter().any(|r| r.target == target_in)).map(|e| e.name.clone()).collect();
+                (names, vec![target_in.to_string()], Vec::new())
+            }
+            UnlockScope::EntryTarget { entry, target } => {
+                if target.trim().is_empty() {
+                    return Err(CoreError::InvalidInput("Enter a target name.".into()));
+                }
+                (vec![entry.clone()], vec![target.clone()], Vec::new())
+            }
+        };
+        if entry_names.is_empty() {
+            return Err(CoreError::NotFound("No matching entries to unlock.".into()));
+        }
+        Ok((entry_names, targets, tags))
+    }
+
     /// Start a non-blocking unlock worker using `DeliveryOptions::gui()`.
     pub fn start_unlock_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
         use crate::worker::{spawn_unlock_entries, UnlockRequest};
@@ -1395,39 +1429,15 @@ impl VaultUiState {
             return false;
         }
         let target_in = self.unlock_live.target_input.trim().to_string();
-        let (entry_names, targets, tags): (Vec<String>, Vec<String>, Vec<String>) = match scope {
-            UnlockScope::All => (self.entries.iter().map(|e| e.name.clone()).collect(), Vec::new(), Vec::new()),
-            UnlockScope::Selected(ref name) => (vec![name.clone()], Vec::new(), Vec::new()),
-            UnlockScope::ByTag => {
-                if let Err(err) = validate_tag(&tag_input) {
-                    if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
-                        *error = Some(friendly_error_message(&err));
-                    }
-                    return false;
+        let (entry_names, targets, tags) = match self.resolve_unlock_scope(&scope, &tag_input, &target_in) {
+            Ok(v) => v,
+            Err(err) => {
+                if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                    *error = Some(friendly_error_message(&err));
                 }
-                let names = self.entries.iter().filter(|e| e.matches_tag(&tag_input)).map(|e| e.name.clone()).collect();
-                (names, Vec::new(), vec![tag_input])
-            }
-            UnlockScope::ByTarget => {
-                if target_in.is_empty() {
-                    if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
-                        *error = Some("Enter a target name.".into());
-                    }
-                    return false;
-                }
-                let names = self.entries.iter().filter(|e| e.receivers.iter().any(|r| r.target == target_in)).map(|e| e.name.clone()).collect();
-                (names, vec![target_in], Vec::new())
-            }
-            UnlockScope::EntryTarget { ref entry, ref target } => {
-                (vec![entry.clone()], vec![target.clone()], Vec::new())
+                return false;
             }
         };
-        if entry_names.is_empty() {
-            if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
-                *error = Some("No matching entries to unlock.".into());
-            }
-            return false;
-        }
         let pin = PinBuffer::from_string((*pin_text).clone());
         drop(pin_text);
         self.unlock_live.statuses.clear();
@@ -1774,47 +1784,22 @@ impl VaultUiState {
             return Err(CoreError::AuthFailed("no PIN given".into()));
         }
 
-        let target_names: Vec<String> = match scope {
-            UnlockScope::All => self.entries.iter().map(|e| e.name.clone()).collect(),
-            UnlockScope::Selected(ref name) => vec![name.clone()],
-            UnlockScope::ByTag => {
-                if let Err(err) = validate_tag(&tag_input) {
-                    self.dialog_pin_revealed = false;
-                    if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
-                        *error = Some(friendly_error_message(&err));
-                    }
-                    return Err(err);
+        let target_in = self.unlock_live.target_input.trim().to_string();
+        let (target_names, targets, tags) = match self.resolve_unlock_scope(&scope, &tag_input, &target_in) {
+            Ok(v) => v,
+            Err(err) => {
+                self.dialog_pin_revealed = false;
+                if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
+                    *error = Some(friendly_error_message(&err));
                 }
-                self.entries
-                    .iter()
-                    .filter(|e| e.matches_tag(&tag_input))
-                    .map(|e| e.name.clone())
-                    .collect()
+                return Err(err);
             }
-            UnlockScope::ByTarget => {
-                let target_in = self.unlock_live.target_input.trim().to_string();
-                self.entries
-                    .iter()
-                    .filter(|e| e.receivers.iter().any(|r| r.target == target_in))
-                    .map(|e| e.name.clone())
-                    .collect()
-            }
-            UnlockScope::EntryTarget { ref entry, .. } => vec![entry.clone()],
         };
-
-        if target_names.is_empty() {
-            self.dialog_pin_revealed = false;
-            let msg = "No matching entries to unlock.".to_string();
-            if let ActiveDialog::Unlock { error, .. } = &mut self.active_dialog {
-                *error = Some(msg.clone());
-            }
-            return Err(CoreError::NotFound(msg));
-        }
 
         let pin = PinBuffer::from_string((*pin_text).clone());
         drop(pin_text);
 
-        let res = self.execute_unlock(&target_names, &pin, outer, deliverer);
+        let res = self.execute_unlock(&target_names, &targets, &tags, &pin, outer, deliverer);
         drop(pin);
 
         self.dialog_pin_revealed = false;
@@ -1849,6 +1834,8 @@ impl VaultUiState {
     fn execute_unlock(
         &self,
         target_names: &[String],
+        targets: &[String],
+        tags: &[String],
         pin: &PinBuffer,
         outer: &dyn OuterLayer,
         deliverer: &dyn SecretDeliverer,
@@ -1860,13 +1847,25 @@ impl VaultUiState {
             match decrypt_entry(&self.vault_dir, name, pin, outer) {
                 Ok(rec) => {
                     any_decrypted = true;
-                    if rec.receivers.is_empty() {
+                    let entry_tags = self
+                        .entries
+                        .iter()
+                        .find(|e| e.name == *name)
+                        .map(|e| e.tags.as_slice())
+                        .unwrap_or(&[]);
+                    let selected = pin_vault_core::delivery::filter_receivers(
+                        &rec.receivers,
+                        entry_tags,
+                        targets,
+                        tags,
+                    );
+                    if selected.is_empty() {
                         results.push(EntryUnlockStatus {
                             name: name.clone(),
                             outcome: EntryUnlockOutcome::SkippedNoReceiver,
                         });
-                    } else if rec.receivers.len() == 1 {
-                        match deliverer.deliver(name, &rec.receivers[0].argv, &rec.secret) {
+                    } else if selected.len() == 1 {
+                        match deliverer.deliver(name, &selected[0].argv, &rec.secret) {
                             Ok(()) => results.push(EntryUnlockStatus {
                                 name: name.clone(),
                                 outcome: EntryUnlockOutcome::Delivered,
@@ -1877,7 +1876,7 @@ impl VaultUiState {
                             }),
                         }
                     } else {
-                        for recv in &rec.receivers {
+                        for recv in selected {
                             let label = if recv.target.is_empty() {
                                 name.clone()
                             } else {
