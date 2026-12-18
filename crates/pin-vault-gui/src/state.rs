@@ -2186,22 +2186,21 @@ impl Drop for PinPromptState {
     }
 }
 
+/// Per-receiver or per-entry delivery state tracked during Mode 3 (`--unlock-on-logon`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogonDeliveryStatus {
+    Delivering,
+    Delivered,
+    Skipped,
+    Failed(String),
+}
+
 /// Phase of Mode 3 (`--unlock-on-logon`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogonPhase {
-    EmptyNotice {
-        started_at: Instant,
-    },
-    PromptPin {
-        attempts_used: u8,
-        max_attempts: u8,
-        error: Option<String>,
-    },
-    Error {
-        title: String,
-        message: String,
-        exit_code: i32,
-    },
+    EmptyNotice { started_at: Instant },
+    PromptPin { attempts_used: u8, max_attempts: u8, error: Option<String> },
+    Error { title: String, message: String, exit_code: i32 },
     Done,
 }
 
@@ -2214,63 +2213,191 @@ pub struct LogonState {
     pub phase: LogonPhase,
     pub exit_code: i32,
     pub should_close: bool,
+    async_outer: Option<std::sync::Arc<dyn OuterLayer>>,
+    active_worker: Option<crate::worker::WorkerHandle>,
+    pub progress_message: Option<String>,
+    pub delivery_statuses: Vec<(String, LogonDeliveryStatus)>,
+    pub output_buffer: crate::worker::CapturedOutputBuffer,
+    pub output_filter: crate::widgets::OutputFilter,
+    pub output_expanded: bool,
+    pub last_batch_summary: Option<String>,
 }
 
 impl LogonState {
+    fn new_shell(vault_dir: Option<PathBuf>, entries: Vec<VaultEntryInfo>, phase: LogonPhase, exit_code: i32) -> Self {
+        Self {
+            vault_dir, entries, pin_input: Zeroizing::new(String::new()), pin_revealed: false,
+            phase, exit_code, should_close: false, async_outer: None, active_worker: None,
+            progress_message: None, delivery_statuses: Vec::new(),
+            output_buffer: crate::worker::CapturedOutputBuffer::new(),
+            output_filter: crate::widgets::OutputFilter::All, output_expanded: false,
+            last_batch_summary: None,
+        }
+    }
+
     /// Initialize logon unlock state from a vault directory without prompting for PIN.
     pub fn from_vault_result(vault_res: Result<PathBuf, CoreError>, now: Instant) -> Self {
         match vault_res {
-            Err(err) => Self {
-                vault_dir: None,
-                entries: Vec::new(),
-                pin_input: Zeroizing::new(String::new()),
-                pin_revealed: false,
-                exit_code: err.exit_code().as_i32(),
-                phase: LogonPhase::Error {
-                    title: "Vault Error".to_string(),
-                    message: friendly_error_message(&err),
-                    exit_code: err.exit_code().as_i32(),
-                },
-                should_close: false,
-            },
+            Err(err) => {
+                let code = err.exit_code().as_i32();
+                Self::new_shell(None, Vec::new(), LogonPhase::Error { title: "Vault Error".into(), message: friendly_error_message(&err), exit_code: code }, code)
+            }
             Ok(dir) => match MetaStore::list_entries(&dir) {
-                Err(err) => Self {
-                    vault_dir: Some(dir),
-                    entries: Vec::new(),
-                    pin_input: Zeroizing::new(String::new()),
-                    pin_revealed: false,
-                    exit_code: err.exit_code().as_i32(),
-                    phase: LogonPhase::Error {
-                        title: "Vault Read Error".to_string(),
-                        message: friendly_error_message(&err),
-                        exit_code: err.exit_code().as_i32(),
-                    },
-                    should_close: false,
-                },
-                Ok(entries) if entries.is_empty() => Self {
-                    vault_dir: Some(dir),
-                    entries,
-                    pin_input: Zeroizing::new(String::new()),
-                    pin_revealed: false,
-                    phase: LogonPhase::EmptyNotice { started_at: now },
-                    exit_code: ExitCode::Success.as_i32(),
-                    should_close: false,
-                },
-                Ok(entries) => Self {
-                    vault_dir: Some(dir),
-                    entries,
-                    pin_input: Zeroizing::new(String::new()),
-                    pin_revealed: false,
-                    phase: LogonPhase::PromptPin {
-                        attempts_used: 0,
-                        max_attempts: 3,
-                        error: None,
-                    },
-                    exit_code: ExitCode::AuthFailed.as_i32(),
-                    should_close: false,
-                },
+                Err(err) => {
+                    let code = err.exit_code().as_i32();
+                    Self::new_shell(Some(dir), Vec::new(), LogonPhase::Error { title: "Vault Read Error".into(), message: friendly_error_message(&err), exit_code: code }, code)
+                }
+                Ok(entries) if entries.is_empty() => Self::new_shell(Some(dir), entries, LogonPhase::EmptyNotice { started_at: now }, ExitCode::Success.as_i32()),
+                Ok(entries) => Self::new_shell(Some(dir), entries, LogonPhase::PromptPin { attempts_used: 0, max_attempts: 3, error: None }, ExitCode::AuthFailed.as_i32()),
             },
         }
+    }
+
+    pub fn set_async_outer(&mut self, outer: std::sync::Arc<dyn OuterLayer>) { self.async_outer = Some(outer); }
+    pub fn has_async_outer(&self) -> bool { self.async_outer.is_some() }
+    pub fn is_unlocking(&self) -> bool { self.active_worker.is_some() }
+
+    fn upsert_delivery_status(&mut self, label: String, status: LogonDeliveryStatus) {
+        if let Some(existing) = self.delivery_statuses.iter_mut().find(|(l, _)| *l == label) {
+            existing.1 = status;
+        } else {
+            self.delivery_statuses.push((label, status));
+        }
+    }
+
+    /// Launch a non-blocking unlock worker using `DeliveryOptions::gui()`.
+    pub fn start_unlock_async(&mut self, outer: std::sync::Arc<dyn OuterLayer>, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::widgets::OutputFilter;
+        use crate::worker::{spawn_unlock_entries, UnlockRequest};
+        use pin_vault_core::delivery::DeliveryOptions;
+        if self.is_unlocking() { return false; }
+        self.pin_revealed = false;
+        let LogonPhase::PromptPin { attempts_used, max_attempts, .. } = self.phase else { return false; };
+        if self.pin_input.is_empty() {
+            self.phase = LogonPhase::PromptPin { attempts_used, max_attempts, error: Some("Enter a PIN.".into()) };
+            return false;
+        }
+        let Some(vault_dir) = self.vault_dir.clone() else { return false; };
+        let pin = PinBuffer::from_string(std::mem::take(&mut *self.pin_input));
+        let entry_names = self.entries.iter().map(|e| e.name.clone()).collect();
+        self.output_buffer.clear();
+        self.delivery_statuses.clear();
+        self.output_filter = OutputFilter::All;
+        self.output_expanded = false;
+        self.last_batch_summary = None;
+        self.progress_message = Some("Decrypting...".into());
+        self.phase = LogonPhase::PromptPin { attempts_used, max_attempts, error: None };
+        let req = UnlockRequest { vault_dir, entry_names, pin, targets: Vec::new(), tags: Vec::new(), options: DeliveryOptions::gui() };
+        self.active_worker = Some(spawn_unlock_entries(req, outer, ctx));
+        true
+    }
+
+    /// Submit entered PIN through the configured async worker backend.
+    pub fn submit_pin_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        self.async_outer.clone().is_some_and(|outer| self.start_unlock_async(outer, ctx))
+    }
+
+    /// Poll streaming progress, `DeliveryEvent`, and completion updates from the active worker.
+    pub fn poll_worker(&mut self) -> bool {
+        use crate::worker::{UnlockEntryStatus as St, WorkerResult, WorkerUpdate as Upd};
+        use pin_vault_core::delivery::{format_delivery_label, DeliveryEvent as Ev};
+
+        let Some(ref mut handle) = self.active_worker else { return false; };
+        let updates = handle.poll();
+        let still_running = handle.is_running();
+        let mut finished = None;
+        for upd in updates {
+            match upd {
+                Upd::Progress { message, .. } => self.progress_message = Some(message),
+                Upd::Delivery(Ev::Started { entry, target }) => {
+                    let lbl = format_delivery_label(&entry, &target);
+                    self.progress_message = Some(format!("Delivering {lbl}..."));
+                    self.upsert_delivery_status(lbl, LogonDeliveryStatus::Delivering);
+                }
+                Upd::Delivery(Ev::Output(chunk)) => self.output_buffer.push_chunk(&chunk),
+                Upd::Delivery(Ev::Finished { entry, target, result }) => {
+                    let lbl = format_delivery_label(&entry, &target);
+                    match result {
+                        Ok(()) => self.upsert_delivery_status(lbl, LogonDeliveryStatus::Delivered),
+                        Err(e) => {
+                            self.output_expanded = true;
+                            self.upsert_delivery_status(lbl, LogonDeliveryStatus::Failed(friendly_error_message(&e)));
+                        }
+                    }
+                }
+                Upd::Finished(WorkerResult::Unlock(res)) => finished = Some(res),
+                _ => {}
+            }
+        }
+        if finished.is_none() && still_running { return false; }
+
+        self.active_worker = None;
+        self.progress_message = None;
+        let Some(res) = finished else {
+            self.exit_code = ExitCode::ExecutionOrIo.as_i32();
+            self.phase = LogonPhase::Error { title: "Unlock failed".into(), message: "Worker exited unexpectedly.".into(), exit_code: self.exit_code };
+            return true;
+        };
+        let (attempts_used, max_attempts) = match self.phase {
+            LogonPhase::PromptPin { attempts_used, max_attempts, .. } => (attempts_used, max_attempts),
+            _ => (0, 3),
+        };
+        match res {
+            Err(err @ CoreError::OuterLayer(_)) => {
+                self.exit_code = err.exit_code().as_i32();
+                self.phase = LogonPhase::Error { title: "Device protection unavailable".into(), message: friendly_error_message(&err), exit_code: self.exit_code };
+            }
+            Err(err @ CoreError::AuthFailed(_)) => {
+                let next = attempts_used.saturating_add(1);
+                if next < max_attempts {
+                    let rem = max_attempts.saturating_sub(next);
+                    let noun = if rem == 1 { "attempt" } else { "attempts" };
+                    self.phase = LogonPhase::PromptPin { attempts_used: next, max_attempts, error: Some(format!("Incorrect PIN. {rem} {noun} left.")) };
+                } else {
+                    self.exit_code = err.exit_code().as_i32();
+                    self.phase = LogonPhase::Error { title: "Unlock failed".into(), message: format!("Incorrect PIN after {max_attempts} attempts. {}", friendly_error_message(&err)), exit_code: self.exit_code };
+                }
+            }
+            Err(err) => {
+                self.exit_code = err.exit_code().as_i32();
+                self.phase = LogonPhase::Error { title: "Unlock failed".into(), message: friendly_error_message(&err), exit_code: self.exit_code };
+            }
+            Ok(batch) => {
+                let mut failures = Vec::new();
+                for o in &batch.outcomes {
+                    match &o.status {
+                        St::Skipped => self.upsert_delivery_status(o.entry.clone(), LogonDeliveryStatus::Skipped),
+                        St::Delivered if o.receivers.is_empty() => self.upsert_delivery_status(o.entry.clone(), LogonDeliveryStatus::Delivered),
+                        St::Failed(msg) if o.receivers.is_empty() => {
+                            self.upsert_delivery_status(o.entry.clone(), LogonDeliveryStatus::Failed(msg.clone()));
+                            failures.push(format!("{}: {msg}", o.entry));
+                        }
+                        St::Failed(_) => {
+                            for r in &o.receivers {
+                                if let Err(e) = &r.result {
+                                    failures.push(format!("{}: {}", format_delivery_label(&o.entry, &r.target), friendly_error_message(e)));
+                                }
+                            }
+                        }
+                        St::Delivered => {}
+                    }
+                }
+                let (del, skp) = (batch.delivered_count(), batch.skipped_count());
+                self.last_batch_summary = Some(if skp > 0 { format!("{del} delivered, {skp} skipped") } else { format!("{del} delivered") });
+                if !batch.has_failures() {
+                    self.output_expanded = false;
+                    self.output_buffer.clear();
+                    self.exit_code = ExitCode::Success.as_i32();
+                    self.phase = LogonPhase::Done;
+                    self.should_close = true;
+                } else {
+                    self.output_expanded = true;
+                    self.exit_code = ExitCode::ExecutionOrIo.as_i32();
+                    self.phase = LogonPhase::Error { title: "Unlock errors".into(), message: failures.join("\n"), exit_code: self.exit_code };
+                }
+            }
+        }
+        true
     }
 
     /// Advance the empty-vault auto-close timer.
@@ -2284,7 +2411,7 @@ impl LogonState {
         }
     }
 
-    /// Submit entered PIN and unlock every entry in ASCII order.
+    /// Submit entered PIN and unlock every entry in ASCII order (synchronous fallback for headless mocks).
     pub fn submit_pin(&mut self, outer: &dyn OuterLayer, deliverer: &dyn SecretDeliverer) {
         self.pin_revealed = false;
         let (attempts_used, max_attempts) = match self.phase {
@@ -2384,10 +2511,15 @@ impl LogonState {
         }
     }
 
-    /// Dismiss an error or notice or cancel the PIN prompt.
+    /// Dismiss an error or notice or cancel the PIN prompt (no-op while unlocking is in flight).
     pub fn dismiss_or_cancel(&mut self) {
+        if self.is_unlocking() {
+            return;
+        }
         self.pin_revealed = false;
         self.pin_input.zeroize();
+        self.output_buffer.clear();
+        self.delivery_statuses.clear();
         match &self.phase {
             LogonPhase::EmptyNotice { .. } | LogonPhase::Done => {
                 self.exit_code = ExitCode::Success.as_i32();
@@ -2403,16 +2535,18 @@ impl LogonState {
         self.should_close = true;
     }
 
-    /// Zeroize PIN input on exit.
+    /// Zeroize PIN input and RAM output buffers on exit.
     pub fn on_exit(&mut self) {
         self.pin_revealed = false;
         self.pin_input.zeroize();
+        self.output_buffer.clear();
     }
 }
 
 impl Drop for LogonState {
     fn drop(&mut self) {
         self.pin_input.zeroize();
+        self.output_buffer.clear();
     }
 }
 
