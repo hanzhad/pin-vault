@@ -12,15 +12,15 @@ use crate::state::{
     VaultUiState, SECRET_AUTO_CLEAR_DURATION,
 };
 use crate::theme::{
-    ThemePalette, BODY_MEDIUM_SIZE, BODY_SIZE, BODY_SMALL_SIZE, CAPTION_SIZE, CONTROL_HEIGHT,
-    HEADLINE_SMALL_SIZE, LABEL_SMALL_SIZE, PAGE_TITLE_SIZE, RADIUS_MEDIUM, RADIUS_PILL,
-    RADIUS_SEARCH_PILL, RADIUS_SMALL, SECTION_HEADING_SIZE, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
-    SPACE_6, SPACE_MD, SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE, TITLE_SMALL_SIZE,
+    ThemePalette, BODY_MEDIUM_SIZE, BODY_SIZE, BODY_SMALL_SIZE, CONTROL_HEIGHT,
+    HEADLINE_SMALL_SIZE, LABEL_SMALL_SIZE, RADIUS_MEDIUM, RADIUS_PILL, RADIUS_SEARCH_PILL,
+    RADIUS_SMALL, SECTION_HEADING_SIZE, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_MD,
+    SPACE_SM, SPACE_XS, TITLE_MEDIUM_SIZE, TITLE_SMALL_SIZE,
 };
 use crate::update_check::launch_updater;
 use crate::widgets::{
-    badge_pill, countdown_bar, filled_button, filter_chip, info_alert, section_card, tonal_button,
-    warning_alert,
+    badge_pill, countdown_bar, filled_button, filter_chip, section_card, status_badge,
+    tonal_button, warning_alert, StatusTone,
 };
 
 const MAX_VISIBLE_FILTER_TAGS: usize = 5;
@@ -1097,244 +1097,153 @@ fn render_entries_detail(
     }
 }
 
+fn settings_group(ui: &mut egui::Ui, p: &ThemePalette, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::NONE
+        .fill(p.surface_container_lowest)
+        .corner_radius(CornerRadius::same(RADIUS_MEDIUM))
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            let w = ui.available_width();
+            if w.is_finite() { ui.set_min_width(w); ui.set_max_width(w); }
+            ui.label(egui::RichText::new(title).size(TITLE_SMALL_SIZE).strong().color(p.on_surface));
+            ui.add_space(SPACE_3);
+            body(ui);
+        });
+}
+
 fn render_vault_settings_view(
     ctx: &egui::Context,
     state: &mut VaultUiState,
-    palette: &ThemePalette,
+    p: &ThemePalette,
     outer_status: &OuterLayerStatus,
     now: Instant,
     dialog_focus_armed: &mut bool,
     report: &mut FrameLayoutReport,
 ) {
-    let frame = egui::Frame::NONE
-        .fill(palette.bg_canvas)
-        .inner_margin(Margin::same(12));
-
+    let frame = egui::Frame::NONE.fill(p.surface).inner_margin(Margin::symmetric(16, 16));
     let resp = egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-        let panel_w = ui.available_width();
-        egui::ScrollArea::vertical()
-            .id_salt("settings_scroll")
-            .min_scrolled_height(24.0)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_max_width((ui.available_width().min(panel_w) - 14.0).max(160.0));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new("Vault & Settings")
-                            .size(PAGE_TITLE_SIZE)
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                    let back_resp = ui.button("<- Back to Entries");
-                    report.record_control(ui, "settings:<- Back to Entries", back_resp.rect, true);
-                    if back_resp.clicked() {
-                        state.view = ManagerView::Entries;
-                    }
-                });
-                ui.add_space(SPACE_MD);
+        let pw = ui.available_width();
+        egui::ScrollArea::vertical().id_salt("settings_scroll").min_scrolled_height(24.0).auto_shrink([false, false]).show(ui, |ui| {
+            let col_w = (pw - 14.0).clamp(240.0, 640.0);
+            let pad = ((pw - col_w) * 0.5).max(0.0);
+            ui.horizontal(|ui| {
+                if pad > 0.0 { ui.add_space(pad); }
+                ui.vertical(|ui| {
+                    ui.set_max_width(col_w);
+                    ui.set_min_width(col_w);
 
-                section_card(ui, palette, |ui| {
-                    ui.label(
-                        egui::RichText::new("Vault Diagnostics")
-                            .size(SECTION_HEADING_SIZE)
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                    ui.add_space(SPACE_SM);
+                    ui.horizontal(|ui| {
+                        let back = tonal_button(ui, p, "← Back to vault", true);
+                        report.record_control(ui, "settings:Back to vault", back.rect, true);
+                        if back.clicked() { state.view = ManagerView::Entries; }
+                        ui.add_space(SPACE_2);
+                        ui.label(egui::RichText::new("Settings").size(HEADLINE_SMALL_SIZE).strong().color(p.on_surface));
+                    });
+                    ui.add_space(SPACE_4);
 
-                    ui.label(
-                        egui::RichText::new("Vault directory:")
-                            .size(CAPTION_SIZE)
-                            .strong()
-                            .color(palette.text_secondary),
-                    );
-                    let path_text = state.vault_dir.display().to_string();
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&path_text)
-                                .monospace()
-                                .color(palette.text_primary),
-                        )
-                        .wrap()
-                        .selectable(true),
-                    );
-                    ui.add_space(SPACE_SM);
-
-                    ui.horizontal_wrapped(|ui| {
-                        badge_pill(
-                            ui,
-                            &format!("Entries: {}", state.entries.len()),
-                            palette.bg_elevated,
-                            palette.text_primary,
-                        );
-                        badge_pill(
-                            ui,
-                            &format!("Outer layer: {}", outer_status.layer_name),
-                            if outer_status.ready {
-                                palette.success_bg
-                            } else {
-                                palette.warning_bg
-                            },
-                            if outer_status.ready {
-                                palette.success_fg
-                            } else {
-                                palette.warning_fg
-                            },
-                        );
+                    settings_group(ui, p, "Vault & Location", |ui| {
+                        ui.label(egui::RichText::new("Vault location").size(BODY_SMALL_SIZE).strong().color(p.on_surface_variant));
+                        ui.add_space(SPACE_1);
+                        let path_text = state.vault_dir.display().to_string();
+                        ui.add(egui::Label::new(egui::RichText::new(&path_text).monospace().size(BODY_SMALL_SIZE).color(p.on_surface)).wrap().selectable(true));
+                        ui.add_space(SPACE_2);
+                        let reload = tonal_button(ui, p, "Reload from disk", true);
+                        report.record_control(ui, "settings:Reload from disk", reload.rect, true);
+                        if reload.clicked() {
+                            match state.refresh() {
+                                Ok(()) => state.status_banner = Some(crate::state::StatusBanner::success("Reloaded entry metadata from disk.")),
+                                Err(err) => state.status_banner = Some(crate::state::StatusBanner::error(crate::errors::friendly_error_message(&err))),
+                            }
+                        }
+                        ui.add_space(SPACE_3);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(format!("Device protection · {}", outer_status.layer_name)).size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+                            let (lbl, tone) = if outer_status.ready { ("Ready", StatusTone::Success) } else { ("Setup required", StatusTone::Warning) };
+                            status_badge(ui, p, lbl, tone);
+                        });
+                        if !outer_status.ready {
+                            ui.add_space(SPACE_2);
+                            let msg = match outer_status.guidance {
+                                Some(ref g) => format!("{}. {g}", outer_status.summary),
+                                None => outer_status.summary.clone(),
+                            };
+                            warning_alert(ui, p, &msg);
+                        }
                     });
 
-                    ui.add_space(SPACE_SM);
-                    if outer_status.ready {
-                        info_alert(ui, palette, &outer_status.summary);
-                    } else {
-                        let msg = match outer_status.guidance {
-                            Some(ref g) => format!("{}. {g}", outer_status.summary),
-                            None => outer_status.summary.clone(),
-                        };
-                        warning_alert(ui, palette, &msg);
-                    }
+                    ui.add_space(SPACE_4);
+                    settings_group(ui, p, "Security & PIN", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("Vault PIN").size(BODY_MEDIUM_SIZE).color(p.on_surface));
+                            let repin = tonal_button(ui, p, "Change PIN", !state.entries.is_empty());
+                            report.record_control(ui, "settings:Change PIN", repin.rect, true);
+                            if repin.clicked() {
+                                state.open_repin_dialog();
+                                *dialog_focus_armed = true;
+                            }
+                        });
+                        ui.add_space(SPACE_3);
+                        let active_hygiene = state.viewed_secret.is_some() || state.clipboard_dirty;
+                        if let Some(ref view) = state.viewed_secret {
+                            let rem = view.remaining_secs(now);
+                            countdown_bar(ui, p, rem, SECRET_AUTO_CLEAR_DURATION.as_secs(), &format!("Secret active · clears in {rem}s"));
+                            ui.add_space(SPACE_2);
+                        }
+                        if let Some(clip_rem) = state.clipboard_remaining_secs(now) {
+                            countdown_bar(ui, p, clip_rem, SECRET_AUTO_CLEAR_DURATION.as_secs(), &format!("Clipboard clears in {clip_rem}s"));
+                            ui.add_space(SPACE_2);
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let status = if active_hygiene { "Memory & clipboard hygiene" } else { "Memory & clipboard hygiene · Clean" };
+                            ui.label(egui::RichText::new(status).size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+                            let clear = tonal_button(ui, p, "Clear now", active_hygiene);
+                            report.record_control(ui, "settings:Clear now", clear.rect, true);
+                            if clear.clicked() { state.wipe_clipboard_now(); }
+                        });
+                    });
 
-                    ui.add_space(SPACE_SM);
+                    ui.add_space(SPACE_4);
+                    settings_group(ui, p, "Preferences & Updates", |ui| {
+                        ui.label(egui::RichText::new("Appearance").size(BODY_SMALL_SIZE).strong().color(p.on_surface_variant));
+                        ui.add_space(SPACE_2);
+                        ui.horizontal_wrapped(|ui| {
+                            for (pref, label) in [
+                                (ThemePreference::System, "System"),
+                                (ThemePreference::Light, "Light"),
+                                (ThemePreference::Dark, "Dark"),
+                            ] {
+                                let chip = filter_chip(ui, p, label, state.theme == pref);
+                                report.record_control(ui, &format!("settings:theme:{label}"), chip.rect, true);
+                                if chip.clicked() { state.theme = pref; }
+                            }
+                        });
+                        ui.add_space(SPACE_3);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(format!("Version v{}", env!("CARGO_PKG_VERSION"))).size(BODY_SMALL_SIZE).color(p.on_surface_variant));
+                            if let Some(ref ver) = state.available_update {
+                                let upd = tonal_button(ui, p, &format!("Update to v{ver}"), true);
+                                report.record_control(ui, "settings:Update", upd.rect, true);
+                                if upd.clicked() {
+                                    if let Err(err) = launch_updater() {
+                                        state.status_banner = Some(crate::state::StatusBanner::error(err));
+                                    }
+                                }
+                            }
+                        });
+                    });
+
+                    ui.add_space(SPACE_4);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(
-                                "Local-only posture: zero network ports, zero background servers, and zero secrets in .meta sidecars.",
-                            )
-                            .size(CAPTION_SIZE)
-                            .color(palette.text_muted),
+                            egui::RichText::new("Local-only vault. No network ports, no background servers, and no plaintext secrets on disk.")
+                                .size(BODY_SMALL_SIZE)
+                                .color(p.on_surface_muted),
                         )
                         .wrap(),
                     );
                 });
-
-                ui.add_space(SPACE_MD);
-                section_card(ui, palette, |ui| {
-                    ui.label(
-                        egui::RichText::new("Clipboard & Active Secret")
-                            .size(SECTION_HEADING_SIZE)
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                    ui.add_space(SPACE_SM);
-
-                    if let Some(ref view) = state.viewed_secret {
-                        let rem = view.remaining_secs(now);
-                        countdown_bar(
-                            ui,
-                            palette,
-                            rem,
-                            SECRET_AUTO_CLEAR_DURATION.as_secs(),
-                            &format!("Viewed secret '{}' auto-clears in {rem}s", view.entry_name),
-                        );
-                    } else {
-                        ui.label(
-                            egui::RichText::new("No decrypted secret is currently held in memory.")
-                                .size(BODY_SIZE)
-                                .color(palette.text_secondary),
-                        );
-                    }
-
-                    ui.add_space(SPACE_SM);
-                    if let Some(clip_rem) = state.clipboard_remaining_secs(now) {
-                        countdown_bar(
-                            ui,
-                            palette,
-                            clip_rem,
-                            SECRET_AUTO_CLEAR_DURATION.as_secs(),
-                            &format!("Copied secret clipboard wipe in {clip_rem}s"),
-                        );
-                    } else {
-                        ui.label(
-                            egui::RichText::new("No active clipboard secret timer.")
-                                .size(BODY_SIZE)
-                                .color(palette.text_secondary),
-                        );
-                    }
-
-                    ui.add_space(SPACE_SM);
-                    let wipe_resp = ui.button("Wipe Clipboard & Clear Secret");
-                    report.record_control(
-                        ui,
-                        "settings:Wipe Clipboard & Clear Secret",
-                        wipe_resp.rect,
-                        true,
-                    );
-                    if wipe_resp.clicked() {
-                        state.wipe_clipboard_now();
-                    }
-                });
-
-                ui.add_space(SPACE_MD);
-                section_card(ui, palette, |ui| {
-                    ui.label(
-                        egui::RichText::new("Vault Maintenance")
-                            .size(SECTION_HEADING_SIZE)
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                    ui.add_space(SPACE_SM);
-
-                    ui.horizontal_wrapped(|ui| {
-                        let repin_resp = ui.add_enabled(
-                            !state.entries.is_empty(),
-                            egui::Button::new("Repin Vault"),
-                        );
-                        report.record_control(ui, "settings:Repin Vault", repin_resp.rect, true);
-                        if repin_resp.clicked() {
-                            state.open_repin_dialog();
-                            *dialog_focus_armed = true;
-                        }
-
-                        let refresh_resp = ui.button("Refresh Metadata");
-                        report.record_control(
-                            ui,
-                            "settings:Refresh Metadata",
-                            refresh_resp.rect,
-                            true,
-                        );
-                        if refresh_resp.clicked() {
-                            if let Err(err) = state.refresh() {
-                                state.status_banner = Some(crate::state::StatusBanner::error(
-                                    crate::errors::friendly_error_message(&err),
-                                ));
-                            } else {
-                                state.status_banner = Some(crate::state::StatusBanner::success(
-                                    "Reloaded entry metadata from disk.",
-                                ));
-                            }
-                        }
-                    });
-                });
-
-                ui.add_space(SPACE_MD);
-                section_card(ui, palette, |ui| {
-                    ui.label(
-                        egui::RichText::new("Appearance")
-                            .size(SECTION_HEADING_SIZE)
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                    ui.add_space(SPACE_SM);
-                    ui.horizontal_wrapped(|ui| {
-                        for (pref, label) in [
-                            (ThemePreference::System, "System"),
-                            (ThemePreference::Light, "Light"),
-                            (ThemePreference::Dark, "Dark"),
-                        ] {
-                            let resp = ui.selectable_label(state.theme == pref, label);
-                            report.record_control(
-                                ui,
-                                &format!("settings:theme:{label}"),
-                                resp.rect,
-                                true,
-                            );
-                            if resp.clicked() {
-                                state.theme = pref;
-                            }
-                        }
-                    });
-                });
             });
+        });
     });
 
     report.central_rect = Some(resp.response.rect);
