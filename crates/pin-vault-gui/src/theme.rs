@@ -60,6 +60,46 @@ pub const RADIUS_PILL: u8 = 20;
 pub const RADIUS_SEARCH_PILL: u8 = 22;
 pub const RADIUS_LARGE: u8 = 24;
 
+/// M3 font family name for Medium (500) headings, buttons, and titles.
+pub const MEDIUM_FONT_FAMILY: &str = "Medium";
+
+/// Return a Medium-weight `FontId` at the given point size.
+pub fn font_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MEDIUM_FONT_FAMILY.into()))
+}
+
+/// Return a Medium-weight `FontId` if registered in `ui`, else fall back to Regular.
+pub fn font_medium_for(ui: &egui::Ui, size: f32) -> FontId {
+    let target = FontFamily::Name(MEDIUM_FONT_FAMILY.into());
+    if ui.fonts(|f| f.families().iter().any(|fam| *fam == target)) {
+        FontId::new(size, target)
+    } else {
+        font_regular(size)
+    }
+}
+
+/// Return a Regular-weight proportional `FontId` at the given point size.
+pub fn font_regular(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+/// Return a Monospace `FontId` at the given point size.
+pub fn font_mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+
+/// Map raw outer-layer identifiers to human-readable labels for Settings UI.
+pub fn human_outer_layer_name(raw: &str) -> String {
+    match raw {
+        "windows-dpapi" => "Windows DPAPI".to_string(),
+        "wsl-dpapi" => "WSL DPAPI".to_string(),
+        "macos-keychain" => "macOS Keychain".to_string(),
+        "PIN_VAULT_WRAP" => "Custom wrapper (PIN_VAULT_WRAP)".to_string(),
+        "headless-linux" => "Headless Linux (setup required)".to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// Theme preference for GUI windows.
 pub use crate::state::ThemePreference;
 
@@ -195,30 +235,37 @@ impl ThemePalette {
     }
 }
 
-/// Load native OS sans-serif and monospace fonts when available, falling back to bundled `egui` fonts.
+/// Load native OS sans-serif (Regular + Medium) and monospace fonts when available.
 pub fn configure_system_fonts(ctx: &egui::Context) {
-    let loaded_id = egui::Id::new("pin_vault_system_fonts_loaded");
+    let loaded_id = egui::Id::new("pin_vault_system_fonts_loaded_frame");
+    let pass_nr = ctx.cumulative_pass_nr();
     if ctx.data_mut(|d| {
-        if d.get_temp::<bool>(loaded_id) == Some(true) { true } else { d.insert_temp(loaded_id, true); false }
+        if d.get_temp::<u64>(loaded_id).is_some() {
+            true
+        } else {
+            d.insert_temp(loaded_id, pass_nr);
+            false
+        }
     }) {
         return;
     }
 
     let mut fonts = egui::FontDefinitions::default();
-    let mut changed = false;
-    for (name, family, candidates) in [
-        ("pin_vault_system_sans", FontFamily::Proportional, system_sans_candidates()),
-        ("pin_vault_system_mono", FontFamily::Monospace, system_mono_candidates()),
-    ] {
-        if let Some(bytes) = load_first_valid_font(candidates) {
-            fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
-            fonts.families.entry(family).or_default().insert(0, name.to_owned());
-            changed = true;
-        }
+    if let Some(bytes) = load_first_valid_font(system_sans_candidates()) {
+        fonts.font_data.insert("pin_vault_system_sans".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "pin_vault_system_sans".into());
     }
-    if changed {
-        ctx.set_fonts(fonts);
+    let mut medium_chain = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    if let Some(bytes) = load_first_valid_font(system_medium_candidates()) {
+        fonts.font_data.insert("pin_vault_system_medium".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        medium_chain.insert(0, "pin_vault_system_medium".into());
     }
+    fonts.families.insert(FontFamily::Name(MEDIUM_FONT_FAMILY.into()), medium_chain);
+    if let Some(bytes) = load_first_valid_font(system_mono_candidates()) {
+        fonts.font_data.insert("pin_vault_system_mono".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "pin_vault_system_mono".into());
+    }
+    ctx.set_fonts(fonts);
 }
 
 fn load_first_valid_font(candidates: &[&str]) -> Option<Vec<u8>> {
@@ -236,7 +283,16 @@ fn system_sans_candidates() -> &'static [&'static str] {
     #[cfg(target_os = "windows")]
     { &[r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"] }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    { &["/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/inter/Inter-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"] }
+    { &["/usr/share/fonts/truetype/inter/Inter-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"] }
+}
+
+fn system_medium_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    { &["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/HelveticaNeue.ttc"] }
+    #[cfg(target_os = "windows")]
+    { &[r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"] }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    { &["/usr/share/fonts/truetype/inter/Inter-Medium.ttf", "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf", "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"] }
 }
 
 fn system_mono_candidates() -> &'static [&'static str] {
@@ -324,6 +380,14 @@ pub fn apply_theme(ctx: &egui::Context, pref: ThemePreference) -> ThemePalette {
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, palette.text_primary);
     visuals.widgets.open.corner_radius = control_radius;
 
+    let loaded_frame = ctx.data(|d| {
+        d.get_temp::<u64>(egui::Id::new("pin_vault_system_fonts_loaded_frame"))
+            .unwrap_or(u64::MAX)
+    });
+    let use_medium = ctx.cumulative_pass_nr() > loaded_frame;
+    let heading_font = if use_medium { font_medium(PAGE_TITLE_SIZE) } else { font_regular(PAGE_TITLE_SIZE) };
+    let button_font = if use_medium { font_medium(BODY_SIZE) } else { font_regular(BODY_SIZE) };
+
     ctx.style_mut(|style| {
         style.visuals = visuals;
         style.spacing.item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
@@ -331,21 +395,11 @@ pub fn apply_theme(ctx: &egui::Context, pref: ThemePreference) -> ThemePalette {
         style.spacing.button_padding = egui::vec2(10.0, 6.0);
         style.spacing.interact_size = egui::vec2(40.0, CONTROL_HEIGHT);
 
-        style
-            .text_styles
-            .insert(TextStyle::Heading, FontId::new(PAGE_TITLE_SIZE, FontFamily::Proportional));
-        style
-            .text_styles
-            .insert(TextStyle::Body, FontId::new(BODY_SIZE, FontFamily::Proportional));
-        style
-            .text_styles
-            .insert(TextStyle::Button, FontId::new(BODY_SIZE, FontFamily::Proportional));
-        style
-            .text_styles
-            .insert(TextStyle::Small, FontId::new(CAPTION_SIZE, FontFamily::Proportional));
-        style
-            .text_styles
-            .insert(TextStyle::Monospace, FontId::new(MONO_SIZE, FontFamily::Monospace));
+        style.text_styles.insert(TextStyle::Heading, heading_font);
+        style.text_styles.insert(TextStyle::Body, font_regular(BODY_SIZE));
+        style.text_styles.insert(TextStyle::Button, button_font);
+        style.text_styles.insert(TextStyle::Small, font_regular(CAPTION_SIZE));
+        style.text_styles.insert(TextStyle::Monospace, font_mono(MONO_SIZE));
     });
 
     palette
