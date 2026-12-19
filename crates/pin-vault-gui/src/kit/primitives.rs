@@ -1,0 +1,1274 @@
+//! Zone A1: Tactile Vault UI primitives composed from Zone A0 tokens and vector icons.
+
+use std::time::Duration;
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, Id, InnerResponse, Layout, Margin, Order, Pos2,
+    Rect, Response, RichText, Sense, Stroke, Vec2, WidgetInfo, WidgetType,
+};
+use pin_vault_core::delivery::OutputStream;
+
+use crate::kit::icons::{paint_icon, Icon};
+use crate::kit::tokens::{
+    font_body_md, font_body_sm, font_headline_sm, font_label_lg, font_label_md, font_label_sm,
+    font_mono_md, font_mono_sm, font_title_sm, Palette, CHIP_HEIGHT, CONTROL_HEIGHT,
+    ICON_BTN_SIZE, MODAL_MAX_WIDTH, MODAL_MIN_WIDTH, RADIUS_DEFAULT, RADIUS_FULL, RADIUS_LG,
+    RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
+};
+
+pub use crate::widgets::{OutputFilter, OutputLine};
+
+/// Button hierarchy variants matching DESIGN.md control hierarchy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonVariant {
+    Primary,
+    Secondary,
+    Tonal,
+    Ghost,
+    Danger,
+    DangerTonal,
+}
+
+fn button_colors(p: &Palette, variant: ButtonVariant) -> (Color32, Color32, Color32) {
+    match variant {
+        ButtonVariant::Primary => (p.primary, p.primary_container, p.on_primary),
+        ButtonVariant::Secondary => (
+            p.surface_container_high,
+            p.surface_container_highest,
+            p.on_surface,
+        ),
+        ButtonVariant::Tonal => (
+            p.secondary_container,
+            p.surface_container_highest,
+            p.on_secondary_container,
+        ),
+        ButtonVariant::Ghost => (
+            Color32::TRANSPARENT,
+            p.surface_container_high,
+            p.on_surface_variant,
+        ),
+        ButtonVariant::Danger => (p.error, p.error_container, p.on_error),
+        ButtonVariant::DangerTonal => (
+            p.error_container,
+            p.surface_container_highest,
+            p.on_error_container,
+        ),
+    }
+}
+
+/// Render a styled Tactile Vault button with optional leading vector icon.
+pub fn styled_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    variant: ButtonVariant,
+    icon: Option<Icon>,
+    label: &str,
+    enabled: bool,
+) -> Response {
+    let (bg, bg_hover, fg) = button_colors(p, variant);
+    let fg_eff = if enabled { fg } else { p.on_surface_variant };
+    let font_id = font_label_lg();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font_id, fg_eff);
+
+    let icon_w = if icon.is_some() { 16.0 + SPACE_SM } else { 0.0 };
+    let pad_x = 14.0;
+    let desired = Vec2::new(
+        (galley.size().x + icon_w + pad_x * 2.0).max(CONTROL_HEIGHT),
+        CONTROL_HEIGHT,
+    );
+
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(desired, sense);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+
+    if ui.is_rect_visible(rect) {
+        let fill = if !enabled {
+            if variant == ButtonVariant::Ghost {
+                Color32::TRANSPARENT
+            } else {
+                p.surface_container
+            }
+        } else if response.hovered() || response.is_pointer_button_down_on() {
+            bg_hover
+        } else {
+            bg
+        };
+        let radius = CornerRadius::same(RADIUS_DEFAULT);
+        if fill != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, radius, fill);
+        }
+        if response.has_focus() && enabled {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(2.0_f32, p.primary),
+                egui::StrokeKind::Outside,
+            );
+        }
+
+        let content_w = galley.size().x + icon_w;
+        let mut x = rect.center().x - content_w * 0.5;
+        if let Some(ic) = icon {
+            let icon_rect =
+                Rect::from_center_size(Pos2::new(x + 8.0, rect.center().y), Vec2::splat(16.0));
+            paint_icon(ui.painter(), icon_rect, ic, fg_eff);
+            x += icon_w;
+        }
+        let text_pos = Pos2::new(x, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(text_pos, galley, fg_eff);
+    }
+
+    response
+}
+
+/// Primary CTA button (max 1 per active layer).
+pub fn primary_button(ui: &mut egui::Ui, p: &Palette, label: &str, enabled: bool) -> Response {
+    styled_button(ui, p, ButtonVariant::Primary, None, label, enabled)
+}
+
+/// Primary CTA button with leading vector icon.
+pub fn primary_button_with_icon(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+) -> Response {
+    styled_button(ui, p, ButtonVariant::Primary, Some(icon), label, enabled)
+}
+
+/// Secondary button (`surface-container-high`).
+pub fn secondary_button(ui: &mut egui::Ui, p: &Palette, label: &str, enabled: bool) -> Response {
+    styled_button(ui, p, ButtonVariant::Secondary, None, label, enabled)
+}
+
+/// Secondary button with leading vector icon.
+pub fn secondary_button_with_icon(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+) -> Response {
+    styled_button(ui, p, ButtonVariant::Secondary, Some(icon), label, enabled)
+}
+
+/// Tonal button (`secondary-container`).
+pub fn tonal_button(ui: &mut egui::Ui, p: &Palette, label: &str, enabled: bool) -> Response {
+    styled_button(ui, p, ButtonVariant::Tonal, None, label, enabled)
+}
+
+/// Tonal button with leading vector icon.
+pub fn tonal_button_with_icon(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+) -> Response {
+    styled_button(ui, p, ButtonVariant::Tonal, Some(icon), label, enabled)
+}
+
+/// Quiet ghost button (transparent fill, hover tint).
+pub fn ghost_button(ui: &mut egui::Ui, p: &Palette, label: &str, enabled: bool) -> Response {
+    styled_button(ui, p, ButtonVariant::Ghost, None, label, enabled)
+}
+
+/// Quiet ghost button with leading vector icon.
+pub fn ghost_button_with_icon(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+) -> Response {
+    styled_button(ui, p, ButtonVariant::Ghost, Some(icon), label, enabled)
+}
+
+/// Solid danger button for destructive confirmation.
+pub fn danger_button(ui: &mut egui::Ui, p: &Palette, label: &str, enabled: bool) -> Response {
+    styled_button(ui, p, ButtonVariant::Danger, None, label, enabled)
+}
+
+/// Tonal danger button for destructive triggers.
+pub fn danger_tonal_button(ui: &mut egui::Ui, p: &Palette, label: &str, enabled: bool) -> Response {
+    styled_button(ui, p, ButtonVariant::DangerTonal, None, label, enabled)
+}
+
+/// Accessible square vector icon button (`32x32`, zero text dingbats).
+pub fn icon_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: Icon,
+    accessible_label: &str,
+    enabled: bool,
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_BTN_SIZE), sense);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, accessible_label));
+
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(RADIUS_DEFAULT);
+        if enabled && (response.hovered() || response.is_pointer_button_down_on()) {
+            ui.painter()
+                .rect_filled(rect, radius, p.surface_container_high);
+        }
+        if response.has_focus() && enabled {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(2.0_f32, p.primary),
+                egui::StrokeKind::Outside,
+            );
+        }
+        let icon_color = if enabled {
+            p.on_surface_variant
+        } else {
+            p.outline
+        };
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
+        paint_icon(ui.painter(), icon_rect, icon, icon_color);
+    }
+
+    response.on_hover_text(accessible_label)
+}
+
+/// Primary elevated tonal card (`surface-container-lowest` + Light-mode soft elevation shadow, 0 border).
+pub fn tonal_card<R>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> InnerResponse<R> {
+    let margin = Margin::same(SPACE_LG as i8);
+    let outer_w = ui.available_width();
+    let inner_w = if outer_w.is_finite() {
+        Some((outer_w - f32::from(margin.left) - f32::from(margin.right)).max(0.0))
+    } else {
+        None
+    };
+    egui::Frame::NONE
+        .fill(p.surface_container_lowest)
+        .shadow(p.card_shadow())
+        .corner_radius(CornerRadius::same(RADIUS_MD))
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            if let Some(w) = inner_w {
+                ui.set_max_width(w);
+                if ui.layout().main_dir() == egui::Direction::TopDown {
+                    ui.set_min_width(w);
+                }
+            }
+            add_contents(ui)
+        })
+}
+
+/// Borderless tonal surface container with explicit fill, corner radius, and padding.
+pub fn surface_panel<R>(
+    ui: &mut egui::Ui,
+    fill: Color32,
+    radius: u8,
+    margin: Margin,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> InnerResponse<R> {
+    let outer_w = ui.available_width();
+    let inner_w = if outer_w.is_finite() {
+        Some((outer_w - f32::from(margin.left) - f32::from(margin.right)).max(0.0))
+    } else {
+        None
+    };
+    egui::Frame::NONE
+        .fill(fill)
+        .corner_radius(CornerRadius::same(radius))
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            if let Some(w) = inner_w {
+                ui.set_max_width(w);
+                if ui.layout().main_dir() == egui::Direction::TopDown {
+                    ui.set_min_width(w);
+                }
+            }
+            add_contents(ui)
+        })
+}
+
+/// Borderless tonal top header bar (`surface-container-low`, zero 1px bottom divider).
+pub fn header_bar<R>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> InnerResponse<R> {
+    surface_panel(
+        ui,
+        p.surface_container_low,
+        0,
+        Margin::symmetric(SPACE_LG as i8, SPACE_MD as i8),
+        add_contents,
+    )
+}
+
+/// Tonal progressive disclosure card (`Icon · Label · Summary >`) replacing naked links.
+#[allow(clippy::too_many_arguments)]
+pub fn disclosure_card<R>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: Id,
+    icon: Icon,
+    label: &str,
+    summary: &str,
+    expanded: &mut bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    let mut inner = None;
+    surface_panel(
+        ui,
+        p.surface_container_low,
+        RADIUS_MD,
+        Margin::symmetric(SPACE_MD as i8, SPACE_SM as i8),
+        |ui| {
+            let avail_w = ui.available_width().max(120.0);
+            let (rect, response) = ui.allocate_exact_size(
+                Vec2::new(avail_w, CONTROL_HEIGHT),
+                Sense::click(),
+            );
+            response.widget_info(|| {
+                WidgetInfo::labeled(
+                    WidgetType::Button,
+                    true,
+                    format!("{label}: {summary}"),
+                )
+            });
+
+            if ui.is_rect_visible(rect) {
+                if response.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(RADIUS_DEFAULT),
+                        p.surface_container,
+                    );
+                }
+                let icon_rect = Rect::from_center_size(
+                    Pos2::new(rect.left() + 14.0, rect.center().y),
+                    Vec2::splat(16.0),
+                );
+                paint_icon(ui.painter(), icon_rect, icon, p.on_surface_variant);
+
+                let lbl_galley = ui.painter().layout_no_wrap(
+                    label.to_owned(),
+                    font_title_sm(),
+                    p.on_surface,
+                );
+                let lbl_pos = Pos2::new(
+                    rect.left() + 32.0,
+                    rect.center().y - lbl_galley.size().y * 0.5,
+                );
+                ui.painter().galley(lbl_pos, lbl_galley, p.on_surface);
+
+                let chevron = if *expanded {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                };
+                let chev_rect = Rect::from_center_size(
+                    Pos2::new(rect.right() - 14.0, rect.center().y),
+                    Vec2::splat(16.0),
+                );
+                paint_icon(ui.painter(), chev_rect, chevron, p.on_surface_variant);
+
+                if !summary.is_empty() {
+                    let sum_galley = ui.painter().layout_no_wrap(
+                        summary.to_owned(),
+                        font_body_sm(),
+                        p.on_surface_variant,
+                    );
+                    let sum_x = (rect.right() - 32.0 - sum_galley.size().x)
+                        .max(rect.left() + 120.0);
+                    let sum_pos =
+                        Pos2::new(sum_x, rect.center().y - sum_galley.size().y * 0.5);
+                    ui.painter()
+                        .galley(sum_pos, sum_galley, p.on_surface_variant);
+                }
+            }
+
+            if response.clicked() {
+                *expanded = !*expanded;
+            }
+
+            if *expanded {
+                ui.add_space(SPACE_SM);
+                ui.push_id(id, |ui| {
+                    inner = Some(add_contents(ui));
+                });
+            }
+        },
+    );
+    inner
+}
+
+/// Outcome returned by `modal_sheet`.
+pub struct ModalSheetOutcome<R> {
+    pub inner: R,
+    pub closed: bool,
+    pub rect: Rect,
+}
+
+/// Centered floating `ModalSheet` (`520-580 px` max width, mandatory `title`, `subtitle`, and `Close`).
+#[allow(clippy::too_many_arguments)]
+pub fn modal_sheet<R>(
+    ctx: &egui::Context,
+    p: &Palette,
+    id: Id,
+    title: &str,
+    subtitle: &str,
+    max_width: f32,
+    can_close: bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> ModalSheetOutcome<R> {
+    let screen = ctx.screen_rect();
+    let mut closed = false;
+
+    // Full-window backdrop scrim.
+    egui::Area::new(id.with("scrim"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .fade_in(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, p.scrim_backdrop());
+            if can_close && resp.clicked() {
+                closed = true;
+            }
+        });
+
+    let clamped_w = max_width
+        .clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH)
+        .min((screen.width() - 32.0).max(280.0));
+    let max_body_h = (screen.height() - 140.0).max(160.0);
+
+    let area_resp = egui::Area::new(id.with("sheet"))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .fade_in(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(p.surface_container_lowest)
+                .shadow(p.modal_shadow())
+                .corner_radius(CornerRadius::same(RADIUS_LG))
+                .inner_margin(Margin::same(SPACE_LG as i8))
+                .show(ui, |ui| {
+                    ui.set_width(clamped_w - SPACE_LG * 2.0);
+                    ui.set_max_width(clamped_w - SPACE_LG * 2.0);
+
+                    // Mandatory ModalSheet header: title + subtitle + accessible vector Close button.
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_max_width((clamped_w - SPACE_LG * 2.0 - 44.0).max(120.0));
+                            ui.label(
+                                RichText::new(title)
+                                    .font(font_headline_sm())
+                                    .color(p.on_surface),
+                            );
+                            if !subtitle.is_empty() {
+                                ui.add_space(2.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(subtitle)
+                                            .font(font_body_sm())
+                                            .color(p.on_surface_variant),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            if icon_button(ui, p, Icon::Close, "Close dialog", can_close).clicked()
+                            {
+                                closed = true;
+                            }
+                        });
+                    });
+
+                    ui.add_space(SPACE_MD);
+
+                    egui::ScrollArea::vertical()
+                        .id_salt(id.with("scroll"))
+                        .max_height(max_body_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| add_contents(ui))
+                        .inner
+                })
+                .inner
+        });
+
+    ModalSheetOutcome {
+        inner: area_resp.inner,
+        closed,
+        rect: area_resp.response.rect,
+    }
+}
+
+/// Semantic tone for inline `alert_banner`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertTone {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// Borderless tonal alert banner with semantic vector icon and wrapped copy.
+pub fn alert_banner(ui: &mut egui::Ui, p: &Palette, tone: AlertTone, message: &str) -> Response {
+    let (bg, fg, icon) = match tone {
+        AlertTone::Info => (p.secondary_container, p.on_secondary_container, Icon::Info),
+        AlertTone::Success => (p.success_container, p.on_success_container, Icon::Check),
+        AlertTone::Warning => (p.warning_container, p.on_warning_container, Icon::Warning),
+        AlertTone::Error => (p.error_container, p.on_error_container, Icon::Error),
+    };
+
+    surface_panel(
+        ui,
+        bg,
+        RADIUS_DEFAULT,
+        Margin::symmetric(SPACE_MD as i8, SPACE_SM as i8),
+        |ui| {
+            ui.horizontal(|ui| {
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), icon_rect, icon, fg);
+                ui.add_space(SPACE_XS);
+                ui.add(
+                    egui::Label::new(RichText::new(message).font(font_body_sm()).color(fg)).wrap(),
+                );
+            });
+        },
+    )
+    .response
+}
+
+/// Semantic tone for transient bottom `snackbar`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnackbarTone {
+    Neutral,
+    Success,
+    Error,
+}
+
+/// Transient floating bottom `Snackbar` (`inverse-surface` + soft elevation shadow).
+/// Returns `true` when the user clicks the dismiss icon button.
+pub fn snackbar(
+    ctx: &egui::Context,
+    p: &Palette,
+    id: Id,
+    tone: SnackbarTone,
+    message: &str,
+    dismissible: bool,
+) -> bool {
+    let mut dismissed = false;
+    let icon = match tone {
+        SnackbarTone::Neutral => Icon::Info,
+        SnackbarTone::Success => Icon::Check,
+        SnackbarTone::Error => Icon::Error,
+    };
+    let icon_color = match tone {
+        SnackbarTone::Neutral => p.inverse_on_surface,
+        SnackbarTone::Success => p.inverse_primary,
+        SnackbarTone::Error => p.error,
+    };
+    let max_w = (ctx.screen_rect().width() - 48.0).clamp(240.0, 520.0);
+
+    egui::Area::new(id)
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -SPACE_LG))
+        .fade_in(false)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(p.inverse_surface)
+                .shadow(p.snackbar_shadow())
+                .corner_radius(CornerRadius::same(RADIUS_MD))
+                .inner_margin(Margin::symmetric(SPACE_MD as i8, SPACE_SM as i8))
+                .show(ui, |ui| {
+                    ui.set_max_width(max_w);
+                    ui.horizontal(|ui| {
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon(ui.painter(), icon_rect, icon, icon_color);
+                        ui.add_space(SPACE_XS);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(message)
+                                    .font(font_body_sm())
+                                    .color(p.inverse_on_surface),
+                            )
+                            .wrap(),
+                        );
+                        if dismissible {
+                            ui.add_space(SPACE_SM);
+                            let (btn_rect, resp) =
+                                ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                            resp.widget_info(|| {
+                                WidgetInfo::labeled(WidgetType::Button, true, "Dismiss notification")
+                            });
+                            if ui.is_rect_visible(btn_rect) {
+                                let inner_ic =
+                                    Rect::from_center_size(btn_rect.center(), Vec2::splat(14.0));
+                                paint_icon(ui.painter(), inner_ic, Icon::Close, p.inverse_on_surface);
+                            }
+                            if resp.on_hover_text("Dismiss notification").clicked() {
+                                dismissed = true;
+                            }
+                        }
+                    });
+                });
+        });
+
+    dismissed
+}
+
+/// Semantic tone for compact `status_badge`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadgeTone {
+    Neutral,
+    Tonal,
+    Success,
+    Warning,
+    Error,
+}
+
+/// Compact non-clipping status or metadata badge (`RADIUS_SM`, `Stroke::NONE`).
+pub fn status_badge(ui: &mut egui::Ui, p: &Palette, text: &str, tone: BadgeTone) -> Response {
+    let (bg, fg) = match tone {
+        BadgeTone::Neutral => (p.surface_container, p.on_surface_variant),
+        BadgeTone::Tonal => (p.secondary_container, p.on_secondary_container),
+        BadgeTone::Success => (p.success_container, p.on_success_container),
+        BadgeTone::Warning => (p.warning_container, p.on_warning_container),
+        BadgeTone::Error => (p.error_container, p.on_error_container),
+    };
+    let max_text_w = if ui.available_width().is_finite() {
+        (ui.available_width() - 16.0).max(24.0)
+    } else {
+        f32::INFINITY
+    };
+    let galley = ui
+        .painter()
+        .layout(text.to_owned(), font_label_sm(), fg, max_text_w);
+    let desired = galley.size() + Vec2::new(14.0, 6.0);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), bg);
+        let pos = Pos2::new(rect.left() + 7.0, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(pos, galley, fg);
+    }
+    response
+}
+
+/// Inline validation error caption rendered beneath a form field.
+pub fn field_error(ui: &mut egui::Ui, p: &Palette, err: Option<&str>) {
+    if let Some(msg) = err {
+        ui.add(
+            egui::Label::new(RichText::new(msg).font(font_body_sm()).color(p.error)).wrap(),
+        );
+    }
+}
+
+/// Single-row filter chip (`CHIP_HEIGHT`, `RADIUS_SM`, `Stroke::NONE`).
+pub fn filter_chip(ui: &mut egui::Ui, p: &Palette, label: &str, selected: bool) -> Response {
+    let (bg, fg) = if selected {
+        (p.secondary_container, p.on_secondary_container)
+    } else {
+        (p.surface_container, p.on_surface_variant)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font_label_md(), fg);
+    let desired = Vec2::new((galley.size().x + 20.0).max(40.0), CHIP_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, label));
+
+    if ui.is_rect_visible(rect) {
+        let fill = if response.hovered() && !selected {
+            p.surface_container_high
+        } else {
+            bg
+        };
+        let radius = CornerRadius::same(RADIUS_SM);
+        ui.painter().rect_filled(rect, radius, fill);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(2.0_f32, p.primary),
+                egui::StrokeKind::Outside,
+            );
+        }
+        let pos = Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(pos, galley, fg);
+    }
+    response
+}
+
+/// Result returned by `search_pill`.
+pub struct SearchPillResponse {
+    pub response: Response,
+    pub changed: bool,
+    pub cleared: bool,
+}
+
+/// Filled pill search input with vector `Search` icon and inline vector `Close` clear control.
+pub fn search_pill(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: Id,
+    query: &mut String,
+    hint: &str,
+) -> SearchPillResponse {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let stroke = if focused {
+        Stroke::new(2.0_f32, p.primary)
+    } else {
+        Stroke::NONE
+    };
+    let outer_w = ui.available_width();
+    let inner_w = if outer_w.is_finite() {
+        (outer_w - SPACE_MD * 2.0).max(120.0)
+    } else {
+        260.0
+    };
+    let mut input_resp = None;
+    let mut cleared = false;
+
+    egui::Frame::NONE
+        .fill(p.surface_container_highest)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(RADIUS_FULL))
+        .inner_margin(Margin::symmetric(SPACE_MD as i8, 6))
+        .show(ui, |ui| {
+            ui.set_max_width(inner_w);
+            ui.horizontal(|ui| {
+                let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), ic_rect, Icon::Search, p.on_surface_variant);
+
+                let clear_reserve = if query.is_empty() {
+                    24.0
+                } else {
+                    24.0 + ICON_BTN_SIZE + SPACE_SM
+                };
+                let input_w = (inner_w - clear_reserve).max(60.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(query)
+                        .id(id)
+                        .frame(false)
+                        .hint_text(hint)
+                        .desired_width(input_w),
+                );
+                resp.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, hint));
+                input_resp = Some(resp);
+
+                if !query.is_empty()
+                    && icon_button(ui, p, Icon::Close, "Clear search", true).clicked()
+                {
+                    query.clear();
+                    cleared = true;
+                }
+            });
+        });
+
+    let response = input_resp.expect("search_pill renders text input");
+    let changed = response.changed() || cleared;
+    SearchPillResponse {
+        response,
+        changed,
+        cleared,
+    }
+}
+
+/// Filled single-line text field (`surface-container-high`, 2px focus/error ring, 0 idle border).
+pub fn text_field(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: Id,
+    buf: &mut String,
+    hint: &str,
+    monospace: bool,
+    has_error: bool,
+) -> Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let stroke = if has_error {
+        Stroke::new(2.0_f32, p.error)
+    } else if focused {
+        Stroke::new(2.0_f32, p.primary)
+    } else {
+        Stroke::NONE
+    };
+    let outer_w = ui.available_width();
+    let input_w = if outer_w.is_finite() {
+        (outer_w - SPACE_MD * 2.0).max(80.0)
+    } else {
+        240.0
+    };
+    let mut input_resp = None;
+
+    egui::Frame::NONE
+        .fill(p.surface_container_high)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(RADIUS_DEFAULT))
+        .inner_margin(Margin::symmetric(SPACE_MD as i8, SPACE_SM as i8))
+        .show(ui, |ui| {
+            let mut edit = egui::TextEdit::singleline(buf)
+                .id(id)
+                .frame(false)
+                .hint_text(hint)
+                .desired_width(input_w);
+            if monospace {
+                edit = edit.font(font_mono_md());
+            }
+            let resp = ui.add(edit);
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, hint));
+            input_resp = Some(resp);
+        });
+
+    input_resp.expect("text_field renders input")
+}
+
+/// Purge stored `TextEditState` undo buffers and stop active text input in `egui`.
+pub fn clear_sensitive_memory(ctx: &egui::Context) {
+    crate::widgets::clear_egui_sensitive_memory(ctx);
+}
+
+fn render_sensitive_edit(
+    ui: &mut egui::Ui,
+    id: Id,
+    buf: &mut String,
+    hint: &str,
+    auto_focus: bool,
+    password: bool,
+    desired_width: f32,
+) -> Response {
+    let mut output = egui::TextEdit::singleline(buf)
+        .id(id)
+        .frame(false)
+        .password(password)
+        .hint_text(hint)
+        .desired_width(desired_width)
+        .show(ui);
+    output.state.clear_undoer();
+    output.state.store(ui.ctx(), id);
+    output
+        .response
+        .widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, hint));
+    if auto_focus {
+        output.response.request_focus();
+    }
+    output.response
+}
+
+/// Sensitive text input with undoer wipe every frame and inline vector `Eye`/`EyeOff` toggle.
+#[allow(clippy::too_many_arguments)]
+pub fn sensitive_text_field(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: Id,
+    buf: &mut String,
+    show: &mut bool,
+    hint: &str,
+    auto_focus: bool,
+    has_error: bool,
+) -> Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let stroke = if has_error {
+        Stroke::new(2.0_f32, p.error)
+    } else if focused {
+        Stroke::new(2.0_f32, p.primary)
+    } else {
+        Stroke::NONE
+    };
+    let outer_w = ui.available_width();
+    let inner_w = if outer_w.is_finite() {
+        (outer_w - SPACE_MD * 2.0).max(120.0)
+    } else {
+        260.0
+    };
+    let mut input_resp = None;
+
+    egui::Frame::NONE
+        .fill(p.surface_container_high)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(RADIUS_DEFAULT))
+        .inner_margin(Margin::symmetric(SPACE_MD as i8, 6))
+        .show(ui, |ui| {
+            ui.set_max_width(inner_w);
+            ui.horizontal(|ui| {
+                let w = (inner_w - ICON_BTN_SIZE - SPACE_SM).max(60.0);
+                input_resp = Some(render_sensitive_edit(
+                    ui,
+                    id,
+                    buf,
+                    hint,
+                    auto_focus,
+                    !*show,
+                    w,
+                ));
+                let (icon, toggle_lbl) = if *show {
+                    (Icon::EyeOff, "Hide value")
+                } else {
+                    (Icon::Eye, "Show value")
+                };
+                if icon_button(ui, p, icon, toggle_lbl, true).clicked() {
+                    *show = !*show;
+                }
+            });
+        });
+
+    input_resp.expect("sensitive_text_field renders input")
+}
+
+/// Tactile PIN input with leading vector `Lock` icon, undoer wipe, and `Eye`/`EyeOff` toggle.
+#[allow(clippy::too_many_arguments)]
+pub fn tactile_pin_field(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: Id,
+    pin: &mut String,
+    show_pin: &mut bool,
+    hint: &str,
+    auto_focus: bool,
+    has_error: bool,
+) -> Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let stroke = if has_error {
+        Stroke::new(2.0_f32, p.error)
+    } else if focused {
+        Stroke::new(2.0_f32, p.primary)
+    } else {
+        Stroke::NONE
+    };
+    let outer_w = ui.available_width();
+    let inner_w = if outer_w.is_finite() {
+        (outer_w - SPACE_MD * 2.0).max(120.0)
+    } else {
+        260.0
+    };
+    let mut input_resp = None;
+
+    egui::Frame::NONE
+        .fill(p.surface_container_high)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(RADIUS_DEFAULT))
+        .inner_margin(Margin::symmetric(SPACE_MD as i8, 6))
+        .show(ui, |ui| {
+            ui.set_max_width(inner_w);
+            ui.horizontal(|ui| {
+                let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), ic_rect, Icon::Lock, p.on_surface_variant);
+
+                let w = (inner_w - 24.0 - ICON_BTN_SIZE - SPACE_SM).max(60.0);
+                input_resp = Some(render_sensitive_edit(
+                    ui,
+                    id,
+                    pin,
+                    hint,
+                    auto_focus,
+                    !*show_pin,
+                    w,
+                ));
+                let (icon, toggle_lbl) = if *show_pin {
+                    (Icon::EyeOff, "Hide PIN")
+                } else {
+                    (Icon::Eye, "Show PIN")
+                };
+                if icon_button(ui, p, icon, toggle_lbl, true).clicked() {
+                    *show_pin = !*show_pin;
+                }
+            });
+        });
+
+    input_resp.expect("tactile_pin_field renders input")
+}
+
+/// Inline action button descriptor for `value_box`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValueBoxAction {
+    pub icon: Icon,
+    pub label: &'static str,
+    pub enabled: bool,
+}
+
+/// Tonal value box with selectable text and right-aligned inline vector icon actions.
+/// Returns the index of the clicked action, if any.
+pub fn value_box(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    value_text: &str,
+    monospace: bool,
+    actions: &[ValueBoxAction],
+) -> Option<usize> {
+    let mut clicked = None;
+    surface_panel(
+        ui,
+        p.surface_container_high,
+        RADIUS_DEFAULT,
+        Margin::symmetric(SPACE_MD as i8, SPACE_SM as i8),
+        |ui| {
+            ui.horizontal(|ui| {
+                let actions_w = (actions.len() as f32) * (ICON_BTN_SIZE + SPACE_XS);
+                let text_w = (ui.available_width() - actions_w - SPACE_SM).max(80.0);
+                ui.vertical(|ui| {
+                    ui.set_max_width(text_w);
+                    let font = if monospace {
+                        font_mono_md()
+                    } else {
+                        font_body_md()
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(value_text).font(font).color(p.on_surface))
+                            .wrap()
+                            .selectable(true),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    for (idx, action) in actions.iter().enumerate().rev() {
+                        if icon_button(ui, p, action.icon, action.label, action.enabled).clicked() {
+                            clicked = Some(idx);
+                        }
+                    }
+                });
+            });
+        },
+    );
+    clicked
+}
+
+/// Smooth linear countdown bar for 30s auto-clear timers.
+pub fn countdown_bar(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    remaining_secs: u64,
+    total_secs: u64,
+    label: &str,
+) {
+    let fraction = if total_secs == 0 {
+        0.0
+    } else {
+        (remaining_secs as f32 / total_secs as f32).clamp(0.0, 1.0)
+    };
+    let urgent = remaining_secs <= 5;
+    let fill = if urgent { p.warning } else { p.primary };
+    let time_color = if urgent {
+        p.warning
+    } else {
+        p.on_surface_variant
+    };
+
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(label)
+                    .font(font_body_sm())
+                    .color(p.on_surface_variant),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{remaining_secs}s"))
+                        .font(font_label_sm())
+                        .color(time_color),
+                );
+            });
+        });
+        ui.add_space(SPACE_XS);
+        let width = ui.available_width().max(60.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 4.0), Sense::hover());
+        if ui.is_rect_visible(rect) {
+            let r = CornerRadius::same(2);
+            ui.painter()
+                .rect_filled(rect, r, p.surface_container_highest);
+            let fill_w = rect.width() * fraction;
+            if fill_w > 0.0 {
+                let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
+                ui.painter().rect_filled(fill_rect, r, fill);
+            }
+        }
+    });
+}
+
+/// 3px linear indeterminate progress bar for background Argon2id work.
+pub fn indeterminate_bar(ui: &mut egui::Ui, p: &Palette, active: bool) {
+    let width = ui.available_width().max(60.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 3.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let r = CornerRadius::same(2);
+    ui.painter()
+        .rect_filled(rect, r, p.surface_container_highest);
+    if active {
+        let t = (ui.input(|i| i.time) * 0.9).fract() as f32;
+        let seg_w = rect.width() * 0.35;
+        let start = rect.left() + (rect.width() + seg_w) * t - seg_w;
+        let seg = Rect::from_min_max(
+            Pos2::new(start.max(rect.left()), rect.top()),
+            Pos2::new((start + seg_w).min(rect.right()), rect.bottom()),
+        );
+        if seg.width() > 0.0 {
+            ui.painter().rect_filled(seg, r, p.primary);
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+}
+
+/// Live delivery status for a receiver row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryRowState {
+    Pending,
+    Delivering,
+    Delivered,
+    Skipped,
+    Failed,
+}
+
+/// One row displayed in `live_delivery_list`.
+#[derive(Debug, Clone, Copy)]
+pub struct DeliveryRow<'a> {
+    pub label: &'a str,
+    pub detail: Option<&'a str>,
+    pub state: DeliveryRowState,
+}
+
+/// Tonal streaming receiver delivery list with vector status icons and semantic badges.
+pub fn live_delivery_list(ui: &mut egui::Ui, p: &Palette, rows: &[DeliveryRow<'_>]) {
+    for row in rows {
+        let (icon, icon_color, badge_label, tone) = match row.state {
+            DeliveryRowState::Pending => (Icon::Terminal, p.on_surface_variant, "Pending", BadgeTone::Neutral),
+            DeliveryRowState::Delivering => (Icon::Refresh, p.primary, "Delivering", BadgeTone::Tonal),
+            DeliveryRowState::Delivered => (Icon::Check, p.success, "Delivered", BadgeTone::Success),
+            DeliveryRowState::Skipped => (Icon::Info, p.on_surface_variant, "Skipped", BadgeTone::Neutral),
+            DeliveryRowState::Failed => (Icon::Error, p.error, "Failed", BadgeTone::Error),
+        };
+        surface_panel(
+            ui,
+            p.surface_container_low,
+            RADIUS_DEFAULT,
+            Margin::symmetric(SPACE_MD as i8, SPACE_SM as i8),
+            |ui| {
+                ui.horizontal(|ui| {
+                    let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    paint_icon(ui.painter(), ic_rect, icon, icon_color);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(row.label)
+                                .font(font_mono_md())
+                                .color(p.on_surface),
+                        );
+                        if let Some(detail) = row.detail {
+                            if !detail.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(detail)
+                                            .font(font_body_sm())
+                                            .color(p.on_surface_variant),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        status_badge(ui, p, badge_label, tone);
+                    });
+                });
+            },
+        );
+        ui.add_space(SPACE_XS);
+    }
+}
+
+/// Collapsible monospace receiver output viewer using tonal surfaces and vector icons.
+/// Returns copied text when the user clicks `Copy output`.
+pub fn collapsible_output_box(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: Id,
+    title: &str,
+    lines: &[OutputLine],
+    filter: &mut OutputFilter,
+    expanded: &mut bool,
+) -> Option<String> {
+    let matches_filter = |l: &OutputLine, f: &OutputFilter| match f {
+        OutputFilter::All => true,
+        OutputFilter::Failed => l.stream == OutputStream::Stderr,
+        OutputFilter::Label(target) => &l.label == target,
+    };
+
+    let summary = format!("{} lines", lines.len());
+    let mut copied = None;
+
+    disclosure_card(ui, p, id, Icon::Terminal, title, &summary, expanded, |ui| {
+        if !lines.is_empty() {
+            ui.horizontal(|ui| {
+                if filter_chip(ui, p, "All", *filter == OutputFilter::All).clicked() {
+                    *filter = OutputFilter::All;
+                }
+                if filter_chip(ui, p, "Errors", *filter == OutputFilter::Failed).clicked() {
+                    *filter = OutputFilter::Failed;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ghost_button_with_icon(ui, p, Icon::Copy, "Copy output", true).clicked() {
+                        copied = Some(
+                            lines
+                                .iter()
+                                .filter(|l| matches_filter(l, filter))
+                                .map(|l| format!("[{}] {}", l.label, l.text.as_str()))
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        );
+                    }
+                });
+            });
+            ui.add_space(SPACE_SM);
+        }
+
+        surface_panel(
+            ui,
+            p.surface_container_lowest,
+            RADIUS_SM,
+            Margin::symmetric(SPACE_MD as i8, SPACE_SM as i8),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(id.with("log_scroll"))
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for line in lines.iter().filter(|l| matches_filter(l, filter)) {
+                            let color = if line.stream == OutputStream::Stderr {
+                                p.error
+                            } else {
+                                p.on_surface
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("[{}] {}", line.label, line.text.as_str()))
+                                        .font(font_mono_sm())
+                                        .color(color),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+            },
+        );
+    });
+
+    copied
+}
