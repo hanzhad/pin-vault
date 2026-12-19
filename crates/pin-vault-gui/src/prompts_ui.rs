@@ -1,35 +1,25 @@
 use std::io::Write;
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke};
+use eframe::egui::{self, CornerRadius, Margin, Stroke};
 use pin_vault_core::OuterLayer;
 
 use crate::app::FrameLayoutReport;
 use crate::icon::draw_brand_emblem;
 use crate::state::{LogonDeliveryStatus, LogonPhase, LogonState, PinPromptState, SecretDeliverer};
 use crate::theme::{
-    ThemePalette, BODY_MEDIUM_SIZE, BODY_SMALL_SIZE, LABEL_LARGE_SIZE, RADIUS_LARGE, RADIUS_PILL,
-    RADIUS_SMALL, SPACE_1, SPACE_2, SPACE_3, TITLE_MEDIUM_SIZE,
+    font_medium_for, ThemePalette, BODY_MEDIUM_SIZE, BODY_SMALL_SIZE, RADIUS_LARGE, RADIUS_SMALL,
+    SPACE_1, SPACE_2, TITLE_MEDIUM_SIZE,
 };
 use crate::widgets::{
-    clear_egui_sensitive_memory, collapsible_output_box, filled_button, indeterminate_bar,
-    status_badge, tactile_pin_field, tonal_button, StatusTone,
+    clear_egui_sensitive_memory, collapsible_output_box, error_alert, filled_button,
+    indeterminate_bar, status_badge, tactile_pin_field, text_button, tonal_button, StatusTone,
 };
-
-fn text_btn(ui: &mut egui::Ui, p: &ThemePalette, label: &str, enabled: bool) -> egui::Response {
-    let fg = if enabled { p.on_surface_variant } else { p.on_surface_muted };
-    let btn = egui::Button::new(egui::RichText::new(label).size(LABEL_LARGE_SIZE).color(fg))
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(RADIUS_PILL))
-        .min_size(egui::vec2(0.0, 40.0));
-    ui.add_enabled(enabled, btn)
-}
 
 fn header_row(ui: &mut egui::Ui, p: &ThemePalette, title: &str, badge: Option<(&str, StatusTone)>) {
     ui.horizontal_wrapped(|ui| {
         draw_brand_emblem(ui, 22.0, p);
-        ui.label(egui::RichText::new(title).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+        ui.label(egui::RichText::new(title).font(font_medium_for(ui, TITLE_MEDIUM_SIZE)).color(p.on_surface));
         if let Some((txt, tone)) = badge {
             status_badge(ui, p, txt, tone);
         }
@@ -72,7 +62,7 @@ fn compact_panel<R>(
 
 fn toggle_rect_beside(ui: &egui::Ui, pin_rect: egui::Rect) -> egui::Rect {
     let left = pin_rect.right() + ui.spacing().item_spacing.x.max(2.0);
-    egui::Rect::from_min_max(egui::pos2(left, pin_rect.top()), egui::pos2(left + 36.0, pin_rect.bottom()))
+    egui::Rect::from_min_max(egui::pos2(left, pin_rect.top()), egui::pos2(left + 24.0, pin_rect.bottom()))
 }
 
 fn render_logon_output(ctx: &egui::Context, ui: &mut egui::Ui, p: &ThemePalette, state: &mut LogonState) {
@@ -142,7 +132,7 @@ pub fn render_prompt_pin_ui(
                 clear_egui_sensitive_memory(ctx);
                 *focus_armed = true;
             }
-            let cancel = text_btn(ui, palette, "Cancel", true);
+            let cancel = text_button(ui, palette, "Cancel", true);
             report.record_control(ui, "prompt:Cancel", cancel.rect, false);
             if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 state.cancel();
@@ -233,7 +223,7 @@ pub fn render_logon_unlock_ui(
                         *focus_armed = true;
                     }
                 }
-                let cancel = text_btn(ui, palette, "Cancel", !running);
+                let cancel = text_button(ui, palette, "Cancel", !running);
                 report.record_control(ui, "logon:Cancel", cancel.rect, false);
                 if !running && (cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
                     state.dismiss_or_cancel();
@@ -243,17 +233,16 @@ pub fn render_logon_unlock_ui(
         }
         LogonPhase::Error { title, message, .. } => {
             header_row(ui, palette, &title, Some(("Error", StatusTone::Error)));
-            egui::Frame::NONE
-                .fill(palette.error_container)
-                .corner_radius(CornerRadius::same(RADIUS_SMALL))
-                .inner_margin(Margin::symmetric(12, 10))
+            error_alert(ui, palette, &message);
+            let out_h = (ui.available_height() - 52.0).max(56.0);
+            egui::ScrollArea::vertical()
+                .id_salt("s7_error_output_scroll")
+                .max_height(out_h)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    let w = ui.available_width();
-                    if w.is_finite() { ui.set_max_width(w); ui.set_min_width(w); }
-                    ui.add(egui::Label::new(egui::RichText::new(&message).size(BODY_SMALL_SIZE).color(palette.on_error_container)).wrap());
+                    render_logon_output(ctx, ui, palette, state);
                 });
-            render_logon_output(ctx, ui, palette, state);
-            ui.add_space(SPACE_3);
+            ui.add_space(SPACE_1);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let dismiss = tonal_button(ui, palette, "Dismiss", true);
                 report.record_control(ui, "logon:Dismiss", dismiss.rect, true);

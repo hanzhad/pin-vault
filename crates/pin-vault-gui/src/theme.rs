@@ -2,41 +2,14 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle, Visuals};
 
-/// Page title font size in logical points.
-pub const PAGE_TITLE_SIZE: f32 = 20.0;
-
-/// Section heading font size in logical points.
-pub const SECTION_HEADING_SIZE: f32 = 15.0;
-
-/// Standard body font size in logical points.
-pub const BODY_SIZE: f32 = 13.5;
-
-/// Caption and badge font size in logical points.
-pub const CAPTION_SIZE: f32 = 11.5;
-
 /// Monospace font size in logical points.
 pub const MONO_SIZE: f32 = 13.0;
-
-/// Extra-small spacing unit in logical points.
-pub const SPACE_XS: f32 = 4.0;
-
-/// Small spacing unit in logical points.
-pub const SPACE_SM: f32 = 8.0;
-
-/// Medium spacing unit in logical points.
-pub const SPACE_MD: f32 = 12.0;
-
-/// Large spacing unit in logical points.
-pub const SPACE_LG: f32 = 16.0;
 
 /// Inner padding for section cards in logical points.
 pub const CARD_PADDING: f32 = 16.0;
 
 /// Standard height for buttons and single-line inputs in logical points.
 pub const CONTROL_HEIGHT: f32 = 32.0;
-
-/// Corner radius for cards, alerts, and controls in logical points.
-pub const CORNER_RADIUS: f32 = 8.0;
 
 /// M3 typography, spacing, and corner-radius tokens.
 pub const HEADLINE_SMALL_SIZE: f32 = 22.0;
@@ -60,6 +33,46 @@ pub const RADIUS_PILL: u8 = 20;
 pub const RADIUS_SEARCH_PILL: u8 = 22;
 pub const RADIUS_LARGE: u8 = 24;
 
+/// M3 font family name for Medium (500) headings, buttons, and titles.
+pub const MEDIUM_FONT_FAMILY: &str = "Medium";
+
+/// Return a Medium-weight `FontId` at the given point size.
+pub fn font_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MEDIUM_FONT_FAMILY.into()))
+}
+
+/// Return a Medium-weight `FontId` if registered in `ui`, else fall back to Regular.
+pub fn font_medium_for(ui: &egui::Ui, size: f32) -> FontId {
+    let target = FontFamily::Name(MEDIUM_FONT_FAMILY.into());
+    if ui.fonts(|f| f.families().contains(&target)) {
+        FontId::new(size, target)
+    } else {
+        font_regular(size)
+    }
+}
+
+/// Return a Regular-weight proportional `FontId` at the given point size.
+pub fn font_regular(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+/// Return a Monospace `FontId` at the given point size.
+pub fn font_mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+
+/// Map raw outer-layer identifiers to human-readable labels for Settings UI.
+pub fn human_outer_layer_name(raw: &str) -> String {
+    match raw {
+        "windows-dpapi" => "Windows DPAPI".to_string(),
+        "wsl-dpapi" => "WSL DPAPI".to_string(),
+        "macos-keychain" => "macOS Keychain".to_string(),
+        "PIN_VAULT_WRAP" => "Custom wrapper (PIN_VAULT_WRAP)".to_string(),
+        "headless-linux" => "Headless Linux (setup required)".to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// Theme preference for GUI windows.
 pub use crate::state::ThemePreference;
 
@@ -67,18 +80,6 @@ pub use crate::state::ThemePreference;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemePalette {
     pub is_dark: bool,
-    pub bg_canvas: Color32,
-    pub bg_sidebar: Color32,
-    pub bg_card: Color32,
-    pub bg_elevated: Color32,
-    pub bg_input: Color32,
-    pub border_subtle: Color32,
-    pub border_strong: Color32,
-    pub text_primary: Color32,
-    pub text_secondary: Color32,
-    pub text_muted: Color32,
-    pub accent_primary: Color32,
-    pub accent_text: Color32,
     pub success: Color32,
     pub success_bg: Color32,
     pub success_fg: Color32,
@@ -135,14 +136,9 @@ impl ThemePalette {
         success: Color32, success_container: Color32, on_success_container: Color32,
         warning: Color32, warning_container: Color32, on_warning_container: Color32,
         error: Color32, error_container: Color32, on_error_container: Color32,
-        accent_primary: Color32,
     ) -> Self {
         Self {
-            is_dark, bg_canvas: surface, bg_sidebar: surface_container_low,
-            bg_card: surface_container_lowest, bg_elevated: surface_container,
-            bg_input: surface_container_lowest, border_subtle: outline_variant,
-            border_strong: outline, text_primary: on_surface, text_secondary: on_surface_variant,
-            text_muted: on_surface_muted, accent_primary, accent_text: primary,
+            is_dark,
             success, success_bg: success_container, success_fg: on_success_container,
             warning, warning_bg: warning_container, warning_fg: on_warning_container,
             danger: error, danger_bg: error_container, danger_fg: on_error_container,
@@ -163,7 +159,7 @@ impl ThemePalette {
             rgb(0xE3E3E3), rgb(0xC4C7C5), rgb(0x9AA0A6), rgb(0xA8C7FA), rgb(0x062E6F),
             rgb(0xC2D7FC), rgb(0x004A77), rgb(0xC2E7FF), rgb(0x6DD58C), rgb(0x0F5223),
             rgb(0xC4EED0), rgb(0xFDD663), rgb(0x5C3800), rgb(0xFEEFC3), rgb(0xF2B8B5),
-            rgb(0x8C1D18), rgb(0xF9DEDC), rgb(0x0B57D0),
+            rgb(0x8C1D18), rgb(0xF9DEDC),
         )
     }
 
@@ -175,7 +171,7 @@ impl ThemePalette {
             rgb(0x1F1F1F), rgb(0x444746), rgb(0x5E6368), rgb(0x0B57D0), rgb(0xFFFFFF),
             rgb(0x0842A0), rgb(0xD3E3FD), rgb(0x041E49), rgb(0x146C2E), rgb(0xC4EED0),
             rgb(0x072711), rgb(0x9A5B00), rgb(0xFEEFC3), rgb(0x3F2400), rgb(0xB3261E),
-            rgb(0xF9DEDC), rgb(0x410E0B), rgb(0x0B57D0),
+            rgb(0xF9DEDC), rgb(0x410E0B),
         )
     }
 
@@ -195,30 +191,37 @@ impl ThemePalette {
     }
 }
 
-/// Load native OS sans-serif and monospace fonts when available, falling back to bundled `egui` fonts.
+/// Load native OS sans-serif (Regular + Medium) and monospace fonts when available.
 pub fn configure_system_fonts(ctx: &egui::Context) {
-    let loaded_id = egui::Id::new("pin_vault_system_fonts_loaded");
+    let loaded_id = egui::Id::new("pin_vault_system_fonts_loaded_frame");
+    let pass_nr = ctx.cumulative_pass_nr();
     if ctx.data_mut(|d| {
-        if d.get_temp::<bool>(loaded_id) == Some(true) { true } else { d.insert_temp(loaded_id, true); false }
+        if d.get_temp::<u64>(loaded_id).is_some() {
+            true
+        } else {
+            d.insert_temp(loaded_id, pass_nr);
+            false
+        }
     }) {
         return;
     }
 
     let mut fonts = egui::FontDefinitions::default();
-    let mut changed = false;
-    for (name, family, candidates) in [
-        ("pin_vault_system_sans", FontFamily::Proportional, system_sans_candidates()),
-        ("pin_vault_system_mono", FontFamily::Monospace, system_mono_candidates()),
-    ] {
-        if let Some(bytes) = load_first_valid_font(candidates) {
-            fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
-            fonts.families.entry(family).or_default().insert(0, name.to_owned());
-            changed = true;
-        }
+    if let Some(bytes) = load_first_valid_font(system_sans_candidates()) {
+        fonts.font_data.insert("pin_vault_system_sans".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "pin_vault_system_sans".into());
     }
-    if changed {
-        ctx.set_fonts(fonts);
+    let mut medium_chain = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    if let Some(bytes) = load_first_valid_font(system_medium_candidates()) {
+        fonts.font_data.insert("pin_vault_system_medium".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        medium_chain.insert(0, "pin_vault_system_medium".into());
     }
+    fonts.families.insert(FontFamily::Name(MEDIUM_FONT_FAMILY.into()), medium_chain);
+    if let Some(bytes) = load_first_valid_font(system_mono_candidates()) {
+        fonts.font_data.insert("pin_vault_system_mono".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "pin_vault_system_mono".into());
+    }
+    ctx.set_fonts(fonts);
 }
 
 fn load_first_valid_font(candidates: &[&str]) -> Option<Vec<u8>> {
@@ -236,7 +239,16 @@ fn system_sans_candidates() -> &'static [&'static str] {
     #[cfg(target_os = "windows")]
     { &[r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"] }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    { &["/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/inter/Inter-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"] }
+    { &["/usr/share/fonts/truetype/inter/Inter-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"] }
+}
+
+fn system_medium_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    { &["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/HelveticaNeue.ttc"] }
+    #[cfg(target_os = "windows")]
+    { &[r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"] }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    { &["/usr/share/fonts/truetype/inter/Inter-Medium.ttf", "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf", "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"] }
 }
 
 fn system_mono_candidates() -> &'static [&'static str] {
@@ -277,75 +289,73 @@ pub fn apply_theme(ctx: &egui::Context, pref: ThemePreference) -> ThemePalette {
     };
 
     visuals.dark_mode = palette.is_dark;
-    visuals.override_text_color = Some(palette.text_primary);
-    visuals.panel_fill = palette.bg_canvas;
+    visuals.override_text_color = Some(palette.on_surface);
+    visuals.panel_fill = palette.surface;
     visuals.window_fill = palette.surface_container_high;
-    visuals.extreme_bg_color = palette.bg_input;
+    visuals.extreme_bg_color = palette.surface_container_lowest;
     visuals.faint_bg_color = palette.surface_container_low;
-    visuals.code_bg_color = palette.bg_elevated;
+    visuals.code_bg_color = palette.surface_container;
     visuals.window_corner_radius = radius;
     visuals.window_stroke = if palette.is_dark { Stroke::new(1.0_f32, palette.outline_variant) } else { Stroke::NONE };
     visuals.window_shadow = if palette.is_dark { Shadow::NONE } else { Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(30) } };
     visuals.menu_corner_radius = control_radius;
-    visuals.hyperlink_color = palette.accent_text;
+    visuals.hyperlink_color = palette.primary;
     visuals.warn_fg_color = palette.warning;
-    visuals.error_fg_color = palette.danger;
+    visuals.error_fg_color = palette.error;
 
-    visuals.selection.bg_fill = palette.accent_primary;
-    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.selection.bg_fill = palette.primary;
+    visuals.selection.stroke = Stroke::new(1.0_f32, palette.on_primary);
 
-    visuals.widgets.noninteractive.bg_fill = palette.bg_card;
-    visuals.widgets.noninteractive.weak_bg_fill = palette.bg_elevated;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, palette.border_subtle);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, palette.text_secondary);
+    visuals.widgets.noninteractive.bg_fill = palette.surface_container_lowest;
+    visuals.widgets.noninteractive.weak_bg_fill = palette.surface_container;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, palette.outline_variant);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, palette.on_surface_variant);
     visuals.widgets.noninteractive.corner_radius = control_radius;
 
-    visuals.widgets.inactive.bg_fill = palette.bg_elevated;
-    visuals.widgets.inactive.weak_bg_fill = palette.bg_elevated;
+    visuals.widgets.inactive.bg_fill = palette.surface_container;
+    visuals.widgets.inactive.weak_bg_fill = palette.surface_container;
     visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, palette.text_primary);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, palette.on_surface);
     visuals.widgets.inactive.corner_radius = control_radius;
 
     visuals.widgets.hovered.bg_fill = palette.surface_container_high;
     visuals.widgets.hovered.weak_bg_fill = palette.surface_container_high;
     visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, palette.text_primary);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, palette.on_surface);
     visuals.widgets.hovered.corner_radius = control_radius;
 
-    visuals.widgets.active.bg_fill = palette.accent_primary;
-    visuals.widgets.active.weak_bg_fill = palette.accent_primary;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, palette.accent_primary);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+    visuals.widgets.active.bg_fill = palette.primary;
+    visuals.widgets.active.weak_bg_fill = palette.primary;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, palette.primary);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, palette.on_primary);
     visuals.widgets.active.corner_radius = control_radius;
 
-    visuals.widgets.open.bg_fill = palette.bg_elevated;
-    visuals.widgets.open.weak_bg_fill = palette.bg_elevated;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, palette.border_strong);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, palette.text_primary);
+    visuals.widgets.open.bg_fill = palette.surface_container;
+    visuals.widgets.open.weak_bg_fill = palette.surface_container;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, palette.outline);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, palette.on_surface);
     visuals.widgets.open.corner_radius = control_radius;
+
+    let loaded_frame = ctx.data(|d| {
+        d.get_temp::<u64>(egui::Id::new("pin_vault_system_fonts_loaded_frame"))
+            .unwrap_or(u64::MAX)
+    });
+    let use_medium = ctx.cumulative_pass_nr() > loaded_frame;
+    let heading_font = if use_medium { font_medium(HEADLINE_SMALL_SIZE) } else { font_regular(HEADLINE_SMALL_SIZE) };
+    let button_font = if use_medium { font_medium(LABEL_LARGE_SIZE) } else { font_regular(LABEL_LARGE_SIZE) };
 
     ctx.style_mut(|style| {
         style.visuals = visuals;
-        style.spacing.item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
+        style.spacing.item_spacing = egui::vec2(SPACE_2, SPACE_2);
         style.spacing.window_margin = Margin::same(CARD_PADDING as i8);
         style.spacing.button_padding = egui::vec2(10.0, 6.0);
         style.spacing.interact_size = egui::vec2(40.0, CONTROL_HEIGHT);
 
-        style
-            .text_styles
-            .insert(TextStyle::Heading, FontId::new(PAGE_TITLE_SIZE, FontFamily::Proportional));
-        style
-            .text_styles
-            .insert(TextStyle::Body, FontId::new(BODY_SIZE, FontFamily::Proportional));
-        style
-            .text_styles
-            .insert(TextStyle::Button, FontId::new(BODY_SIZE, FontFamily::Proportional));
-        style
-            .text_styles
-            .insert(TextStyle::Small, FontId::new(CAPTION_SIZE, FontFamily::Proportional));
-        style
-            .text_styles
-            .insert(TextStyle::Monospace, FontId::new(MONO_SIZE, FontFamily::Monospace));
+        style.text_styles.insert(TextStyle::Heading, heading_font);
+        style.text_styles.insert(TextStyle::Body, font_regular(BODY_MEDIUM_SIZE));
+        style.text_styles.insert(TextStyle::Button, button_font);
+        style.text_styles.insert(TextStyle::Small, font_regular(LABEL_SMALL_SIZE));
+        style.text_styles.insert(TextStyle::Monospace, font_mono(MONO_SIZE));
     });
 
     palette
@@ -390,32 +400,31 @@ mod tests {
 
     fn verify_palette_contrast(name: &str, p: ThemePalette) {
         let surfaces = [
-            ("bg_canvas", p.bg_canvas),
-            ("bg_sidebar", p.bg_sidebar),
-            ("bg_card", p.bg_card),
-            ("bg_elevated", p.bg_elevated),
-            ("bg_input", p.bg_input),
+            ("surface", p.surface),
+            ("surface_container_low", p.surface_container_low),
+            ("surface_container_lowest", p.surface_container_lowest),
+            ("surface_container", p.surface_container),
         ];
 
         for (surface_name, surface) in surfaces {
             assert_wcag_aa(
-                &format!("{name}: text_primary on {surface_name}"),
-                p.text_primary,
+                &format!("{name}: on_surface on {surface_name}"),
+                p.on_surface,
                 surface,
             );
             assert_wcag_aa(
-                &format!("{name}: text_secondary on {surface_name}"),
-                p.text_secondary,
+                &format!("{name}: on_surface_variant on {surface_name}"),
+                p.on_surface_variant,
                 surface,
             );
             assert_wcag_aa(
-                &format!("{name}: text_muted on {surface_name}"),
-                p.text_muted,
+                &format!("{name}: on_surface_muted on {surface_name}"),
+                p.on_surface_muted,
                 surface,
             );
             assert_wcag_aa(
-                &format!("{name}: accent_text on {surface_name}"),
-                p.accent_text,
+                &format!("{name}: primary on {surface_name}"),
+                p.primary,
                 surface,
             );
             assert_wcag_aa(&format!("{name}: success on {surface_name}"), p.success, surface);
@@ -425,9 +434,9 @@ mod tests {
         }
 
         assert_wcag_aa(
-            &format!("{name}: white on accent_primary"),
-            Color32::WHITE,
-            p.accent_primary,
+            &format!("{name}: on_primary on primary"),
+            p.on_primary,
+            p.primary,
         );
         assert_wcag_aa(
             &format!("{name}: success_fg on success_bg"),

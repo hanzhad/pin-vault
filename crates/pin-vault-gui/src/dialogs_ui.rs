@@ -1,41 +1,29 @@
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, CornerRadius, Stroke};
+use eframe::egui;
 use pin_vault_core::OuterLayer;
 
 use crate::app::FrameLayoutReport;
-use crate::s3_dialogs::{m3_modal_sheet, text_btn};
+use crate::s3_dialogs::modal_sheet;
 use crate::state::{
     ActiveDialog, DialogStep, LogonDeliveryStatus, ReceiverPreset, SecretDeliverer, UnlockScope,
     VaultUiState, MIN_NEW_PIN_CHARS,
 };
 use crate::theme::{
-    ThemePalette, BODY_SMALL_SIZE, LABEL_LARGE_SIZE, RADIUS_PILL, RADIUS_SMALL, SPACE_1, SPACE_2,
+    font_medium_for, ThemePalette, BODY_SMALL_SIZE, RADIUS_SMALL, SPACE_1, SPACE_2,
     TITLE_MEDIUM_SIZE,
 };
 use crate::widgets::{
-    clear_egui_sensitive_memory, collapsible_output_box, error_alert, filled_button, filter_chip,
-    indeterminate_bar, m3_text_input, status_badge, tactile_pin_field, warning_alert, StatusTone,
+    clear_egui_sensitive_memory, collapsible_output_box, danger_filled_button, error_alert,
+    filled_button, filter_chip, indeterminate_bar, m3_text_input, segmented_control, status_badge,
+    tactile_pin_field, text_button, warning_alert, StatusTone,
 };
 
-fn danger_filled_button(
-    ui: &mut egui::Ui,
-    p: &ThemePalette,
-    label: &str,
-    enabled: bool,
-) -> egui::Response {
-    let bg = if enabled { p.error } else { p.surface_container_highest };
-    let fg = if enabled {
-        if p.is_dark { p.on_primary } else { Color32::WHITE }
-    } else {
-        p.on_surface_muted
-    };
-    let btn = egui::Button::new(egui::RichText::new(label).size(LABEL_LARGE_SIZE).strong().color(fg))
-        .fill(bg)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(RADIUS_PILL))
-        .min_size(egui::vec2(0.0, 36.0));
-    ui.add_enabled(enabled, btn)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchScopeTab {
+    All,
+    ByTag,
+    ByTarget,
 }
 
 fn render_live_statuses(ui: &mut egui::Ui, p: &ThemePalette, rows: &[(String, LogonDeliveryStatus)]) {
@@ -79,9 +67,13 @@ fn render_unlock_dialog(
     let entry_count = state.entries.len();
     let (mut submit, mut close) = (false, false);
 
-    let esc = m3_modal_sheet(ctx, p, "modal:Unlock", 420.0, busy, report, |ui, scroll_h, report| {
+    let esc = modal_sheet(ctx, p, "modal:Unlock", 420.0, busy, report, |ui, scroll_h, report| {
         if state.unlock_live.summary.is_some() {
-            ui.label(egui::RichText::new("Unlock summary").size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+            ui.label(
+                egui::RichText::new("Unlock summary")
+                    .font(font_medium_for(ui, TITLE_MEDIUM_SIZE))
+                    .color(p.on_surface),
+            );
             if let Some(ref s) = state.unlock_live.summary {
                 ui.horizontal_wrapped(|ui| {
                     status_badge(ui, p, &format!("Delivered {}", s.delivered_count()), StatusTone::Success);
@@ -96,15 +88,17 @@ fn render_unlock_dialog(
             egui::ScrollArea::vertical().id_salt("s4b_summary_scroll").max_height(scroll_h).auto_shrink([false, true]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = SPACE_1;
                 render_live_statuses(ui, p, &state.unlock_live.statuses);
-                if let Some(copied) = collapsible_output_box(
-                    ui,
-                    p,
-                    "s4b_out",
-                    state.unlock_live.output.lines(),
-                    &mut state.unlock_live.output_filter,
-                    &mut state.unlock_live.output_expanded,
-                ) {
-                    ctx.copy_text(copied);
+                if !state.unlock_live.output.lines().is_empty() || state.unlock_live.output_expanded {
+                    if let Some(copied) = collapsible_output_box(
+                        ui,
+                        p,
+                        "Output",
+                        state.unlock_live.output.lines(),
+                        &mut state.unlock_live.output_filter,
+                        &mut state.unlock_live.output_expanded,
+                    ) {
+                        ctx.copy_text(copied);
+                    }
                 }
             });
             ui.add_space(SPACE_2);
@@ -121,7 +115,11 @@ fn render_unlock_dialog(
             ActiveDialog::Unlock { scope: UnlockScope::EntryTarget { entry, target }, .. } => (format!("Deliver \"{entry}\" to {target}"), "Deliver"),
             _ => ("Unlock vault".to_string(), "Unlock"),
         };
-        ui.label(egui::RichText::new(title).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+        ui.label(
+            egui::RichText::new(title)
+                .font(font_medium_for(ui, TITLE_MEDIUM_SIZE))
+                .color(p.on_surface),
+        );
 
         egui::ScrollArea::vertical().id_salt("s4a_unlock_scroll").max_height(scroll_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = SPACE_2;
@@ -132,17 +130,24 @@ fn render_unlock_dialog(
                 let is_batch = matches!(scope, UnlockScope::All | UnlockScope::ByTag | UnlockScope::ByTarget);
                 if is_batch {
                     ui.add_enabled_ui(!busy, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if filter_chip(ui, p, &format!("All ({entry_count})"), matches!(scope, UnlockScope::All)).clicked() {
-                                *scope = UnlockScope::All;
-                            }
-                            if filter_chip(ui, p, "By tag", matches!(scope, UnlockScope::ByTag)).clicked() {
-                                *scope = UnlockScope::ByTag;
-                            }
-                            if filter_chip(ui, p, "By target", matches!(scope, UnlockScope::ByTarget)).clicked() {
-                                *scope = UnlockScope::ByTarget;
-                            }
-                        });
+                        let all_lbl = format!("All ({entry_count})");
+                        let mut tab = match scope {
+                            UnlockScope::ByTag => BatchScopeTab::ByTag,
+                            UnlockScope::ByTarget => BatchScopeTab::ByTarget,
+                            _ => BatchScopeTab::All,
+                        };
+                        let options = [
+                            (BatchScopeTab::All, all_lbl.as_str()),
+                            (BatchScopeTab::ByTag, "By tag"),
+                            (BatchScopeTab::ByTarget, "By target"),
+                        ];
+                        if segmented_control(ui, p, egui::Id::new("s4a_unlock_scope"), &options, &mut tab) {
+                            *scope = match tab {
+                                BatchScopeTab::All => UnlockScope::All,
+                                BatchScopeTab::ByTag => UnlockScope::ByTag,
+                                BatchScopeTab::ByTarget => UnlockScope::ByTarget,
+                            };
+                        }
                     });
                 }
                 match scope {
@@ -210,7 +215,7 @@ fn render_unlock_dialog(
             let lbl = if busy { "Unlocking..." } else { submit_lbl };
             let ok = filled_button(ui, p, lbl, !busy);
             report.record_control(ui, "modal:unlock:Unlock", ok.rect, false);
-            let cancel = text_btn(ui, p, "Cancel", !busy);
+            let cancel = text_button(ui, p, "Cancel", !busy);
             report.record_control(ui, "modal:unlock:Cancel", cancel.rect, false);
             if !busy && ok.clicked() { submit = true; }
             if !busy && cancel.clicked() { close = true; }
@@ -247,10 +252,10 @@ fn render_view_secret_prompt_dialog(
     let busy_msg = state.dialog_busy_message().map(str::to_string);
     let (mut submit, mut close) = (false, false);
 
-    let esc = m3_modal_sheet(ctx, p, "modal:ViewSecretPrompt", 420.0, busy, report, |ui, _, report| {
+    let esc = modal_sheet(ctx, p, "modal:ViewSecretPrompt", 420.0, busy, report, |ui, _, report| {
         let pin_rev = &mut state.dialog_pin_revealed;
         if let ActiveDialog::ViewSecretPrompt { ref entry_name, ref mut pin, ref error } = state.active_dialog {
-            ui.label(egui::RichText::new(format!("View \"{entry_name}\"")).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+            ui.label(egui::RichText::new(format!("View \"{entry_name}\"")).font(font_medium_for(ui, TITLE_MEDIUM_SIZE)).color(p.on_surface));
             ui.label(egui::RichText::new("Enter PIN to decrypt secret for 30 seconds.").size(BODY_SMALL_SIZE).color(p.on_surface_variant));
             ui.add_enabled_ui(!busy, |ui| {
                 let pr = tactile_pin_field(ui, p, egui::Id::new("s4_view_pin"), pin, pin_rev, "Vault PIN", take_focus, error.is_some());
@@ -271,7 +276,7 @@ fn render_view_secret_prompt_dialog(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let ok = filled_button(ui, p, if busy { "Decrypting..." } else { "Decrypt" }, !busy);
             report.record_control(ui, "modal:view_secret:Decrypt", ok.rect, false);
-            let cancel = text_btn(ui, p, "Cancel", !busy);
+            let cancel = text_button(ui, p, "Cancel", !busy);
             report.record_control(ui, "modal:view_secret:Cancel", cancel.rect, false);
             if !busy && ok.clicked() { submit = true; }
             if !busy && cancel.clicked() { close = true; }
@@ -309,9 +314,9 @@ fn render_remove_entry_dialog(
     match step {
         DialogStep::Form => {
             let (mut cont, mut close) = (false, false);
-            let esc = m3_modal_sheet(ctx, p, "modal:RemoveEntry:Step1", 420.0, false, report, |ui, _, report| {
+            let esc = modal_sheet(ctx, p, "modal:RemoveEntry:Step1", 420.0, false, report, |ui, _, report| {
                 if let ActiveDialog::RemoveEntry { ref entry_name, ref mut confirmed, ref error, .. } = state.active_dialog {
-                    ui.label(egui::RichText::new(format!("Delete \"{entry_name}\"?")).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+                    ui.label(egui::RichText::new(format!("Delete \"{entry_name}\"?")).font(font_medium_for(ui, TITLE_MEDIUM_SIZE)).color(p.on_surface));
                     warning_alert(ui, p, &format!("This permanently removes \"{entry_name}\" and its encrypted data from this device."));
                     let cb = ui.checkbox(confirmed, "I understand this cannot be undone");
                     report.record_control(ui, "modal:remove:confirm", cb.rect, false);
@@ -320,7 +325,7 @@ fn render_remove_entry_dialog(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let c = danger_filled_button(ui, p, "Continue", *confirmed);
                         report.record_control(ui, "modal:remove:Continue", c.rect, false);
-                        let cancel = text_btn(ui, p, "Cancel", true);
+                        let cancel = text_button(ui, p, "Cancel", true);
                         report.record_control(ui, "modal:remove:Cancel", cancel.rect, false);
                         if c.clicked() { cont = true; }
                         if cancel.clicked() { close = true; }
@@ -339,10 +344,10 @@ fn render_remove_entry_dialog(
         }
         DialogStep::Pin => {
             let (mut submit, mut back) = (false, false);
-            let esc = m3_modal_sheet(ctx, p, "modal:RemoveEntry:Step2", 420.0, busy, report, |ui, _, report| {
+            let esc = modal_sheet(ctx, p, "modal:RemoveEntry:Step2", 420.0, busy, report, |ui, _, report| {
                 let pin_rev = &mut state.dialog_pin_revealed;
                 if let ActiveDialog::RemoveEntry { ref entry_name, ref mut pin, ref error, .. } = state.active_dialog {
-                    ui.label(egui::RichText::new(format!("Delete \"{entry_name}\"?")).size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+                    ui.label(egui::RichText::new(format!("Delete \"{entry_name}\"?")).font(font_medium_for(ui, TITLE_MEDIUM_SIZE)).color(p.on_surface));
                     ui.label(egui::RichText::new("Enter vault PIN to confirm permanent deletion.").size(BODY_SMALL_SIZE).color(p.on_surface_variant));
                     ui.add_enabled_ui(!busy, |ui| {
                         let pr = tactile_pin_field(ui, p, egui::Id::new("s4_rm_pin"), pin, pin_rev, "Vault PIN", take_focus, error.is_some());
@@ -359,7 +364,7 @@ fn render_remove_entry_dialog(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let del = danger_filled_button(ui, p, if busy { "Deleting..." } else { "Delete permanently" }, !busy);
                     report.record_control(ui, "modal:remove:Delete", del.rect, false);
-                    let b = text_btn(ui, p, "Back", !busy);
+                    let b = text_button(ui, p, "Back", !busy);
                     report.record_control(ui, "modal:remove:Back", b.rect, false);
                     if !busy && del.clicked() { submit = true; }
                     if !busy && b.clicked() { back = true; }
@@ -395,8 +400,8 @@ fn render_repin_dialog(
     let busy_msg = state.dialog_busy_message().map(str::to_string);
     let (mut submit, mut close) = (false, false);
 
-    let esc = m3_modal_sheet(ctx, p, "modal:Repin", 420.0, busy, report, |ui, _, report| {
-        ui.label(egui::RichText::new("Change vault PIN").size(TITLE_MEDIUM_SIZE).strong().color(p.on_surface));
+    let esc = modal_sheet(ctx, p, "modal:Repin", 420.0, busy, report, |ui, _, report| {
+        ui.label(egui::RichText::new("Change vault PIN").font(font_medium_for(ui, TITLE_MEDIUM_SIZE)).color(p.on_surface));
         ui.label(egui::RichText::new("Atomically re-encrypt all vault entries with a new PIN.").size(BODY_SMALL_SIZE).color(p.on_surface_variant));
         let pin_rev = &mut state.dialog_pin_revealed;
         if let ActiveDialog::Repin { ref mut old_pin, ref mut new_pin, ref mut confirm_pin, ref error } = state.active_dialog {
@@ -421,7 +426,7 @@ fn render_repin_dialog(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let ok = filled_button(ui, p, if busy { "Re-encrypting..." } else { "Update PIN" }, !busy);
             report.record_control(ui, "modal:repin:Update PIN", ok.rect, false);
-            let cancel = text_btn(ui, p, "Cancel", !busy);
+            let cancel = text_button(ui, p, "Cancel", !busy);
             report.record_control(ui, "modal:repin:Cancel", cancel.rect, false);
             if !busy && ok.clicked() { submit = true; }
             if !busy && cancel.clicked() { close = true; }
