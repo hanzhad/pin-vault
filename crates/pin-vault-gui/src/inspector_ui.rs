@@ -45,10 +45,10 @@ pub fn render_entry_inspector_panel(
                 ui.set_max_width((ui.available_width().min(panel_w) - 12.0).max(160.0));
                 if let Some(info) = state.selected_entry_info().cloned() {
                     render_inspector_header(ctx, ui, state, &info, palette, as_drawer, dialog_focus_armed, report);
-                    ui.add_space(SPACE_4);
+                    ui.add_space(SPACE_3);
                     if state.viewed_secret.as_ref().is_some_and(|v| v.entry_name == info.name) {
                         render_revealed_secret_card(ctx, ui, state, palette, now, report);
-                        ui.add_space(SPACE_4);
+                        ui.add_space(SPACE_3);
                     }
                     if let Some(target) = render_locked_body(ui, &info, palette, report) {
                         state.open_unlock_dialog(UnlockScope::EntryTarget { entry: info.name.clone(), target });
@@ -130,6 +130,10 @@ fn render_inspector_header(
     dialog_focus_armed: &mut bool,
     report: &mut FrameLayoutReport,
 ) {
+    let is_viewing = state.viewed_secret.as_ref().is_some_and(|v| v.entry_name == info.name);
+    let has_receivers = info.receiver_present == Some(true) || !info.receivers.is_empty();
+    let has_action_buttons = has_receivers || !is_viewing || info.receiver_present.is_none();
+
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(
             egui::RichText::new(&info.name).font(font_medium_for(ui, HEADLINE_SMALL_SIZE)).color(p.on_surface),
@@ -146,6 +150,9 @@ fn render_inspector_header(
             if close.clicked() {
                 state.inspector_open = false;
                 state.clear_viewed_secret();
+            }
+            if !has_action_buttons {
+                render_more_menu(ctx, ui, state, info, p, dialog_focus_armed, report);
             }
         });
     });
@@ -169,46 +176,45 @@ fn render_inspector_header(
         });
     }
 
-    ui.add_space(SPACE_4);
-    let is_viewing = state.viewed_secret.as_ref().is_some_and(|v| v.entry_name == info.name);
-    let has_receivers = info.receiver_present == Some(true) || !info.receivers.is_empty();
-
-    ui.horizontal_wrapped(|ui| {
-        if has_receivers {
-            let unlock = filled_button(ui, p, "Unlock & deliver", true);
-            report.record_control(ui, "detail:Unlock & deliver", unlock.rect, true);
-            if unlock.clicked() {
-                state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
-                *dialog_focus_armed = true;
-            }
-            if !is_viewing {
-                let view = tonal_button(ui, p, "View secret", true);
-                report.record_control(ui, "detail:View secret", view.rect, true);
-                if view.clicked() {
-                    state.open_view_secret_prompt();
-                    *dialog_focus_armed = true;
-                }
-            }
-        } else {
-            if !is_viewing {
-                let view = filled_button(ui, p, "View secret", true);
-                report.record_control(ui, "detail:View secret", view.rect, true);
-                if view.clicked() {
-                    state.open_view_secret_prompt();
-                    *dialog_focus_armed = true;
-                }
-            }
-            if info.receiver_present.is_none() {
-                let unlock = tonal_button(ui, p, "Unlock & deliver", true);
+    if has_action_buttons {
+        ui.add_space(SPACE_3);
+        ui.horizontal_wrapped(|ui| {
+            if has_receivers {
+                let unlock = filled_button(ui, p, "Unlock & deliver", true);
                 report.record_control(ui, "detail:Unlock & deliver", unlock.rect, true);
                 if unlock.clicked() {
                     state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
                     *dialog_focus_armed = true;
                 }
+                if !is_viewing {
+                    let view = tonal_button(ui, p, "View secret", true);
+                    report.record_control(ui, "detail:View secret", view.rect, true);
+                    if view.clicked() {
+                        state.open_view_secret_prompt();
+                        *dialog_focus_armed = true;
+                    }
+                }
+            } else {
+                if !is_viewing {
+                    let view = filled_button(ui, p, "View secret", true);
+                    report.record_control(ui, "detail:View secret", view.rect, true);
+                    if view.clicked() {
+                        state.open_view_secret_prompt();
+                        *dialog_focus_armed = true;
+                    }
+                }
+                if info.receiver_present.is_none() {
+                    let unlock = tonal_button(ui, p, "Unlock & deliver", true);
+                    report.record_control(ui, "detail:Unlock & deliver", unlock.rect, true);
+                    if unlock.clicked() {
+                        state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
+                        *dialog_focus_armed = true;
+                    }
+                }
             }
-        }
-        render_more_menu(ctx, ui, state, info, p, dialog_focus_armed, report);
-    });
+            render_more_menu(ctx, ui, state, info, p, dialog_focus_armed, report);
+        });
+    }
 }
 
 fn render_more_menu(
@@ -344,7 +350,7 @@ fn render_revealed_secret_card(
     let (mut clear_now, mut toggle_reveal, mut copy_secret) = (false, false, false);
     let card_stroke = Stroke::new(1.0_f32, if urgent { p.warning } else { p.primary });
 
-    tonal_card(ui, p.surface_container_low, RADIUS_MEDIUM, SPACE_4 as i8, card_stroke, |ui| {
+    tonal_card(ui, p.surface_container_low, RADIUS_MEDIUM, SPACE_3 as i8, card_stroke, |ui| {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Decrypted secret").font(font_medium_for(ui, TITLE_SMALL_SIZE)).color(p.on_surface));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -359,8 +365,8 @@ fn render_revealed_secret_card(
         ui.add_space(SPACE_2);
         countdown_bar(ui, p, remaining, SECRET_AUTO_CLEAR_DURATION.as_secs(), "Clears in");
 
-        ui.add_space(SPACE_3);
-        tonal_card(ui, p.surface_container_lowest, RADIUS_SMALL, SPACE_3 as i8, Stroke::NONE, |ui| {
+        ui.add_space(SPACE_2);
+        tonal_card(ui, p.surface_container_lowest, RADIUS_SMALL, SPACE_2 as i8, Stroke::NONE, |ui| {
             ui.add(
                 egui::Label::new(egui::RichText::new(&display_secret).font(font_mono(MONO_BODY_SIZE)).color(p.on_surface))
                     .wrap()
@@ -368,7 +374,7 @@ fn render_revealed_secret_card(
             );
         });
 
-        ui.add_space(SPACE_3);
+        ui.add_space(SPACE_2);
         ui.horizontal_wrapped(|ui| {
             let lbl = if revealed { "Hide" } else { "Reveal" };
             let rev = tonal_icon_button(ui, lbl, true, p.surface_container, p.surface_container_high, p.on_surface, |painter, c, fg| {
@@ -537,7 +543,7 @@ fn render_locked_body(
     deliver_target
 }
 
-fn render_unlock_report_card(
+pub(crate) fn render_unlock_report_card(
     ui: &mut egui::Ui,
     state: &mut VaultUiState,
     p: &ThemePalette,

@@ -10,10 +10,9 @@ use crate::state::{
 };
 use crate::theme::{
     font_medium_for, font_regular, ThemePalette, BODY_MEDIUM_SIZE, BODY_SMALL_SIZE,
-    CAPTION_SIZE, CARD_PADDING, CORNER_RADIUS, HEADLINE_SMALL_SIZE, LABEL_LARGE_SIZE,
-    LABEL_SMALL_SIZE, MONO_BODY_SIZE, RADIUS_CHIP, RADIUS_LARGE, RADIUS_MEDIUM, RADIUS_PILL,
-    RADIUS_SEARCH_PILL, RADIUS_SMALL, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_SM,
-    SPACE_XS, TITLE_SMALL_SIZE,
+    HEADLINE_SMALL_SIZE, LABEL_LARGE_SIZE, LABEL_SMALL_SIZE, MONO_BODY_SIZE, RADIUS_CHIP,
+    RADIUS_LARGE, RADIUS_MEDIUM, RADIUS_PILL, RADIUS_SEARCH_PILL, RADIUS_SMALL, SPACE_1, SPACE_2,
+    SPACE_3, SPACE_4, SPACE_6, TITLE_SMALL_SIZE,
 };
 
 /// Render a single-line sensitive `TextEdit` and clear its undo history on every frame.
@@ -52,9 +51,9 @@ pub fn clear_egui_sensitive_memory(ctx: &egui::Context) {
     });
 }
 
-/// Render a compact, non-clipping status or metadata pill.
-pub fn badge_pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) -> egui::Response {
-    let font_id = egui::FontId::proportional(CAPTION_SIZE);
+/// Render a compact, non-clipping inline status pill.
+fn render_status_pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) -> egui::Response {
+    let font_id = font_regular(LABEL_SMALL_SIZE);
     let container_w = if ui.max_rect().width().is_finite() {
         ui.max_rect().width()
     } else {
@@ -77,31 +76,6 @@ pub fn badge_pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) -> eg
         ui.painter().galley(text_pos, galley, fg);
     }
     response
-}
-
-/// Render a framed content card with consistent padding, fill, border, and corner radius.
-pub fn section_card<R>(
-    ui: &mut egui::Ui,
-    palette: &ThemePalette,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> egui::InnerResponse<R> {
-    let radius = CornerRadius::same(CORNER_RADIUS as u8);
-    let margin = Margin::same(CARD_PADDING as i8);
-    egui::Frame::NONE
-        .fill(palette.bg_card)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .corner_radius(radius)
-        .inner_margin(margin)
-        .show(ui, |ui| {
-            let max_w = ui.available_width();
-            if max_w.is_finite() {
-                ui.set_max_width(max_w);
-                if ui.layout().main_dir() == egui::Direction::TopDown {
-                    ui.set_min_width(max_w);
-                }
-            }
-            add_contents(ui)
-        })
 }
 
 fn alert_box(
@@ -166,25 +140,13 @@ pub fn warning_alert(ui: &mut egui::Ui, palette: &ThemePalette, message: &str) -
     )
 }
 
-/// Render a wrapped informational alert banner.
-pub fn info_alert(ui: &mut egui::Ui, palette: &ThemePalette, message: &str) -> egui::Response {
-    alert_box(
-        ui,
-        message,
-        palette.info_bg,
-        palette.info,
-        palette.info_fg,
-        "Info",
-    )
-}
-
 /// Render an inline validation error message directly below a form field.
 pub fn field_error_text(ui: &mut egui::Ui, palette: &ThemePalette, err: Option<&str>) {
     if let Some(msg) = err {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(msg)
-                    .size(CAPTION_SIZE)
+                    .size(LABEL_SMALL_SIZE)
                     .color(palette.danger),
             )
             .wrap(),
@@ -268,12 +230,12 @@ pub fn receiver_builder_ui(
         });
 
         if *mode == ReceiverMode::Command {
-            ui.add_space(SPACE_XS);
+            ui.add_space(SPACE_1);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     egui::RichText::new("Presets:")
-                        .size(CAPTION_SIZE)
-                        .color(palette.text_muted),
+                        .size(LABEL_SMALL_SIZE)
+                        .color(palette.on_surface_muted),
                 );
                 for candidate in ReceiverPreset::all() {
                     let active = *preset == *candidate;
@@ -285,7 +247,7 @@ pub fn receiver_builder_ui(
                 }
             });
 
-            ui.add_space(SPACE_XS);
+            ui.add_space(SPACE_1);
             m3_text_input(
                 ui,
                 palette,
@@ -299,14 +261,14 @@ pub fn receiver_builder_ui(
             );
             field_error_text(ui, palette, field_error);
 
-            ui.add_space(SPACE_XS);
+            ui.add_space(SPACE_1);
             match tokenize_receiver_preview(form_receiver) {
                 Ok(argv) if argv.is_empty() => {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new("Enter an executable path or command name.")
-                                .size(CAPTION_SIZE)
-                                .color(palette.text_muted),
+                                .size(LABEL_SMALL_SIZE)
+                                .color(palette.on_surface_muted),
                         )
                         .wrap(),
                     );
@@ -315,20 +277,20 @@ pub fn receiver_builder_ui(
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             egui::RichText::new("argv preview:")
-                                .size(CAPTION_SIZE)
-                                .color(palette.text_secondary),
+                                .size(LABEL_SMALL_SIZE)
+                                .color(palette.on_surface_variant),
                         );
                         for (index, token) in argv.iter().enumerate() {
-                            badge_pill(
+                            render_status_pill(
                                 ui,
                                 &format!("[{index}] {token}"),
-                                palette.bg_elevated,
-                                palette.text_primary,
+                                palette.surface_container,
+                                palette.on_surface,
                             );
                         }
                     });
 
-                    ui.add_space(SPACE_XS);
+                    ui.add_space(SPACE_1);
                     if let Some(program) = argv.first() {
                         match probe_cache.probe(program) {
                             ReceiverProbeResult::Found(path) => {
@@ -338,7 +300,7 @@ pub fn receiver_builder_ui(
                                             "Executable ready: {}",
                                             path.display()
                                         ))
-                                        .size(CAPTION_SIZE)
+                                        .size(LABEL_SMALL_SIZE)
                                         .color(palette.success),
                                     )
                                     .wrap(),
@@ -348,7 +310,7 @@ pub fn receiver_builder_ui(
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(msg.as_str())
-                                            .size(CAPTION_SIZE)
+                                            .size(LABEL_SMALL_SIZE)
                                             .color(palette.warning),
                                     )
                                     .wrap(),
@@ -361,7 +323,7 @@ pub fn receiver_builder_ui(
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(msg)
-                                .size(CAPTION_SIZE)
+                                .size(LABEL_SMALL_SIZE)
                                 .color(palette.danger),
                         )
                         .wrap(),
@@ -369,21 +331,21 @@ pub fn receiver_builder_ui(
                 }
             }
         } else {
-            ui.add_space(SPACE_XS);
+            ui.add_space(SPACE_1);
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(
                         "Secret stays encrypted without an external receiver command.",
                     )
-                    .size(CAPTION_SIZE)
-                    .color(palette.text_muted),
+                    .size(LABEL_SMALL_SIZE)
+                    .color(palette.on_surface_muted),
                 )
                 .wrap(),
             );
             field_error_text(ui, palette, field_error);
         }
 
-        ui.add_space(SPACE_SM);
+        ui.add_space(SPACE_2);
     });
 }
 
@@ -474,7 +436,7 @@ pub fn status_badge(ui: &mut egui::Ui, p: &ThemePalette, text: &str, tone: Statu
         StatusTone::Warning => (p.warning_container, p.on_warning_container),
         StatusTone::Error => (p.error_container, p.on_error_container),
     };
-    badge_pill(ui, text, bg, fg)
+    render_status_pill(ui, text, bg, fg)
 }
 
 /// Render an M3 tactile PIN input container (`48 px` height) with vector eye toggle and undoer wipe.
@@ -1154,23 +1116,15 @@ mod tests {
         for pref in [ThemePreference::Dark, ThemePreference::Light] {
             let palette = apply_theme(&ctx, pref);
             run_frame(&ctx, |ui| {
-                let pill = badge_pill(ui, "v4", palette.info_bg, palette.info_fg);
+                let pill = status_badge(ui, &palette, "v4", StatusTone::Neutral);
                 assert!(pill.rect.width() > 0.0);
                 assert!(pill.rect.height() > 0.0);
-
-                let card = section_card(ui, &palette, |ui| {
-                    ui.label("Inside section card");
-                });
-                assert!(card.response.rect.width() > 0.0);
 
                 let err = error_alert(ui, &palette, "Incorrect PIN.");
                 assert!(err.rect.height() > 0.0);
 
                 let warn = warning_alert(ui, &palette, "Configure PIN_VAULT_WRAP.");
                 assert!(warn.rect.height() > 0.0);
-
-                let info = info_alert(ui, &palette, "Auto-clears in 30 seconds.");
-                assert!(info.rect.height() > 0.0);
 
                 field_error_text(ui, &palette, Some("Field error text"));
                 field_error_text(ui, &palette, None);
@@ -1261,11 +1215,11 @@ mod tests {
                 let avail_w = ui.available_width();
                 let mut pill_rect = egui::Rect::NOTHING;
                 ui.horizontal_wrapped(|ui| {
-                    let pill = badge_pill(
+                    let pill = status_badge(
                         ui,
+                        &palette,
                         "Very long failure reason or tag label that exceeds 240 pixels in width",
-                        palette.danger_bg,
-                        palette.danger_fg,
+                        StatusTone::Error,
                     );
                     pill_rect = pill.rect;
                 });
