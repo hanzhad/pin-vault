@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, CornerRadius, Margin, Shadow, Stroke};
+use eframe::egui::{self, Color32, CornerRadius, Margin};
 use pin_vault_core::OuterLayer;
 
 use crate::app::FrameLayoutReport;
@@ -6,67 +6,49 @@ use crate::state::{
     ActiveDialog, DialogStep, ReceiverDraft, ReceiverProbeCache, ReceiverProbeResult, VaultUiState,
     MIN_NEW_PIN_CHARS,
 };
-use crate::theme::{ThemePalette, BODY_MEDIUM_SIZE as BM, BODY_SMALL_SIZE as BS, LABEL_LARGE_SIZE as LL, RADIUS_LARGE as RL, RADIUS_PILL as RP, RADIUS_SMALL as RS, SPACE_1 as S1, SPACE_2 as S2, SPACE_3 as S3, TITLE_MEDIUM_SIZE as TM};
-use crate::widgets::{clear_egui_sensitive_memory as clear_mem, collapsible_toggle_button, error_alert, field_error_text as ferr, filled_button, filter_chip, icon_button, indeterminate_bar, m3_compact_text_input, m3_sensitive_input, m3_sensitive_toggle_input, m3_text_input, paint_close_x, status_badge, tactile_pin_field, tonal_button, StatusTone};
+use crate::theme::{
+    font_medium_for, ThemePalette, BODY_MEDIUM_SIZE as BM, BODY_SMALL_SIZE as BS,
+    RADIUS_SMALL as RS, SPACE_1 as S1, SPACE_2 as S2, SPACE_3 as S3, SPACE_6,
+    TITLE_MEDIUM_SIZE as TM,
+};
+use crate::widgets::{
+    clear_egui_sensitive_memory as clear_mem, collapsible_toggle_button, error_alert,
+    field_error_text as ferr, filled_button, filter_chip, icon_button, indeterminate_bar,
+    m3_compact_text_input, m3_modal_sheet as wave1_modal_sheet, m3_sensitive_input,
+    m3_sensitive_toggle_input, m3_text_input, paint_close_x, status_badge, tactile_pin_field,
+    text_button, tonal_button, StatusTone,
+};
 
 const QUICK_KINDS: &[&str] = &["token", "api-key", "ssh-key", "password"];
 #[cfg(target_os = "windows")]
 const WSL_PRESET: &str = "wsl.exe -d Ubuntu-24.04 -- /usr/local/bin/receiver --stdin";
 
-pub(crate) fn text_btn(ui: &mut egui::Ui, p: &ThemePalette, label: &str, enabled: bool) -> egui::Response {
-    let fg = if enabled { p.on_surface_variant } else { p.on_surface_muted };
-    let btn = egui::Button::new(egui::RichText::new(label).size(LL).color(fg))
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(RP))
-        .min_size(egui::vec2(0.0, 36.0));
-    ui.add_enabled(enabled, btn)
-}
-
-pub(crate) fn m3_modal_sheet(
-    ctx: &egui::Context, p: &ThemePalette, id: &str, max_width: f32, busy: bool,
-    report: &mut FrameLayoutReport, body: impl FnOnce(&mut egui::Ui, f32, &mut FrameLayoutReport),
+pub(crate) fn modal_sheet(
+    ctx: &egui::Context,
+    p: &ThemePalette,
+    id: &str,
+    max_width: f32,
+    busy: bool,
+    report: &mut FrameLayoutReport,
+    body: impl FnOnce(&mut egui::Ui, f32, &mut FrameLayoutReport),
 ) -> bool {
     let screen = ctx.screen_rect();
-    egui::Area::new(egui::Id::new(format!("{id}_scrim")))
-        .order(egui::Order::Middle)
-        .fixed_pos(screen.min)
-        .interactable(true)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter().rect_filled(rect, 0.0, p.scrim);
-        });
-    let inner_w = ((screen.width() - 32.0).clamp(260.0, max_width) - 32.0).max(200.0);
+    let content_w = (screen.width() - 80.0).clamp(200.0, (max_width - 48.0).max(200.0));
     let scroll_h = (screen.height() - 190.0).clamp(80.0, 330.0);
-    let fill = if p.is_dark { p.surface_container_high } else { p.surface_container_lowest };
-    let stroke = if p.is_dark { Stroke::new(1.0_f32, p.outline_variant) } else { Stroke::NONE };
-    let shadow = if p.is_dark {
-        Shadow::NONE
-    } else {
-        Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(30) }
-    };
-    let area = egui::Area::new(egui::Id::new(id))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .constrain_to(screen)
-        .show(ctx, |ui| {
-            egui::Frame::NONE
-                .fill(fill).stroke(stroke).shadow(shadow)
-                .corner_radius(CornerRadius::same(RL))
-                .inner_margin(Margin::symmetric(16, 12))
-                .show(ui, |ui| {
-                    ui.set_width(inner_w);
-                    ui.set_max_width(inner_w);
-                    ui.spacing_mut().item_spacing.y = S2;
-                    body(ui, scroll_h, report);
-                });
-        });
-    report.record_modal(id, area.response.rect);
-    !busy && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    let mut sheet_rect = egui::Rect::NOTHING;
+    let (_, dismissed) = wave1_modal_sheet(ctx, p, egui::Id::new(id), content_w, !busy, |ui| {
+        ui.spacing_mut().item_spacing.y = S2;
+        body(ui, scroll_h, report);
+        sheet_rect = ui.min_rect().expand(SPACE_6).intersect(screen);
+    });
+    if sheet_rect.is_positive() {
+        report.record_modal(id, sheet_rect);
+    }
+    dismissed
 }
 
 fn lbl(ui: &mut egui::Ui, p: &ThemePalette, text: &str) {
-    ui.label(egui::RichText::new(text).size(BS).strong().color(p.on_surface_variant));
+    ui.label(egui::RichText::new(text).font(font_medium_for(ui, BS)).color(p.on_surface_variant));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -194,7 +176,7 @@ fn receivers_editor(
         }
         #[cfg(target_os = "windows")]
         {
-            let wsl = text_btn(ui, p, "+ WSL preset", true);
+            let wsl = text_button(ui, p, "+ WSL preset", true);
             report.record_control(ui, &format!("modal:{prefix}:recv_wsl"), wsl.rect, true);
             if wsl.clicked() {
                 receivers.push(ReceiverDraft { target: format!("wsl-{}", receivers.len() + 1), command: WSL_PRESET.into(), tags_csv: "wsl".into() });
@@ -217,7 +199,7 @@ fn footer_pair(
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let a = filled_button(ui, p, primary, enabled);
         report.record_control(ui, primary_id, a.rect, false);
-        let b = text_btn(ui, p, secondary, enabled);
+        let b = text_button(ui, p, secondary, enabled);
         report.record_control(ui, secondary_id, b.rect, false);
         ok = a.clicked();
         cancel = b.clicked();
@@ -234,8 +216,8 @@ fn render_pin_step(
     busy: bool, busy_msg: Option<&str>, take_focus: bool, report: &mut FrameLayoutReport,
 ) -> (bool, bool) {
     let (mut save, mut back) = (false, false);
-    let esc = m3_modal_sheet(ctx, p, id, 420.0, busy, report, |ui, _, report| {
-        ui.label(egui::RichText::new(title).size(TM).strong().color(p.on_surface));
+    let esc = modal_sheet(ctx, p, id, 420.0, busy, report, |ui, _, report| {
+        ui.label(egui::RichText::new(title).font(font_medium_for(ui, TM)).color(p.on_surface));
         ui.label(egui::RichText::new(subtitle).size(BS).color(p.on_surface_variant));
         ui.add_enabled_ui(!busy, |ui| {
             let pr = tactile_pin_field(ui, p, egui::Id::new(pin_id), pin, revealed, "Vault PIN", take_focus, pin_err);
@@ -289,8 +271,8 @@ pub(crate) fn render_add_entry_dialog(
     match step {
         DialogStep::Form => {
             let (mut cont, mut close) = (false, false);
-            let esc = m3_modal_sheet(ctx, p, "modal_add_step1", 520.0, false, report, |ui, scroll_h, report| {
-                ui.label(egui::RichText::new("Add secret").size(TM).strong().color(p.on_surface));
+            let esc = modal_sheet(ctx, p, "modal_add_step1", 520.0, false, report, |ui, scroll_h, report| {
+                ui.label(egui::RichText::new("Add secret").font(font_medium_for(ui, TM)).color(p.on_surface));
                 egui::ScrollArea::vertical().id_salt("s3_add_scroll").max_height(scroll_h).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = S1;
                     let probe = &mut state.receiver_probe_cache;
@@ -309,7 +291,7 @@ pub(crate) fn render_add_entry_dialog(
                             kind_row(ui, p, &mut f.kind, "add", f.field_errors.kind.as_deref(), report);
                             text_field(ui, p, "Tags (comma-separated)", &mut f.tags_csv, "ci, prod", "modal:add:tags", false, f.field_errors.tags.as_deref(), report);
                             lbl(ui, p, "Encrypted note (optional)");
-                            note_row(ui, p, &mut f.note, "Stored encrypted in .bin only", "modal:add:note", f.field_errors.note.as_deref(), report);
+                            note_row(ui, p, &mut f.note, "Optional private note", "modal:add:note", f.field_errors.note.as_deref(), report);
                         }
                         if let Some(ref err) = f.error { error_alert(ui, p, err); }
                     }
@@ -348,9 +330,9 @@ pub(crate) fn render_update_entry_dialog(
     match step {
         DialogStep::Form => {
             let (mut cont, mut close) = (false, false);
-            let esc = m3_modal_sheet(ctx, p, "modal_update_step1", 520.0, false, report, |ui, scroll_h, report| {
+            let esc = modal_sheet(ctx, p, "modal_update_step1", 520.0, false, report, |ui, scroll_h, report| {
                 let title = match &state.active_dialog { ActiveDialog::UpdateEntry(f) => format!("Edit {}", f.entry_name), _ => "Edit entry".into() };
-                ui.label(egui::RichText::new(title).size(TM).strong().color(p.on_surface));
+                ui.label(egui::RichText::new(title).font(font_medium_for(ui, TM)).color(p.on_surface));
                 egui::ScrollArea::vertical().id_salt("s3_edit_scroll").max_height(scroll_h).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = S1;
                     let probe = &mut state.receiver_probe_cache;
