@@ -9,11 +9,11 @@ use pin_vault_core::delivery::{DeliveryEvent, DeliveryOptions, OutputStream};
 use pin_vault_core::meta::EntryMetadata;
 use pin_vault_core::storage::ensure_vault_dir;
 use pin_vault_core::{CoreError, OuterLayer, PinBuffer, ReceiverSpec, SecretBytes};
-use pin_vault_gui::theme::{apply_theme, ThemePreference};
-use pin_vault_gui::widgets::{
-    collapsible_output_box, filled_button, filter_chip, indeterminate_bar, status_badge,
-    tactile_pin_field, tonal_button, OutputFilter, OutputLine, StatusTone,
+use pin_vault_gui::kit::primitives::{
+    collapsible_output_box, filter_chip, indeterminate_bar, primary_button, status_badge,
+    tactile_pin_field, tonal_button, BadgeTone, OutputFilter, OutputLine,
 };
+use pin_vault_gui::kit::tokens::{apply_kit_theme, ThemePreference};
 use pin_vault_gui::worker::{
     spawn_delete_entry, spawn_repin_all, spawn_reveal_entry, spawn_save_entry,
     spawn_unlock_entries, spawn_verify_pin, CapturedOutputBuffer, SaveEntryRequest,
@@ -120,14 +120,14 @@ fn m3_widgets_render_cleanly_in_light_and_dark() {
     ];
 
     for pref in [ThemePreference::Light, ThemePreference::Dark] {
-        let palette = apply_theme(&ctx, pref);
+        let palette = apply_kit_theme(&ctx, pref);
         run_frame(&ctx, |ui| {
-            assert!(filled_button(ui, &palette, "Unlock all", true).rect.height() >= 36.0);
+            assert!(primary_button(ui, &palette, "Unlock all", true).rect.height() >= 36.0);
             assert!(tonal_button(ui, &palette, "+ Add", true).rect.height() >= 36.0);
             assert!(filter_chip(ui, &palette, "All", true).rect.height() >= 28.0);
             assert!(filter_chip(ui, &palette, "ci", false).rect.height() >= 28.0);
-            assert!(status_badge(ui, &palette, "Ready", StatusTone::Success).rect.width() > 0.0);
-            assert!(status_badge(ui, &palette, "Failed", StatusTone::Error).rect.width() > 0.0);
+            assert!(status_badge(ui, &palette, "Ready", BadgeTone::Success).rect.width() > 0.0);
+            assert!(status_badge(ui, &palette, "Failed", BadgeTone::Error).rect.width() > 0.0);
             let pin_resp = tactile_pin_field(
                 ui,
                 &palette,
@@ -141,8 +141,15 @@ fn m3_widgets_render_cleanly_in_light_and_dark() {
             assert!(pin_resp.rect.width() > 0.0);
             indeterminate_bar(ui, &palette, false);
             indeterminate_bar(ui, &palette, true);
-            let copied =
-                collapsible_output_box(ui, &palette, "Output", &lines, &mut filter, &mut expanded);
+            let copied = collapsible_output_box(
+                ui,
+                &palette,
+                egui::Id::new("slice2b_output"),
+                "Output",
+                &lines,
+                &mut filter,
+                &mut expanded,
+            );
             assert!(copied.is_none());
         });
     }

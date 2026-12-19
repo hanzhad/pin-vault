@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32, Pos2};
 
-use crate::theme::ThemePalette;
+use crate::kit::tokens::Palette;
 
 /// Square pixel dimension of the primary application window icon.
 pub const APP_ICON_SIZE: usize = 64;
@@ -199,7 +199,7 @@ pub fn encode_ico_bytes() -> Vec<u8> {
 }
 
 /// Draw the Option B PIN Grid Vault brand emblem inside an `egui::Ui`.
-pub fn draw_brand_emblem(ui: &mut egui::Ui, size: f32, _palette: &ThemePalette) -> egui::Response {
+pub fn draw_brand_emblem(ui: &mut egui::Ui, size: f32, _palette: &Palette) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();

@@ -115,6 +115,39 @@ fn seed_entry(vault: &Path, name: &str, pin_str: &str) {
         .unwrap();
 }
 
+fn find_text_center(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+    fn walk(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, needle)),
+            egui::Shape::Text(t) if t.galley.text().trim() == needle => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        }
+    }
+    shapes.iter().find_map(|cs| walk(&cs.shape, needle))
+}
+
+fn run_frame_with_out(
+    ctx: &egui::Context,
+    app: &mut ManagerApp,
+    width: f32,
+    height: f32,
+    events: Vec<egui::Event>,
+    now: Instant,
+) -> (FrameLayoutReport, egui::FullOutput) {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
+        events,
+        ..Default::default()
+    };
+    let mut report = FrameLayoutReport::default();
+    let out = ctx.run(raw, |ctx| {
+        report = app.render_manager_frame(ctx, now);
+    });
+    (report, out)
+}
+
 fn run_frame(
     ctx: &egui::Context,
     app: &mut ManagerApp,
@@ -123,28 +156,15 @@ fn run_frame(
     events: Vec<egui::Event>,
     now: Instant,
 ) -> FrameLayoutReport {
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
-        events,
-        ..Default::default()
-    };
-    let mut report = FrameLayoutReport::default();
-    let _ = ctx.run(raw, |ctx| {
-        report = app.render_manager_frame(ctx, now);
-    });
-    report
+    run_frame_with_out(ctx, app, width, height, events, now).0
 }
 
 fn click_control(ctx: &egui::Context, app: &mut ManagerApp, label: &str, now: Instant) {
-    let rep = run_frame(ctx, app, 960.0, 680.0, Vec::new(), now);
-    let pos = rep
-        .interactive_rects
-        .iter()
-        .find(|(l, _)| l == label)
-        .unwrap_or_else(|| panic!("control {label} not found"))
-        .1
-        .center();
-    let events = vec![
+    let _ = run_frame_with_out(ctx, app, 960.0, 820.0, Vec::new(), now);
+    let (_, out) = run_frame_with_out(ctx, app, 960.0, 820.0, Vec::new(), now);
+    let pos = find_text_center(&out.shapes, label)
+        .unwrap_or_else(|| panic!("control {label} not found"));
+    let down = vec![
         egui::Event::PointerMoved(pos),
         egui::Event::PointerButton {
             pos,
@@ -152,6 +172,10 @@ fn click_control(ctx: &egui::Context, app: &mut ManagerApp, label: &str, now: In
             pressed: true,
             modifiers: egui::Modifiers::NONE,
         },
+    ];
+    let _ = run_frame(ctx, app, 960.0, 820.0, down, now);
+    let up = vec![
+        egui::Event::PointerMoved(pos),
         egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -159,7 +183,7 @@ fn click_control(ctx: &egui::Context, app: &mut ManagerApp, label: &str, now: In
             modifiers: egui::Modifiers::NONE,
         },
     ];
-    let _ = run_frame(ctx, app, 960.0, 680.0, events, now);
+    let _ = run_frame(ctx, app, 960.0, 820.0, up, now);
 }
 
 fn press_escape() -> Vec<egui::Event> {
@@ -188,10 +212,11 @@ fn s4_reveal_pin_async_blocks_escape_and_opens_viewed_secret() {
 
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
     let _ = run_frame(&ctx, &mut app, 960.0, 680.0, Vec::new(), now);
-    click_control(&ctx, &mut app, "modal:view_secret:Decrypt", now);
+    click_control(&ctx, &mut app, "Decrypt", now);
     assert!(app.state.is_dialog_busy());
 
     let busy_rep = run_frame(&ctx, &mut app, 960.0, 680.0, press_escape(), now);
@@ -229,10 +254,11 @@ fn s4c_delete_entry_async_blocks_escape_and_removes_entry() {
 
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
     let _ = run_frame(&ctx, &mut app, 960.0, 680.0, Vec::new(), now);
-    click_control(&ctx, &mut app, "modal:remove:Delete", now);
+    click_control(&ctx, &mut app, "Delete permanently", now);
     assert!(app.state.is_dialog_busy());
 
     let _ = run_frame(&ctx, &mut app, 960.0, 680.0, press_escape(), now);
@@ -276,10 +302,11 @@ fn s4d_repin_async_validates_min_pin_blocks_escape_and_reencrypts() {
 
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
     let _ = run_frame(&ctx, &mut app, 960.0, 680.0, Vec::new(), now);
-    click_control(&ctx, &mut app, "modal:repin:Update PIN", now);
+    click_control(&ctx, &mut app, "Update PIN", now);
     assert!(app.state.is_dialog_busy());
 
     let _ = run_frame(&ctx, &mut app, 960.0, 680.0, press_escape(), now);
@@ -308,6 +335,7 @@ fn s4_reveal_delete_repin_layout_clean_in_light_and_dark() {
     state.select_entry(Some("api-key".into()));
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
     for theme in [ThemePreference::Light, ThemePreference::Dark] {

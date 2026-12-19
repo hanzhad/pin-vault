@@ -160,7 +160,7 @@ pub struct DialogUnlockLive {
     pub statuses: Vec<(String, LogonDeliveryStatus)>,
     pub output: crate::worker::CapturedOutputBuffer,
     pub output_expanded: bool,
-    pub output_filter: crate::widgets::OutputFilter,
+    pub output_filter: crate::kit::primitives::OutputFilter,
     pub summary: Option<crate::worker::UnlockBatchResult>,
     pub target_input: String,
 }
@@ -171,7 +171,7 @@ impl Default for DialogUnlockLive {
             statuses: Vec::new(),
             output: crate::worker::CapturedOutputBuffer::new(),
             output_expanded: false,
-            output_filter: crate::widgets::OutputFilter::All,
+            output_filter: crate::kit::primitives::OutputFilter::All,
             summary: None,
             target_input: String::new(),
         }
@@ -183,7 +183,7 @@ impl DialogUnlockLive {
         self.statuses.clear();
         self.output.clear();
         self.output_expanded = false;
-        self.output_filter = crate::widgets::OutputFilter::All;
+        self.output_filter = crate::kit::primitives::OutputFilter::All;
         self.summary = None;
         self.target_input.clear();
     }
@@ -1461,7 +1461,7 @@ impl VaultUiState {
         self.unlock_live.statuses.clear();
         self.unlock_live.output.clear();
         self.unlock_live.output_expanded = false;
-        self.unlock_live.output_filter = crate::widgets::OutputFilter::All;
+        self.unlock_live.output_filter = crate::kit::primitives::OutputFilter::All;
         self.unlock_live.summary = None;
         self.dialog_worker_kind = Some(DialogWorkerKind::Unlock);
         self.dialog_busy_message = Some("Decrypting...".into());
@@ -2850,7 +2850,7 @@ pub struct LogonState {
     pub progress_message: Option<String>,
     pub delivery_statuses: Vec<(String, LogonDeliveryStatus)>,
     pub output_buffer: crate::worker::CapturedOutputBuffer,
-    pub output_filter: crate::widgets::OutputFilter,
+    pub output_filter: crate::kit::primitives::OutputFilter,
     pub output_expanded: bool,
     pub last_batch_summary: Option<String>,
 }
@@ -2862,7 +2862,7 @@ impl LogonState {
             phase, exit_code, should_close: false, async_outer: None, active_worker: None,
             progress_message: None, delivery_statuses: Vec::new(),
             output_buffer: crate::worker::CapturedOutputBuffer::new(),
-            output_filter: crate::widgets::OutputFilter::All, output_expanded: false,
+            output_filter: crate::kit::primitives::OutputFilter::All, output_expanded: false,
             last_batch_summary: None,
         }
     }
@@ -2899,7 +2899,7 @@ impl LogonState {
 
     /// Launch a non-blocking unlock worker using `DeliveryOptions::gui()`.
     pub fn start_unlock_async(&mut self, outer: std::sync::Arc<dyn OuterLayer>, ctx: Option<eframe::egui::Context>) -> bool {
-        use crate::widgets::OutputFilter;
+        use crate::kit::primitives::OutputFilter;
         use crate::worker::{spawn_unlock_entries, UnlockRequest};
         use pin_vault_core::delivery::DeliveryOptions;
         if self.is_unlocking() { return false; }

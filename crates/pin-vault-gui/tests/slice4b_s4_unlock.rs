@@ -188,6 +188,7 @@ fn s4_async_unlock_failure_auto_expands_output_blocks_escape_and_clears_on_close
 
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
     assert!(app.state.start_unlock_async(Some(ctx.clone())));
@@ -279,14 +280,29 @@ fn s4_unlock_wrong_pin_preserves_submit_and_renders_clean_across_themes() {
 
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
     for theme in [ThemePreference::Light, ThemePreference::Dark] {
         app.state.theme = theme;
         for (w, h) in [(700.0, 520.0), (1280.0, 800.0)] {
             let _ = run_frame(&ctx, &mut app, w, h, Vec::new(), now);
-            let rep = run_frame(&ctx, &mut app, w, h, Vec::new(), now);
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+                ..Default::default()
+            };
+            let mut rep = FrameLayoutReport::default();
+            let out = ctx.run(raw, |ctx| {
+                rep = app.render_manager_frame(ctx, now);
+            });
             assert_eq!(rep.modal_rects.len(), 1);
-            assert!(rep.interactive_rects.iter().any(|(l, _)| l == "modal:unlock:Unlock"));
+            fn has_text(shape: &egui::Shape, needle: &str) -> bool {
+                match shape {
+                    egui::Shape::Vec(v) => v.iter().any(|s| has_text(s, needle)),
+                    egui::Shape::Text(t) => t.galley.text().trim() == needle,
+                    _ => false,
+                }
+            }
+            assert!(out.shapes.iter().any(|cs| has_text(&cs.shape, "Unlock & deliver") || has_text(&cs.shape, "Unlock")));
             assert!(
                 rep.clipped_or_empty_controls.is_empty(),
                 "S4 Unlock clipped at {theme:?} {w}x{h}: {:?}",

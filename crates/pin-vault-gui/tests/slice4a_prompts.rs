@@ -294,6 +294,7 @@ fn click_logon(
 fn s6_prompt_pin_m3_layout_autofocus_and_cancel_exit_77() {
     for (w, h) in [(360.0, 200.0), (380.0, 210.0), (400.0, 230.0)] {
         let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
         let mut prompt = PromptPinApp::new_headless(PinPromptState::new(
             "Unlock PinVault".to_string(),
             Some(3),
@@ -343,6 +344,7 @@ fn s7_logon_async_unlock_disables_cancel_and_esc_while_running() {
     let state = LogonState::from_vault_result(Ok(vault.path().to_path_buf()), t0);
     let mut app = LogonUnlockApp::new_headless_async(state, Arc::new(gate_outer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let (w, h) = (440.0, 260.0);
 
     let mut rep = FrameLayoutReport::default();
@@ -436,6 +438,7 @@ fn s7_logon_async_failure_streams_output_auto_expands_and_continues_on_failure()
     let state = LogonState::from_vault_result(Ok(vault.path().to_path_buf()), t0);
     let mut app = LogonUnlockApp::new_headless_async(state, Arc::new(MockOuter));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let (w, h) = (440.0, 360.0);
 
     let mut rep = FrameLayoutReport::default();
@@ -509,13 +512,14 @@ fn s7_logon_async_failure_streams_output_auto_expands_and_continues_on_failure()
     );
 
     // Render error frame with expanded output box, then dismiss and verify RAM cleanup.
-    let _ = ctx.run(raw_input(w, h), |ctx| {
+    let dismiss_h = 520.0;
+    let _ = ctx.run(raw_input(w, dismiss_h), |ctx| {
         rep = app.render_logon_frame(ctx, t0);
     });
     assert_layout_clean(&rep, "S7 error with expanded output");
 
     let dismiss_pos = find_control_center(&rep, "logon:Dismiss");
-    let _ = click_logon(&ctx, &mut app, w, h, dismiss_pos, t0);
+    let _ = click_logon(&ctx, &mut app, w, dismiss_h, dismiss_pos, t0);
     assert!(app.state.should_close);
     assert!(
         app.state.output_buffer.lines().is_empty(),

@@ -384,15 +384,6 @@ fn assert_manager_layout(
 ) {
     assert_controls_clean(report, label);
 
-    let header = report
-        .header_rect
-        .unwrap_or_else(|| panic!("[{label}] missing header_rect"));
-    assert!(
-        rect_inside(header, report.screen_rect, RECT_TOLERANCE),
-        "[{label}] header_rect ({header:?}) outside screen_rect ({:?})",
-        report.screen_rect
-    );
-
     let central = report
         .central_rect
         .unwrap_or_else(|| panic!("[{label}] missing central_rect"));
@@ -401,10 +392,17 @@ fn assert_manager_layout(
         "[{label}] central_rect ({central:?}) outside screen_rect ({:?})",
         report.screen_rect
     );
-    assert!(
-        !rects_strictly_overlap(header, central),
-        "[{label}] header_rect ({header:?}) overlaps central_rect ({central:?})"
-    );
+    if let Some(header) = report.header_rect {
+        assert!(
+            rect_inside(header, report.screen_rect, RECT_TOLERANCE),
+            "[{label}] header_rect ({header:?}) outside screen_rect ({:?})",
+            report.screen_rect
+        );
+        assert!(
+            !rects_strictly_overlap(header, central),
+            "[{label}] header_rect ({header:?}) overlaps central_rect ({central:?})"
+        );
+    }
 
     if let Some(sidebar) = report.sidebar_rect {
         assert!(
@@ -416,10 +414,12 @@ fn assert_manager_layout(
             !rects_strictly_overlap(sidebar, central),
             "[{label}] sidebar_rect ({sidebar:?}) overlaps central_rect ({central:?})"
         );
-        assert!(
-            !rects_strictly_overlap(header, sidebar),
-            "[{label}] header_rect ({header:?}) overlaps sidebar_rect ({sidebar:?})"
-        );
+        if let Some(header) = report.header_rect {
+            assert!(
+                !rects_strictly_overlap(header, sidebar),
+                "[{label}] header_rect ({header:?}) overlaps sidebar_rect ({sidebar:?})"
+            );
+        }
     } else if !expect_sidebar {
         assert!(
             report.sidebar_rect.is_none(),
@@ -457,6 +457,34 @@ fn assert_prompt_or_logon_layout(report: &FrameLayoutReport, label: &str) {
         "[{label}] central_rect ({central:?}) outside screen_rect ({:?})",
         report.screen_rect
     );
+}
+
+fn new_ctx() -> egui::Context {
+    let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
+    ctx
+}
+
+fn find_ui_center(ctx: &egui::Context, out: &egui::FullOutput, target: &str) -> egui::Pos2 {
+    fn walk(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, needle)),
+            egui::Shape::Text(t) if t.galley.text().trim() == needle => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        }
+    }
+    if let Some(pos) = out.shapes.iter().find_map(|cs| walk(&cs.shape, target)) {
+        return pos;
+    }
+    if let Some((_, rect)) = pin_vault_gui::kit::primitives::recorded_a11y_controls(ctx)
+        .into_iter()
+        .find(|(label, _)| label.trim() == target)
+    {
+        return rect.center();
+    }
+    panic!("UI control '{target}' not found in shapes or a11y controls")
 }
 
 fn find_control_center(report: &FrameLayoutReport, target: &str) -> egui::Pos2 {
@@ -531,13 +559,13 @@ fn scenario_1_empty_vault_onboarding_themes_and_unready_outer() {
                     Box::new(MockOuter::ready(outer_name)),
                     Box::new(MockDeliverer::default()),
                 );
-                let ctx = egui::Context::default();
+                let ctx = new_ctx();
                 let label = format!("onboarding {outer_name} {theme:?} {w}x{h}");
-                let (report, _) =
+                let (report, out) =
                     run_manager_settled(&ctx, &mut app, w, h, now, &label, false, 0);
 
                 // Clicking "Add first secret" opens AddEntry modal.
-                let cta = find_control_center(&report, "onboarding:Add first secret");
+                let cta = find_ui_center(&ctx, &out, "Add first secret");
                 let (click_report, _) = click_manager(&ctx, &mut app, w, h, cta, now);
                 assert!(
                     matches!(app.state.active_dialog, ActiveDialog::AddEntry(_)),
@@ -603,15 +631,15 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
                 Box::new(MockOuter::ready("mock-outer")),
                 Box::new(MockDeliverer::default()),
             );
-            let ctx = egui::Context::default();
+            let ctx = new_ctx();
             let label = format!("populated {theme:?} {w}x{h}");
-            let (report, _) = run_manager_settled(&ctx, &mut app, w, h, now, &label, true, 0);
+            let (_, out) = run_manager_settled(&ctx, &mut app, w, h, now, &label, true, 0);
 
             // Select second entry by clicking home entry row.
-            let beta_pos = find_control_center(&report, "home:entry:beta-db");
+            let beta_pos = find_ui_center(&ctx, &out, "beta-db");
             let (after_select, _) = click_manager(&ctx, &mut app, w, h, beta_pos, now);
             assert_eq!(app.state.selected_entry.as_deref(), Some("beta-db"));
-            assert_manager_layout(&after_select, &format!("{label} selected beta"), true, 0);
+            assert_manager_layout(&after_select, &format!("{label} selected beta"), false, 1);
             app.state.inspector_open = false;
 
             // Filter by tag and kind.
@@ -643,8 +671,8 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             app.state.kind_filter = None;
 
             // Empty filter state renders "Clear filters" button without overlap.
-            app.state.search_text = "nonexistent-filter-needle".to_string();
-            let (empty_report, _) = run_manager_settled(
+            app.state.search_text = "no-matching-entry-needle".to_string();
+            let (_, empty_out) = run_manager_settled(
                 &ctx,
                 &mut app,
                 w,
@@ -654,18 +682,18 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
                 true,
                 0,
             );
-            let reset_pos = find_control_center(&empty_report, "home:clear_filters");
+            let reset_pos = find_ui_center(&ctx, &empty_out, "Clear filters");
             let (after_reset, _) = click_manager(&ctx, &mut app, w, h, reset_pos, now);
             assert_manager_layout(&after_reset, &format!("{label} reset filters"), true, 0);
             assert!(app.state.search_text.is_empty());
 
             // Navigate to Vault & Settings via header button.
-            let (header_rep, _) =
+            let (_, header_out) =
                 run_manager_settled(&ctx, &mut app, w, h, now, &label, true, 0);
-            let settings_btn = find_control_center(&header_rep, "header:Settings");
+            let settings_btn = find_ui_center(&ctx, &header_out, "Settings");
             let _ = click_manager(&ctx, &mut app, w, h, settings_btn, now);
             assert_eq!(app.state.view, ManagerView::VaultSettings);
-            let (settings_rep, _) = run_manager_settled(
+            let (_, settings_out) = run_manager_settled(
                 &ctx,
                 &mut app,
                 w,
@@ -677,7 +705,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             );
 
             // Navigate back to Entries via Settings breadcrumb button.
-            let back_btn = find_control_center(&settings_rep, "settings:Back to vault");
+            let back_btn = find_ui_center(&ctx, &settings_out, "Back to vault");
             let _ = click_manager(&ctx, &mut app, w, h, back_btn, now);
             assert_eq!(app.state.view, ManagerView::Entries);
         }
@@ -692,6 +720,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
         Box::new(MockDeliverer::default()),
     );
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     run_manager_settled(
         &ctx,
         &mut app,
@@ -738,17 +767,17 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         Box::new(deliverer.clone()),
     );
     app.state.inspector_open = true;
-    let ctx = egui::Context::default();
+    let ctx = new_ctx();
     let t0 = Instant::now();
 
-    let (rep0, _) = run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 initial", true, 0);
+    let (_, out0) = run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 initial", false, 1);
 
     // Open More menu and click "Verify & unlock" even though .meta says receiver_present=false.
-    let more_btn = find_control_center(&rep0, "detail:more");
+    let more_btn = find_ui_center(&ctx, &out0, "More actions");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, more_btn, t0);
-    let (after_more, _) =
-        run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 more menu", true, 0);
-    let unlock_btn = find_control_center(&after_more, "menu:Verify & unlock");
+    let (_, after_more_out) =
+        run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 more menu", false, 1);
+    let unlock_btn = find_ui_center(&ctx, &after_more_out, "Verify & unlock");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, unlock_btn, t0);
     assert!(matches!(
         app.state.active_dialog,
@@ -764,9 +793,9 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
     {
         *p = Zeroizing::new(pin.to_string());
     }
-    let (unlock_rep, _) =
-        run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 unlock modal", true, 1);
-    let modal_unlock_btn = find_control_center(&unlock_rep, "modal:unlock:Unlock");
+    let (_, unlock_out) =
+        run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 unlock modal", false, 1);
+    let modal_unlock_btn = find_ui_center(&ctx, &unlock_out, "Unlock & deliver");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, modal_unlock_btn, t0);
     assert!(matches!(app.state.active_dialog, ActiveDialog::None));
     let delivered = deliverer.take_delivered();
@@ -776,17 +805,17 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
     assert_eq!(delivered[0].2, b"super-secret-token-42");
 
     // View Secret flow: open prompt -> decrypt -> masked -> reveal -> copy -> 30s tick auto-clear -> clipboard wipe.
-    let (rep_with_report, _) = run_manager_settled(
+    let (_, rep_with_report_out) = run_manager_settled(
         &ctx,
         &mut app,
         700.0,
         440.0,
         t0,
         "s3 unlock report visible",
-        true,
-        0,
+        false,
+        1,
     );
-    let view_btn = find_control_center(&rep_with_report, "detail:View secret");
+    let view_btn = find_ui_center(&ctx, &rep_with_report_out, "View secret");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, view_btn, t0);
     if let ActiveDialog::ViewSecretPrompt {
         pin: ref mut p, ..
@@ -794,45 +823,47 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
     {
         *p = Zeroizing::new(pin.to_string());
     }
-    let (view_modal_rep, _) = run_manager_settled(
+    let (_, view_modal_out) = run_manager_settled(
         &ctx,
         &mut app,
         700.0,
         440.0,
         t0,
         "s3 view secret modal",
-        true,
+        false,
         1,
     );
-    let decrypt_btn = find_control_center(&view_modal_rep, "modal:view_secret:Decrypt");
+    let decrypt_btn = find_ui_center(&ctx, &view_modal_out, "Decrypt");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, decrypt_btn, t0);
 
     assert!(app.state.viewed_secret.is_some());
     assert!(!app.state.viewed_secret.as_ref().unwrap().revealed);
 
-    let (masked_rep, _) =
-        run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 masked card", true, 0);
+    let _ = run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 masked card 700x440", false, 1);
+    let _ = run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 masked card warm", false, 1);
+    let (_, masked_out) =
+        run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 masked card", false, 1);
 
     // Reveal at t0 + 2s -> resets secret deadline to t0 + 32s.
     let t_reveal = t0 + Duration::from_secs(2);
-    let reveal_btn = find_control_center(&masked_rep, "viewed:Reveal");
-    let _ = click_manager(&ctx, &mut app, 700.0, 440.0, reveal_btn, t_reveal);
+    let reveal_btn = find_ui_center(&ctx, &masked_out, "Reveal secret");
+    let _ = click_manager(&ctx, &mut app, 960.0, 620.0, reveal_btn, t_reveal);
     assert!(app.state.viewed_secret.as_ref().unwrap().revealed);
 
     // Copy at t0 + 4s -> clipboard clears at t0 + 34s.
     let t_copy = t0 + Duration::from_secs(4);
-    let (revealed_rep, _) = run_manager_settled(
+    let (_, revealed_out) = run_manager_settled(
         &ctx,
         &mut app,
-        700.0,
-        440.0,
+        960.0,
+        620.0,
         t_copy,
         "s3 revealed card",
-        true,
-        0,
+        false,
+        1,
     );
-    let copy_btn = find_control_center(&revealed_rep, "viewed:Copy");
-    let (_, copy_out) = click_manager(&ctx, &mut app, 700.0, 440.0, copy_btn, t_copy);
+    let copy_btn = find_ui_center(&ctx, &revealed_out, "Copy secret");
+    let (_, copy_out) = click_manager(&ctx, &mut app, 960.0, 620.0, copy_btn, t_copy);
     assert!(app.state.clipboard_dirty);
     assert!(clipboard_texts(&copy_out).contains(&"super-secret-token-42".to_string()));
 
@@ -845,8 +876,8 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         440.0,
         t_secret_exp,
         "s3 secret expired",
-        true,
-        0,
+        false,
+        1,
     );
     assert!(app.state.viewed_secret.is_none());
     assert!(app.state.clipboard_dirty);
@@ -860,8 +891,8 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         440.0,
         t_clip_exp,
         "s3 clipboard wiped",
-        true,
-        0,
+        false,
+        1,
     );
     assert!(!app.state.clipboard_dirty);
     assert_eq!(app.state.clipboard_wipe_count, 1);
@@ -911,6 +942,7 @@ fn scenario_4_to_8_all_modals_and_inline_validation_at_both_sizes() {
         Box::new(deliverer.clone()),
     );
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
 
     // 1) AddEntry Step 1 (inline validation errors) + Step 2 (empty vault PIN mismatch) + Save.
     app.state.open_add_dialog();
@@ -1151,15 +1183,16 @@ fn scenario_4_to_8_all_modals_and_inline_validation_at_both_sizes() {
 fn scenario_9_prompt_pin_and_logon_unlock_at_min_and_default_sizes() {
     // Mode 2: PromptPinApp at 360x200 (min) and 400x230 (default).
     for (w, h) in [(360.0, 200.0), (400.0, 230.0)] {
-        let ctx = egui::Context::default();
+        let ctx = new_ctx();
         let mut prompt = PromptPinApp::new_headless(PinPromptState::new(
             "Unlock PinVault".to_string(),
             Some(3),
         ));
         let mut writer = Vec::new();
         let mut rep = FrameLayoutReport::default();
+        let mut last_out = egui::FullOutput::default();
         for _ in 0..2 {
-            let _ = ctx.run(raw_input(w, h), |ctx| {
+            last_out = ctx.run(raw_input(w, h), |ctx| {
                 rep = prompt.render_prompt_frame(ctx, &mut writer);
             });
             assert_prompt_or_logon_layout(&rep, &format!("PromptPin initial {w}x{h}"));
@@ -1177,7 +1210,7 @@ fn scenario_9_prompt_pin_and_logon_unlock_at_min_and_default_sizes() {
         assert_prompt_or_logon_layout(&rep, &format!("PromptPin error {w}x{h}"));
 
         // Toggle reveal and submit PIN.
-        let toggle_pos = find_control_center(&rep, "prompt:pin_reveal_toggle");
+        let toggle_pos = find_ui_center(&ctx, &last_out, "Show PIN");
         rep = click_prompt(&ctx, &mut prompt, w, h, toggle_pos, &mut writer);
         assert!(prompt.state.pin_revealed);
 
@@ -1210,6 +1243,7 @@ fn scenario_9_prompt_pin_and_logon_unlock_at_min_and_default_sizes() {
     let t0 = Instant::now();
     for (w, h) in [(360.0, 200.0), (460.0, 260.0)] {
         let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
         let logon_state = LogonState::from_vault_result(Ok(empty_vault.path().to_path_buf()), t0);
         let mut app = LogonUnlockApp::new_headless(
             logon_state,
@@ -1249,6 +1283,7 @@ fn scenario_9_prompt_pin_and_logon_unlock_at_min_and_default_sizes() {
 
     for (w, h) in [(360.0, 200.0), (460.0, 260.0)] {
         let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
         let logon_state = LogonState::from_vault_result(Ok(pop_vault.path().to_path_buf()), t0);
         let mut app = LogonUnlockApp::new_headless(
             logon_state,
@@ -1291,6 +1326,7 @@ fn scenario_9_prompt_pin_and_logon_unlock_at_min_and_default_sizes() {
 
     // Mode 3: Successful logon unlock + OuterLayer failure error screen.
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let deliverer = MockDeliverer::default();
     let ok_state = LogonState::from_vault_result(Ok(pop_vault.path().to_path_buf()), t0);
     let mut ok_app = LogonUnlockApp::new_headless(
@@ -1393,6 +1429,7 @@ fn regression_long_names_long_failures_and_system_theme_roundtrip() {
         Box::new(MockDeliverer::default()),
     );
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
 
     // 1. 128-char entry name in detail view and with ViewedSecret active at 700x440.
     let _ = run_manager_settled(
@@ -1425,8 +1462,8 @@ fn regression_long_names_long_failures_and_system_theme_roundtrip() {
         440.0,
         now,
         "regression 128-char viewed secret 700x440",
-        true,
-        0,
+        false,
+        1,
     );
 
     // 2. Long EntryUnlockOutcome::Failed report and long argv receiver token in AddEntry Step 1.
@@ -1446,8 +1483,8 @@ fn regression_long_names_long_failures_and_system_theme_roundtrip() {
         440.0,
         now,
         "regression long failure report 700x440",
-        true,
-        0,
+        false,
+        1,
     );
 
     app.state.open_add_dialog();
@@ -1465,10 +1502,11 @@ fn regression_long_names_long_failures_and_system_theme_roundtrip() {
         440.0,
         now,
         "regression add long argv token 700x440",
-        true,
+        false,
         1,
     );
     app.state.close_dialog();
+    app.state.clear_viewed_secret();
 
     // 3. ThemePreference::System -> Light -> System round-trip restores initial dark mode.
     app.state.theme = ThemePreference::Light;

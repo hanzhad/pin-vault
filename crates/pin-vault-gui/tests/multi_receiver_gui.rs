@@ -274,6 +274,7 @@ fn multi_receiver_headless_render_and_receiver_tag_filtering() {
     let now = Instant::now();
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(NoopDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     for theme in THEMES {
         app.state.theme = theme;
         for (w, h) in MANAGER_SIZES {
