@@ -193,9 +193,7 @@ fn sample_entry() -> VaultEntryInfo {
 }
 
 fn fixture_vault_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join("pin-vault-settings-snapshot");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    PathBuf::from("/var/folders/vault/production/workstation/ui/pin-vault-settings-snapshot")
 }
 
 fn ready_outer_status() -> OuterLayerStatus {

@@ -28,7 +28,7 @@ pub fn render_vault_settings_panel(
 ) {
     let frame = egui::Frame::NONE
         .fill(p.surface)
-        .inner_margin(Margin::same(SPACE_LG as i8));
+        .inner_margin(Margin::symmetric(SPACE_LG as i8, SPACE_MD as i8));
     egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
         render_vault_settings(ui, state, p, outer_status, now, dialog_focus_armed);
     });
@@ -61,16 +61,16 @@ pub fn render_vault_settings(
                     ui.set_max_width(col_w);
 
                     render_header(ui, state, p);
-                    ui.add_space(SPACE_MD);
+                    ui.add_space(SPACE_SM);
 
                     render_vault_location_group(ui, state, p, outer_status);
-                    ui.add_space(SPACE_MD);
+                    ui.add_space(SPACE_SM);
 
                     render_security_pin_group(ui, state, p, now, dialog_focus_armed);
-                    ui.add_space(SPACE_MD);
+                    ui.add_space(SPACE_SM);
 
                     render_preferences_updates_group(ui, state, p);
-                    ui.add_space(SPACE_MD);
+                    ui.add_space(SPACE_SM);
 
                     ui.add(
                         egui::Label::new(
@@ -143,7 +143,7 @@ fn render_vault_location_group(
         let path_text = state.vault_dir.display().to_string();
         let _ = value_box(ui, p, &path_text, true, &[]);
 
-        ui.add_space(SPACE_MD);
+        ui.add_space(SPACE_SM);
 
         let row_w = ui.available_width();
         ui.horizontal(|ui| {
@@ -233,17 +233,17 @@ fn render_security_pin_group(
             });
         });
 
-        ui.add_space(SPACE_MD);
+        ui.add_space(SPACE_SM);
 
         let total_secs = SECRET_AUTO_CLEAR_DURATION.as_secs();
         if let Some(ref view) = state.viewed_secret {
             let rem = view.remaining_secs(now);
             countdown_bar(ui, p, rem, total_secs, "Decrypted secret in memory");
-            ui.add_space(SPACE_SM);
+            ui.add_space(SPACE_XS);
         }
         if let Some(clip_rem) = state.clipboard_remaining_secs(now) {
             countdown_bar(ui, p, clip_rem, total_secs, "Clipboard auto-clear");
-            ui.add_space(SPACE_SM);
+            ui.add_space(SPACE_XS);
         }
 
         let active_hygiene = state.viewed_secret.is_some() || state.clipboard_dirty;
@@ -301,7 +301,7 @@ fn render_preferences_updates_group(
             }
         });
 
-        ui.add_space(SPACE_MD);
+        ui.add_space(SPACE_SM);
 
         ui.horizontal(|ui| {
             ui.label(
