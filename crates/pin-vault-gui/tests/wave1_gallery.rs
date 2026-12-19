@@ -138,7 +138,8 @@ fn render_gallery_ui(
                 .corner_radius(egui::CornerRadius::same(12))
                 .inner_margin(egui::Margin::symmetric(12, 6))
                 .show(ui, |ui| {
-                    let glyph_specs: [(&str, fn(&egui::Painter, egui::Pos2, Color32)); 16] = [
+                    type GlyphPainter = fn(&egui::Painter, egui::Pos2, Color32);
+                    let glyph_specs: [(&str, GlyphPainter); 16] = [
                         ("gear", |pt, c, col| paint_gear_icon(pt, c, 20.0, col)),
                         ("search", |pt, c, col| paint_search_icon(pt, c, 20.0, col)),
                         ("eye", |pt, c, col| paint_eye_icon(pt, c, 20.0, false, col)),
