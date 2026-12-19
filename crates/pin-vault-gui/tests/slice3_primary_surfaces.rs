@@ -650,11 +650,12 @@ fn s2a_inspector_multi_receiver_and_secret_only_actions() {
         assert!(!text.contains(forbidden), "forbidden '{forbidden}' in S2a:\n{text}");
     }
 
-    // Secret-only entry hides Unlock & deliver from header and shows Verify & unlock in More menu.
+    // Secret-only entry hides Unlock & deliver and promotes Verify & unlock to the action row.
     app.state.select_entry(Some("recovery-key".to_string()));
     let (sec_rep, sec_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
     assert!(sec_rep.clipped_or_empty_controls.is_empty());
     assert!(has_ui(&ctx, &sec_out, "View secret"));
+    assert!(has_ui(&ctx, &sec_out, "Verify & unlock"));
     assert!(has_ui(&ctx, &sec_out, "More actions"));
     assert!(!has_ui(&ctx, &sec_out, "Unlock & deliver"));
     let sec_text = rendered_text(&ctx, &sec_out);
@@ -663,11 +664,10 @@ fn s2a_inspector_multi_receiver_and_secret_only_actions() {
         "missing secret-only caption:\n{sec_text}"
     );
 
-    // Clicking More opens overflow menu with Verify & unlock.
+    // Clicking More opens overflow menu with Edit and Delete.
     let more_pos = find_ui(&ctx, &sec_out, "More actions");
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, more_pos, now);
     let (_, after_more) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
-    assert!(has_ui(&ctx, &after_more, "Verify & unlock"));
     assert!(has_ui(&ctx, &after_more, "Edit"));
     assert!(has_ui(&ctx, &after_more, "Delete"));
 }

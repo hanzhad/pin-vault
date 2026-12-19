@@ -772,12 +772,8 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
 
     let (_, out0) = run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 initial", false, 1);
 
-    // Open More menu and click "Verify & unlock" even though .meta says receiver_present=false.
-    let more_btn = find_ui_center(&ctx, &out0, "More actions");
-    let _ = click_manager(&ctx, &mut app, 700.0, 440.0, more_btn, t0);
-    let (_, after_more_out) =
-        run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 more menu", false, 1);
-    let unlock_btn = find_ui_center(&ctx, &after_more_out, "Verify & unlock");
+    // Click "Verify & unlock" directly in the action row even though .meta says receiver_present=false.
+    let unlock_btn = find_ui_center(&ctx, &out0, "Verify & unlock");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, unlock_btn, t0);
     assert!(matches!(
         app.state.active_dialog,

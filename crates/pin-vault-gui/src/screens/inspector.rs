@@ -154,12 +154,16 @@ fn render_action_row(
                 state.open_view_secret_prompt();
                 *dialog_focus_armed = true;
             }
-            if info.receiver_present.is_none()
-                && secondary_button_with_icon(ui, p, Icon::Unlock, "Unlock & deliver", true)
-                    .clicked()
-            {
-                state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
-                *dialog_focus_armed = true;
+            let secondary_unlock = match info.receiver_present {
+                None => Some((Icon::Unlock, "Unlock & deliver")),
+                Some(false) => Some((Icon::Shield, "Verify & unlock")),
+                Some(true) => None,
+            };
+            if let Some((icon, label)) = secondary_unlock {
+                if secondary_button_with_icon(ui, p, icon, label, true).clicked() {
+                    state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
+                    *dialog_focus_armed = true;
+                }
             }
         }
 
@@ -177,14 +181,6 @@ fn render_action_row(
                 ui.set_min_width(176.0);
                 if ghost_button_with_icon(ui, p, Icon::Edit, "Edit", true).clicked() {
                     state.open_update_dialog();
-                    *dialog_focus_armed = true;
-                    ui.memory_mut(|mem| mem.close_popup());
-                }
-                if info.receiver_present == Some(false)
-                    && ghost_button_with_icon(ui, p, Icon::Shield, "Verify & unlock", true)
-                        .clicked()
-                {
-                    state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
                     *dialog_focus_armed = true;
                     ui.memory_mut(|mem| mem.close_popup());
                 }
