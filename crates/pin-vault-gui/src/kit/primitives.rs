@@ -7,6 +7,7 @@ use eframe::egui::{
     Rect, Response, RichText, Sense, Stroke, Vec2, WidgetInfo, WidgetType,
 };
 use pin_vault_core::delivery::OutputStream;
+use zeroize::Zeroizing;
 
 use crate::kit::icons::{paint_icon, Icon};
 use crate::kit::tokens::{
@@ -16,7 +17,21 @@ use crate::kit::tokens::{
     RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
 };
 
-pub use crate::widgets::{OutputFilter, OutputLine};
+/// Single captured receiver output line held in RAM only.
+#[derive(Debug, Clone)]
+pub struct OutputLine {
+    pub label: String,
+    pub stream: OutputStream,
+    pub text: Zeroizing<String>,
+}
+
+/// Filter selection for `collapsible_output_box`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputFilter {
+    All,
+    Failed,
+    Label(String),
+}
 
 /// Button hierarchy variants matching DESIGN.md control hierarchy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +216,38 @@ pub fn danger_tonal_button(ui: &mut egui::Ui, p: &Palette, label: &str, enabled:
     styled_button(ui, p, ButtonVariant::DangerTonal, None, label, enabled)
 }
 
+#[cfg(feature = "test-seams")]
+#[derive(Clone, Default)]
+struct RecordedA11yControls {
+    pass: u64,
+    items: Vec<(String, Rect)>,
+}
+
+#[cfg(feature = "test-seams")]
+fn record_a11y_control(ctx: &egui::Context, label: &str, rect: Rect) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let id = Id::new("pin_vault_kit_a11y_controls");
+        let mut entry = d.get_temp::<RecordedA11yControls>(id).unwrap_or_default();
+        if entry.pass != pass {
+            entry.pass = pass;
+            entry.items.clear();
+        }
+        entry.items.push((label.to_owned(), rect));
+        d.insert_temp(id, entry);
+    });
+}
+
+/// Return accessible icon-button controls `(label, rect)` recorded on the latest frame.
+#[cfg(feature = "test-seams")]
+pub fn recorded_a11y_controls(ctx: &egui::Context) -> Vec<(String, Rect)> {
+    ctx.data(|d| {
+        d.get_temp::<RecordedA11yControls>(Id::new("pin_vault_kit_a11y_controls"))
+            .map(|e| e.items)
+            .unwrap_or_default()
+    })
+}
+
 /// Accessible square vector icon button (`32x32`, zero text dingbats).
 pub fn icon_button(
     ui: &mut egui::Ui,
@@ -216,6 +263,8 @@ pub fn icon_button(
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_BTN_SIZE), sense);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, accessible_label));
+    #[cfg(feature = "test-seams")]
+    record_a11y_control(ui.ctx(), accessible_label, rect);
 
     if ui.is_rect_visible(rect) {
         let radius = CornerRadius::same(RADIUS_DEFAULT);
@@ -453,11 +502,20 @@ pub fn modal_sheet<R>(
     let clamped_w = max_width
         .clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH)
         .min((screen.width() - 32.0).max(280.0));
-    let max_body_h = (screen.height() - 140.0).max(160.0);
+    let body_h_id = id.with("content_h");
+    let sheet_h_id = id.with("sheet_h");
+    let est_sheet_h = ctx
+        .data(|d| d.get_temp::<f32>(sheet_h_id))
+        .unwrap_or(screen.height() - 32.0)
+        .min(screen.height() - 32.0);
+    let sheet_pos = Pos2::new(
+        (screen.center().x - clamped_w * 0.5).max(screen.min.x + 16.0),
+        (screen.center().y - est_sheet_h * 0.5).max(screen.min.y + 16.0),
+    );
 
     let area_resp = egui::Area::new(id.with("sheet"))
         .order(Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .fixed_pos(sheet_pos)
         .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
@@ -469,6 +527,7 @@ pub fn modal_sheet<R>(
                 .show(ui, |ui| {
                     ui.set_width(clamped_w - SPACE_LG * 2.0);
                     ui.set_max_width(clamped_w - SPACE_LG * 2.0);
+                    let sheet_top = ui.cursor().top();
 
                     // Mandatory ModalSheet header: title + subtitle + accessible vector Close button.
                     ui.horizontal(|ui| {
@@ -501,15 +560,32 @@ pub fn modal_sheet<R>(
 
                     ui.add_space(SPACE_MD);
 
-                    egui::ScrollArea::vertical()
+                    let header_h = (ui.cursor().top() - sheet_top).max(0.0);
+                    let max_body_h =
+                        (screen.max.y - sheet_pos.y - header_h - SPACE_LG * 2.0 - 16.0).max(96.0);
+                    let prev_content_h = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<f32>(body_h_id))
+                        .unwrap_or(max_body_h);
+                    let min_h = prev_content_h.min(max_body_h).max(64.0);
+
+                    let scroll_out = egui::ScrollArea::vertical()
                         .id_salt(id.with("scroll"))
+                        .min_scrolled_height(min_h)
                         .max_height(max_body_h)
                         .auto_shrink([false, true])
-                        .show(ui, |ui| add_contents(ui))
-                        .inner
+                        .show(ui, |ui| add_contents(ui));
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(body_h_id, scroll_out.content_size.y);
+                    });
+                    scroll_out.inner
                 })
                 .inner
         });
+
+    ctx.data_mut(|d| {
+        d.insert_temp(sheet_h_id, area_resp.response.rect.height());
+    });
 
     ModalSheetOutcome {
         inner: area_resp.inner,
@@ -846,7 +922,11 @@ pub fn text_field(
 
 /// Purge stored `TextEditState` undo buffers and stop active text input in `egui`.
 pub fn clear_sensitive_memory(ctx: &egui::Context) {
-    crate::widgets::clear_egui_sensitive_memory(ctx);
+    ctx.memory_mut(|mem| {
+        mem.data
+            .remove_by_type::<egui::widgets::text_edit::TextEditState>();
+        mem.stop_text_input();
+    });
 }
 
 fn render_sensitive_edit(

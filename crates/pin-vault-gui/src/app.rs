@@ -5,15 +5,19 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use pin_vault_core::{DefaultOuterLayer, ExitCode, OuterLayer};
 
-use crate::dialogs_ui::render_active_dialog;
-use crate::manager_ui::render_manager_view;
-use crate::prompts_ui::{render_logon_unlock_ui, render_prompt_pin_ui};
+use crate::errors::probe_outer_layer_status;
+pub use crate::kit::primitives::clear_sensitive_memory as clear_egui_sensitive_memory;
+use crate::kit::tokens::{apply_kit_theme, ensure_fonts_installed};
+use crate::screens::home::{render_home_screen, render_status_snackbar, HomeListState};
+use crate::screens::inspector::render_entry_inspector;
+use crate::screens::modals_entry::render_entry_modals;
+use crate::screens::modals_unlock::render_unlock_or_view_modal;
+use crate::screens::prompts::{render_logon_unlock_ui, render_prompt_pin_ui};
+use crate::screens::settings::render_vault_settings_panel;
 use crate::state::{
-    CoreSecretDeliverer, LogonState, PinPromptState, ReceiverPreset, SecretDeliverer,
+    ActiveDialog, CoreSecretDeliverer, LogonState, ManagerView, PinPromptState, SecretDeliverer,
     ThemePreference, VaultUiState,
 };
-use crate::theme::{apply_theme, configure_system_fonts};
-pub use crate::widgets::clear_egui_sensitive_memory;
 
 const RECT_TOLERANCE: f32 = 0.5;
 
@@ -157,7 +161,7 @@ pub struct ManagerApp {
     closing_after_wipe: bool,
     echo_clipboard_wipe: bool,
     dialog_focus_armed: bool,
-    receiver_preset: ReceiverPreset,
+    home_state: HomeListState,
 }
 
 impl ManagerApp {
@@ -167,7 +171,7 @@ impl ManagerApp {
         mut state: VaultUiState,
         exit_code: Arc<Mutex<i32>>,
     ) -> Self {
-        configure_system_fonts(&cc.egui_ctx);
+        ensure_fonts_installed(&cc.egui_ctx);
         state.start_background_update_check();
         state.set_async_outer(Arc::new(DefaultOuterLayer));
         Self {
@@ -179,7 +183,7 @@ impl ManagerApp {
             closing_after_wipe: false,
             echo_clipboard_wipe: false,
             dialog_focus_armed: false,
-            receiver_preset: ReceiverPreset::CustomPath,
+            home_state: HomeListState::new(),
         }
     }
 
@@ -198,7 +202,7 @@ impl ManagerApp {
             closing_after_wipe: false,
             echo_clipboard_wipe: false,
             dialog_focus_armed: false,
-            receiver_preset: ReceiverPreset::CustomPath,
+            home_state: HomeListState::new(),
         }
     }
 
@@ -244,29 +248,90 @@ impl ManagerApp {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
 
-        let palette = apply_theme(ctx, self.state.theme);
+        let palette = apply_kit_theme(ctx, self.state.theme);
+        let outer_status = probe_outer_layer_status(&*self.outer);
 
-        render_manager_view(
-            ctx,
-            &mut self.state,
-            &palette,
-            &*self.outer,
-            now,
-            &mut self.dialog_focus_armed,
-            &mut report,
-        );
+        if matches!(self.state.active_dialog, ActiveDialog::None)
+            && self.state.view == ManagerView::VaultSettings
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.state.view = ManagerView::Entries;
+        }
 
-        render_active_dialog(
-            ctx,
-            &mut self.state,
-            &palette,
-            &*self.outer,
-            &*self.deliverer,
-            now,
-            &mut self.dialog_focus_armed,
-            &mut self.receiver_preset,
-            &mut report,
-        );
+        let screen = ctx.screen_rect();
+        match self.state.view {
+            ManagerView::VaultSettings => {
+                render_vault_settings_panel(
+                    ctx,
+                    &mut self.state,
+                    &palette,
+                    &outer_status,
+                    now,
+                    &mut self.dialog_focus_armed,
+                );
+                render_status_snackbar(ctx, &mut self.state, &palette);
+                report.central_rect = Some(screen);
+                report.record_panel("settings_central", screen);
+            }
+            ManagerView::Entries => {
+                render_home_screen(
+                    ctx,
+                    &mut self.state,
+                    &mut self.home_state,
+                    &palette,
+                    &outer_status,
+                    &mut self.dialog_focus_armed,
+                );
+                let header_h = 56.0_f32.min(screen.height());
+                let header_rect = egui::Rect::from_min_size(
+                    screen.min,
+                    egui::vec2(screen.width(), header_h),
+                );
+                let central_rect = egui::Rect::from_min_max(
+                    egui::pos2(screen.min.x, (screen.min.y + header_h).min(screen.max.y)),
+                    screen.max,
+                );
+                report.header_rect = Some(header_rect);
+                report.central_rect = Some(central_rect);
+                report.record_panel("manager_header", header_rect);
+                report.record_panel("manager_central", central_rect);
+            }
+        }
+
+        if !matches!(self.state.active_dialog, ActiveDialog::None) {
+            let handled = render_entry_modals(
+                ctx,
+                &mut self.state,
+                &palette,
+                &*self.outer,
+                &mut self.dialog_focus_armed,
+            );
+            if !handled {
+                let take_focus = std::mem::take(&mut self.dialog_focus_armed);
+                render_unlock_or_view_modal(
+                    ctx,
+                    &mut self.state,
+                    &palette,
+                    &*self.outer,
+                    &*self.deliverer,
+                    now,
+                    take_focus,
+                    &mut self.dialog_focus_armed,
+                );
+            }
+            report.record_modal("active_dialog", screen);
+        } else if self.state.view == ManagerView::Entries {
+            let inspector = render_entry_inspector(
+                ctx,
+                &mut self.state,
+                &palette,
+                now,
+                &mut self.dialog_focus_armed,
+            );
+            if let Some(rect) = inspector.rect {
+                report.record_modal("entry_inspector", rect);
+            }
+        }
 
         if self.state.take_clipboard_wipe_request() {
             ctx.copy_text(String::new());
@@ -309,7 +374,7 @@ impl PromptPinApp {
         state: PinPromptState,
         exit_code: Arc<Mutex<i32>>,
     ) -> Self {
-        configure_system_fonts(&cc.egui_ctx);
+        ensure_fonts_installed(&cc.egui_ctx);
         Self {
             state,
             egui_ctx: Some(cc.egui_ctx.clone()),
@@ -348,7 +413,7 @@ impl PromptPinApp {
             *self.exit_code.lock().unwrap() = self.state.exit_code;
         }
 
-        let palette = apply_theme(ctx, ThemePreference::System);
+        let palette = apply_kit_theme(ctx, ThemePreference::System);
         render_prompt_pin_ui(
             ctx,
             &mut self.state,
@@ -400,7 +465,7 @@ impl LogonUnlockApp {
         mut state: LogonState,
         exit_code: Arc<Mutex<i32>>,
     ) -> Self {
-        configure_system_fonts(&cc.egui_ctx);
+        ensure_fonts_installed(&cc.egui_ctx);
         state.set_async_outer(Arc::new(DefaultOuterLayer));
         Self {
             state,
@@ -462,7 +527,7 @@ impl LogonUnlockApp {
             }
         }
 
-        let palette = apply_theme(ctx, ThemePreference::System);
+        let palette = apply_kit_theme(ctx, ThemePreference::System);
         render_logon_unlock_ui(
             ctx,
             &mut self.state,
@@ -552,6 +617,7 @@ mod tests {
         let state = VaultUiState::load(dir.clone()).unwrap();
         let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(MockDeliverer));
         let ctx = egui::Context::default();
+        ensure_fonts_installed(&ctx);
         let now = Instant::now();
         let mut report = FrameLayoutReport::default();
 
@@ -573,6 +639,7 @@ mod tests {
     #[test]
     fn headless_prompt_and_logon_render_within_min_bounds() {
         let ctx = egui::Context::default();
+        ensure_fonts_installed(&ctx);
         let mut prompt = PromptPinApp::new_headless(PinPromptState::new(
             "Unlock Vault".to_string(),
             Some(2),
@@ -621,6 +688,7 @@ mod tests {
         let state = VaultUiState::load(dir.clone()).unwrap();
         let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(MockDeliverer));
         let ctx = egui::Context::default();
+        ensure_fonts_installed(&ctx);
         let now = Instant::now();
 
         app.state.open_add_dialog();

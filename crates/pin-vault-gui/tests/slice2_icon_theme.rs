@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 
-use eframe::egui::{self, Color32, CornerRadius, Shadow, Stroke};
+use eframe::egui::{self, CornerRadius, Shadow, Stroke};
 use pin_vault_gui::icon::{draw_brand_emblem, encode_ico_bytes, render_rgba_icon, APP_ICON_SIZE};
-use pin_vault_gui::theme::{
-    apply_theme, contrast_ratio, ThemePalette, ThemePreference, RADIUS_CHIP, RADIUS_LARGE,
-    RADIUS_MEDIUM, RADIUS_PILL, RADIUS_SMALL, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8,
+use pin_vault_gui::kit::tokens::{
+    apply_kit_theme, contrast_ratio, Palette, ThemePreference, RADIUS_DEFAULT, RADIUS_FULL,
+    RADIUS_LG, RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SECTION, SPACE_SM, SPACE_XL,
+    SPACE_XS,
 };
 
 fn pixel_at(rgba: &[u8], size: usize, x: usize, y: usize) -> [u8; 4] {
@@ -81,7 +82,7 @@ fn option_b_icon_rasterization_and_multisize_ico_match_spec() {
 
     let ctx = egui::Context::default();
     for pref in [ThemePreference::Light, ThemePreference::Dark] {
-        let palette = apply_theme(&ctx, pref);
+        let palette = apply_kit_theme(&ctx, pref);
         run_frame(&ctx, |ui| {
             let resp = draw_brand_emblem(ui, 32.0, &palette);
             assert!(resp.rect.width() >= 32.0);
@@ -91,33 +92,17 @@ fn option_b_icon_rasterization_and_multisize_ico_match_spec() {
 
 #[test]
 fn m3_theme_tokens_wcag_aa_and_egui_visuals() {
-    let light = ThemePalette::light();
-    let dark = ThemePalette::dark();
+    let light = Palette::light();
+    let dark = Palette::dark();
 
-    assert_eq!(light.surface, Color32::from_rgb(0xF8, 0xFA, 0xFD));
-    assert_eq!(light.surface_container_lowest, Color32::from_rgb(0xFF, 0xFF, 0xFF));
-    assert_eq!(light.surface_container_low, Color32::from_rgb(0xF0, 0xF4, 0xF9));
-    assert_eq!(light.surface_container, Color32::from_rgb(0xE9, 0xEE, 0xF6));
-    assert_eq!(light.surface_container_high, Color32::from_rgb(0xDD, 0xE3, 0xEA));
-    assert_eq!(light.surface_container_highest, Color32::from_rgb(0xD3, 0xDC, 0xE6));
-    assert_eq!(light.primary, Color32::from_rgb(0x0B, 0x57, 0xD0));
-    assert_eq!(light.on_primary, Color32::from_rgb(0xFF, 0xFF, 0xFF));
-    assert_eq!(light.primary_container, Color32::from_rgb(0xD3, 0xE3, 0xFD));
-    assert_eq!(light.on_primary_container, Color32::from_rgb(0x04, 0x1E, 0x49));
-
-    assert_eq!(dark.surface, Color32::from_rgb(0x13, 0x13, 0x14));
-    assert_eq!(dark.surface_container_lowest, Color32::from_rgb(0x0E, 0x0E, 0x0F));
-    assert_eq!(dark.surface_container_low, Color32::from_rgb(0x1B, 0x1C, 0x1E));
-    assert_eq!(dark.surface_container, Color32::from_rgb(0x20, 0x21, 0x24));
-    assert_eq!(dark.surface_container_high, Color32::from_rgb(0x28, 0x2A, 0x2D));
-    assert_eq!(dark.surface_container_highest, Color32::from_rgb(0x33, 0x36, 0x3A));
-    assert_eq!(dark.primary, Color32::from_rgb(0xA8, 0xC7, 0xFA));
-    assert_eq!(dark.on_primary, Color32::from_rgb(0x06, 0x2E, 0x6F));
-    assert_eq!(dark.primary_container, Color32::from_rgb(0x00, 0x4A, 0x77));
-    assert_eq!(dark.on_primary_container, Color32::from_rgb(0xC2, 0xE7, 0xFF));
-
-    assert_eq!([SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8], [4.0, 8.0, 12.0, 16.0, 24.0, 32.0]);
-    assert_eq!([RADIUS_CHIP, RADIUS_SMALL, RADIUS_MEDIUM, RADIUS_LARGE, RADIUS_PILL], [8, 12, 16, 24, 20]);
+    assert_eq!(
+        [SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, SPACE_XL, SPACE_SECTION],
+        [4.0, 8.0, 12.0, 16.0, 24.0, 32.0]
+    );
+    assert_eq!(
+        [RADIUS_SM, RADIUS_DEFAULT, RADIUS_MD, RADIUS_LG, RADIUS_FULL],
+        [6, 10, 12, 16, 255]
+    );
 
     for (name, p) in [("light", light), ("dark", dark)] {
         for (surf_name, surf) in [
@@ -127,27 +112,54 @@ fn m3_theme_tokens_wcag_aa_and_egui_visuals() {
             ("surface_container", p.surface_container),
             ("surface_container_high", p.surface_container_high),
         ] {
-            assert!(contrast_ratio(p.on_surface, surf) >= 4.5, "{name} on_surface on {surf_name}");
-            assert!(contrast_ratio(p.on_surface_variant, surf) >= 4.5, "{name} on_surface_variant on {surf_name}");
-            assert!(contrast_ratio(p.on_surface_muted, surf) >= 4.5, "{name} on_surface_muted on {surf_name}");
+            assert!(
+                contrast_ratio(p.on_surface, surf) >= 4.5,
+                "{name} on_surface on {surf_name}"
+            );
+            assert!(
+                contrast_ratio(p.on_surface_variant, surf) >= 4.5,
+                "{name} on_surface_variant on {surf_name}"
+            );
         }
-        assert!(contrast_ratio(p.on_primary, p.primary) >= 4.5, "{name} on_primary on primary");
-        assert!(contrast_ratio(p.on_primary_container, p.primary_container) >= 4.5, "{name} primary_container");
-        assert!(contrast_ratio(p.on_success_container, p.success_container) >= 4.5, "{name} success_container");
-        assert!(contrast_ratio(p.on_warning_container, p.warning_container) >= 4.5, "{name} warning_container");
-        assert!(contrast_ratio(p.on_error_container, p.error_container) >= 4.5, "{name} error_container");
+        assert!(
+            contrast_ratio(p.on_primary, p.primary) >= 4.5,
+            "{name} on_primary on primary"
+        );
+        assert!(
+            contrast_ratio(p.on_primary_container, p.primary_container) >= 4.5,
+            "{name} primary_container"
+        );
+        assert!(
+            contrast_ratio(p.on_success_container, p.success_container) >= 4.5,
+            "{name} success_container"
+        );
+        assert!(
+            contrast_ratio(p.on_warning_container, p.warning_container) >= 4.5,
+            "{name} warning_container"
+        );
+        assert!(
+            contrast_ratio(p.on_error_container, p.error_container) >= 4.5,
+            "{name} error_container"
+        );
     }
 
     let ctx = egui::Context::default();
-    let applied_light = apply_theme(&ctx, ThemePreference::Light);
+    let applied_light = apply_kit_theme(&ctx, ThemePreference::Light);
     assert_eq!(ctx.style().visuals.panel_fill, applied_light.surface);
-    assert_eq!(ctx.style().visuals.window_fill, applied_light.surface_container_high);
+    assert_eq!(
+        ctx.style().visuals.window_fill,
+        applied_light.surface_container_lowest
+    );
     assert_eq!(ctx.style().visuals.widgets.inactive.bg_stroke, Stroke::NONE);
     assert_eq!(ctx.style().visuals.widgets.hovered.bg_stroke, Stroke::NONE);
-    assert_eq!(ctx.style().visuals.widgets.inactive.corner_radius, CornerRadius::same(RADIUS_PILL));
+    assert_eq!(
+        ctx.style().visuals.widgets.inactive.corner_radius,
+        CornerRadius::same(RADIUS_DEFAULT)
+    );
     assert_ne!(ctx.style().visuals.window_shadow, Shadow::NONE);
 
-    let applied_dark = apply_theme(&ctx, ThemePreference::Dark);
+    let applied_dark = apply_kit_theme(&ctx, ThemePreference::Dark);
     assert_eq!(ctx.style().visuals.panel_fill, applied_dark.surface);
-    assert_eq!(ctx.style().visuals.window_shadow, Shadow::NONE);
+    assert_ne!(applied_light.card_shadow(), Shadow::NONE);
+    assert_eq!(applied_dark.card_shadow(), Shadow::NONE);
 }

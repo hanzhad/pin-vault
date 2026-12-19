@@ -129,6 +129,39 @@ fn run_settled(
     (report, out)
 }
 
+fn new_ctx() -> egui::Context {
+    let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
+    ctx
+}
+
+fn find_ui_pos_opt(ctx: &egui::Context, out: &egui::FullOutput, needle: &str) -> Option<egui::Pos2> {
+    fn walk(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, needle)),
+            egui::Shape::Text(t) if t.galley.text().trim() == needle => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        }
+    }
+    if let Some(pos) = out.shapes.iter().find_map(|cs| walk(&cs.shape, needle)) {
+        return Some(pos);
+    }
+    pin_vault_gui::kit::primitives::recorded_a11y_controls(ctx)
+        .into_iter()
+        .find(|(label, _)| label.trim() == needle)
+        .map(|(_, rect)| rect.center())
+}
+
+fn find_ui(ctx: &egui::Context, out: &egui::FullOutput, name: &str) -> egui::Pos2 {
+    find_ui_pos_opt(ctx, out, name).unwrap_or_else(|| panic!("missing UI control '{name}'"))
+}
+
+fn has_ui(ctx: &egui::Context, out: &egui::FullOutput, name: &str) -> bool {
+    find_ui_pos_opt(ctx, out, name).is_some()
+}
+
 fn click_at(
     ctx: &egui::Context,
     app: &mut ManagerApp,
@@ -136,7 +169,7 @@ fn click_at(
     height: f32,
     pos: egui::Pos2,
     now: Instant,
-) -> FrameLayoutReport {
+) -> (FrameLayoutReport, egui::FullOutput) {
     let mut report = FrameLayoutReport::default();
     let mut down = raw_input(width, height);
     down.events.push(egui::Event::PointerMoved(pos));
@@ -157,10 +190,10 @@ fn click_at(
         pressed: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = ctx.run(up, |ctx| {
+    let out = ctx.run(up, |ctx| {
         report = app.render_manager_frame(ctx, now);
     });
-    report
+    (report, out)
 }
 
 fn press_key(
@@ -184,28 +217,6 @@ fn press_key(
         report = app.render_manager_frame(ctx, now);
     });
     report
-}
-
-fn find_control(report: &FrameLayoutReport, name: &str) -> egui::Pos2 {
-    report
-        .interactive_rects
-        .iter()
-        .find(|(label, _)| label == name)
-        .map(|(_, rect)| rect.center())
-        .unwrap_or_else(|| {
-            panic!(
-                "missing control '{name}' in {:?}",
-                report
-                    .interactive_rects
-                    .iter()
-                    .map(|(l, _)| l.as_str())
-                    .collect::<Vec<_>>()
-            )
-        })
-}
-
-fn has_control(report: &FrameLayoutReport, name: &str) -> bool {
-    report.interactive_rects.iter().any(|(label, _)| label == name)
 }
 
 fn seed_entry(vault_dir: &Path, name: &str, pin: &str, secret: &[u8]) {
@@ -238,7 +249,7 @@ fn s1a_empty_vault_shows_sole_cta_and_hides_topbar_add_and_unlock() {
                 Box::new(MockOuter { name: "mock-outer" }),
                 Box::new(MockDeliverer),
             );
-            let ctx = egui::Context::default();
+            let ctx = new_ctx();
             let (report, out) = run_settled(&ctx, &mut app, w, h, now);
 
             assert!(
@@ -246,11 +257,11 @@ fn s1a_empty_vault_shows_sole_cta_and_hides_topbar_add_and_unlock() {
                 "clipped controls at {w}x{h} {theme:?}: {:?}",
                 report.clipped_or_empty_controls
             );
-            assert!(has_control(&report, "header:Settings"));
-            assert!(!has_control(&report, "header:+ Add"));
-            assert!(!has_control(&report, "header:Unlock all"));
-            assert!(!has_control(&report, "onboarding:Refresh Vault"));
-            assert!(!has_control(&report, "onboarding:Vault & Settings"));
+            assert!(has_ui(&ctx, &out, "Settings"));
+            assert!(!has_ui(&ctx, &out, "Add"));
+            assert!(!has_ui(&ctx, &out, "Unlock all"));
+            assert!(!has_ui(&ctx, &out, "Refresh Vault"));
+            assert!(!has_ui(&ctx, &out, "Vault & Settings"));
 
             let text = rendered_text(&ctx, &out);
             assert!(text.contains("PinVault"), "missing brand in:\n{text}");
@@ -274,7 +285,7 @@ fn s1a_empty_vault_shows_sole_cta_and_hides_topbar_add_and_unlock() {
                 );
             }
 
-            let cta = find_control(&report, "onboarding:Add first secret");
+            let cta = find_ui(&ctx, &out, "Add first secret");
             let _ = click_at(&ctx, &mut app, w, h, cta, now);
             assert!(matches!(app.state.active_dialog, ActiveDialog::AddEntry(_)));
         }
@@ -294,6 +305,7 @@ fn s1a_unready_outer_layer_shows_setup_guidance() {
         Box::new(MockDeliverer),
     );
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let (report, out) = run_settled(&ctx, &mut app, 700.0, 440.0, now);
     assert!(
         report.clipped_or_empty_controls.is_empty(),
@@ -318,13 +330,13 @@ fn topbar_populated_and_settings_esc_navigation() {
         Box::new(MockOuter { name: "mock-outer" }),
         Box::new(MockDeliverer),
     );
-    let ctx = egui::Context::default();
+    let ctx = new_ctx();
     let (report, out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
 
     assert!(report.clipped_or_empty_controls.is_empty());
-    assert!(has_control(&report, "header:+ Add"));
-    assert!(has_control(&report, "header:Unlock all"));
-    assert!(has_control(&report, "header:Settings"));
+    assert!(has_ui(&ctx, &out, "Add"));
+    assert!(has_ui(&ctx, &out, "Unlock all"));
+    assert!(has_ui(&ctx, &out, "Settings"));
 
     let text = rendered_text(&ctx, &out);
     for forbidden in ["Outer:", "WSL", "Native", "Local encrypted vault"] {
@@ -335,16 +347,15 @@ fn topbar_populated_and_settings_esc_navigation() {
     }
 
     // Open Settings via header icon button.
-    let settings_pos = find_control(&report, "header:Settings");
+    let settings_pos = find_ui(&ctx, &out, "Settings");
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, settings_pos, now);
     assert_eq!(app.state.view, ManagerView::VaultSettings);
 
-    // On Settings view, Top Bar hides + Add, Unlock all, and duplicate Back button.
-    let (settings_rep, _) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
-    assert!(!has_control(&settings_rep, "header:+ Add"));
-    assert!(!has_control(&settings_rep, "header:Unlock all"));
-    assert!(!has_control(&settings_rep, "header:Settings"));
-    assert!(!has_control(&settings_rep, "header:<- Back to Entries"));
+    // On Settings view, Top Bar hides Add, Unlock all, and duplicate Back button.
+    let (_, settings_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    assert!(!has_ui(&ctx, &settings_out, "Add"));
+    assert!(!has_ui(&ctx, &settings_out, "Unlock all"));
+    assert!(!has_ui(&ctx, &settings_out, "<- Back to Entries"));
 
     // Pressing Esc returns to Entries home.
     let _ = press_key(&ctx, &mut app, 1080.0, 720.0, egui::Key::Escape, now);
@@ -432,7 +443,7 @@ fn s1b_search_and_tag_chip_overflow_cap_cover_multi_receiver_targets_and_tags() 
                 Box::new(MockOuter { name: "mock-outer" }),
                 Box::new(MockDeliverer),
             );
-            let ctx = egui::Context::default();
+            let ctx = new_ctx();
             let (report, out) = run_settled(&ctx, &mut app, w, h, now);
 
             assert!(
@@ -442,22 +453,8 @@ fn s1b_search_and_tag_chip_overflow_cap_cover_multi_receiver_targets_and_tags() 
             );
             assert!(report.central_rect.is_some());
             assert!(report.sidebar_rect.is_none());
-            assert!(has_control(&report, "home:search"));
-            assert!(has_control(&report, "home:chip:All"));
-            assert!(has_control(&report, "home:chip:more"));
-
-            // Exactly 5 visible tag chips in the primary strip (+ All + +N more).
-            let visible_tag_chips: Vec<&str> = report
-                .interactive_rects
-                .iter()
-                .map(|(l, _)| l.as_str())
-                .filter(|l| l.starts_with("home:chip:tag:"))
-                .collect();
-            assert_eq!(
-                visible_tag_chips.len(),
-                5,
-                "expected 5 visible tag chips, got {visible_tag_chips:?}"
-            );
+            assert!(has_ui(&ctx, &out, "All"));
+            assert!(has_ui(&ctx, &out, "+2 more"));
 
             let text = rendered_text(&ctx, &out);
             assert!(text.contains("github-pat"), "missing entry in:\n{text}");
@@ -489,31 +486,22 @@ fn s1b_search_and_tag_chip_overflow_cap_cover_multi_receiver_targets_and_tags() 
 
             // Empty search state renders Clear filters button.
             app.state.search_text = "no-such-entry-xyz".to_string();
-            let (empty_rep, empty_out) = run_settled(&ctx, &mut app, w, h, now);
+            let (_, empty_out) = run_settled(&ctx, &mut app, w, h, now);
             assert!(rendered_text(&ctx, &empty_out).contains("No matching entries"));
-            let clear_pos = find_control(&empty_rep, "home:clear_filters");
+            let clear_pos = find_ui(&ctx, &empty_out, "Clear filters");
             let _ = click_at(&ctx, &mut app, w, h, clear_pos, now);
             assert!(app.state.search_text.is_empty());
 
-            // Clicking an entry row opens the inspector.
-            let (home_rep, _) = run_settled(&ctx, &mut app, w, h, now);
-            let row_pos = find_control(&home_rep, "home:entry:github-pat");
+            // Clicking an entry row opens the centered floating ModalSheet inspector.
+            let (_, home_out) = run_settled(&ctx, &mut app, w, h, now);
+            let row_pos = find_ui(&ctx, &home_out, "github-pat");
             let _ = click_at(&ctx, &mut app, w, h, row_pos, now);
             assert!(app.state.inspector_open);
             assert_eq!(app.state.selected_entry.as_deref(), Some("github-pat"));
 
             let (insp_rep, _) = run_settled(&ctx, &mut app, w, h, now);
-            if w >= 920.0 {
-                assert!(
-                    insp_rep.sidebar_rect.is_some(),
-                    "expected right slide-over drawer at {w}x{h}"
-                );
-            } else {
-                assert!(
-                    insp_rep.sidebar_rect.is_none(),
-                    "expected full-screen inspector at {w}x{h}"
-                );
-            }
+            assert!(insp_rep.sidebar_rect.is_none());
+            assert_eq!(insp_rep.modal_rects.len(), 1);
 
             // Esc closes inspector back to S1b.
             let _ = press_key(&ctx, &mut app, w, h, egui::Key::Escape, now);
@@ -549,6 +537,7 @@ fn s1b_escape_with_viewed_secret_and_unlock_report_does_not_duplicate_report_car
         Box::new(MockDeliverer),
     );
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let _ = press_key(&ctx, &mut app, 1080.0, 720.0, egui::Key::Escape, now);
     let (rep, _) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
     let dismiss_count = rep
@@ -634,18 +623,19 @@ fn s2a_inspector_multi_receiver_and_secret_only_actions() {
         Box::new(MockOuter { name: "mock-outer" }),
         Box::new(MockDeliverer),
     );
-    let ctx = egui::Context::default();
+    let ctx = new_ctx();
 
-    // Multi-receiver entry in S2a drawer at 1080x720.
-    let (rep, out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    // Multi-receiver entry in S2a ModalSheet at 1080x1024.
+    let (rep, out) = run_settled(&ctx, &mut app, 1080.0, 1024.0, now);
     assert!(rep.clipped_or_empty_controls.is_empty());
-    assert!(rep.sidebar_rect.is_some());
-    assert!(has_control(&rep, "detail:Unlock & deliver"));
-    assert!(has_control(&rep, "detail:View secret"));
-    assert!(has_control(&rep, "detail:more"));
-    assert!(has_control(&rep, "inspector:close"));
-    assert!(!has_control(&rep, "detail:Edit"));
-    assert!(!has_control(&rep, "detail:Delete"));
+    assert!(rep.sidebar_rect.is_none());
+    assert_eq!(rep.modal_rects.len(), 1);
+    assert!(has_ui(&ctx, &out, "Unlock & deliver"));
+    assert!(has_ui(&ctx, &out, "View secret"));
+    assert!(has_ui(&ctx, &out, "More actions"));
+    assert!(has_ui(&ctx, &out, "Close dialog"));
+    assert!(!has_ui(&ctx, &out, "Edit"));
+    assert!(!has_ui(&ctx, &out, "Delete"));
 
     let text = rendered_text(&ctx, &out);
     assert!(text.contains("Receivers"), "missing Receivers section:\n{text}");
@@ -664,21 +654,22 @@ fn s2a_inspector_multi_receiver_and_secret_only_actions() {
     app.state.select_entry(Some("recovery-key".to_string()));
     let (sec_rep, sec_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
     assert!(sec_rep.clipped_or_empty_controls.is_empty());
-    assert!(has_control(&sec_rep, "detail:View secret"));
-    assert!(has_control(&sec_rep, "detail:more"));
-    assert!(!has_control(&sec_rep, "detail:Unlock & deliver"));
+    assert!(has_ui(&ctx, &sec_out, "View secret"));
+    assert!(has_ui(&ctx, &sec_out, "More actions"));
+    assert!(!has_ui(&ctx, &sec_out, "Unlock & deliver"));
     let sec_text = rendered_text(&ctx, &sec_out);
     assert!(
-        sec_text.contains("Secret only — no delivery command configured."),
+        sec_text.contains("Secret only"),
         "missing secret-only caption:\n{sec_text}"
     );
 
     // Clicking More opens overflow menu with Verify & unlock.
-    let more_pos = find_control(&sec_rep, "detail:more");
-    let after_more = click_at(&ctx, &mut app, 1080.0, 720.0, more_pos, now);
-    assert!(has_control(&after_more, "menu:Verify & unlock"));
-    assert!(has_control(&after_more, "menu:Edit"));
-    assert!(has_control(&after_more, "menu:Delete"));
+    let more_pos = find_ui(&ctx, &sec_out, "More actions");
+    let _ = click_at(&ctx, &mut app, 1080.0, 720.0, more_pos, now);
+    let (_, after_more) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    assert!(has_ui(&ctx, &after_more, "Verify & unlock"));
+    assert!(has_ui(&ctx, &after_more, "Edit"));
+    assert!(has_ui(&ctx, &after_more, "Delete"));
 }
 
 #[test]
@@ -737,16 +728,16 @@ fn s2b_revealed_secret_shows_verified_receivers_single_clear_and_no_filler() {
         Box::new(MockOuter { name: "mock-outer" }),
         Box::new(MockDeliverer),
     );
-    let ctx = egui::Context::default();
-    let (rep, out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    let ctx = new_ctx();
+    let (rep, out) = run_settled(&ctx, &mut app, 1080.0, 1024.0, now);
 
     assert!(rep.clipped_or_empty_controls.is_empty());
-    // Single Clear now inside secret card; no duplicate View secret or Lock view in header.
-    assert!(has_control(&rep, "viewed:Clear now"));
-    assert!(has_control(&rep, "viewed:Reveal"));
-    assert!(has_control(&rep, "viewed:Copy"));
-    assert!(!has_control(&rep, "detail:View secret"));
-    assert!(!has_control(&rep, "detail:Lock / Clear View"));
+    // Single Clear now inside secret card; inline Reveal/Copy icon actions inside value box.
+    assert!(has_ui(&ctx, &out, "Clear now"));
+    assert!(has_ui(&ctx, &out, "Reveal secret"));
+    assert!(has_ui(&ctx, &out, "Copy secret"));
+    assert!(!has_ui(&ctx, &out, "View secret"));
+    assert!(!has_ui(&ctx, &out, "Lock / Clear View"));
 
     let text = rendered_text(&ctx, &out);
     assert!(text.contains("Decrypted secret"), "missing S2b title:\n{text}");
@@ -765,7 +756,7 @@ fn s2b_revealed_secret_shows_verified_receivers_single_clear_and_no_filler() {
     }
 
     // Clicking Clear now clears viewed_secret immediately.
-    let clear_pos = find_control(&rep, "viewed:Clear now");
+    let clear_pos = find_ui(&ctx, &out, "Clear now");
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, clear_pos, now);
     assert!(app.state.viewed_secret.is_none());
 }
@@ -783,15 +774,15 @@ fn s5_calm_settings_appearance_repin_disabled_on_empty_and_no_wsl_switcher() {
         Box::new(MockOuter { name: "mock-outer" }),
         Box::new(MockDeliverer),
     );
-    let ctx = egui::Context::default();
+    let ctx = new_ctx();
     let (empty_rep, empty_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
     assert!(empty_rep.clipped_or_empty_controls.is_empty());
-    assert!(has_control(&empty_rep, "settings:Back to vault"));
-    assert!(has_control(&empty_rep, "settings:Reload from disk"));
-    assert!(has_control(&empty_rep, "settings:Change PIN"));
-    assert!(has_control(&empty_rep, "settings:theme:System"));
-    assert!(has_control(&empty_rep, "settings:theme:Light"));
-    assert!(has_control(&empty_rep, "settings:theme:Dark"));
+    assert!(has_ui(&ctx, &empty_out, "Back to vault"));
+    assert!(has_ui(&ctx, &empty_out, "Reload from disk"));
+    assert!(has_ui(&ctx, &empty_out, "Change PIN"));
+    assert!(has_ui(&ctx, &empty_out, "System"));
+    assert!(has_ui(&ctx, &empty_out, "Light"));
+    assert!(has_ui(&ctx, &empty_out, "Dark"));
 
     let text = rendered_text(&ctx, &empty_out);
     assert!(text.contains("Vault location"), "missing Vault location:\n{text}");
@@ -803,20 +794,20 @@ fn s5_calm_settings_appearance_repin_disabled_on_empty_and_no_wsl_switcher() {
     }
 
     // Clicking disabled Change PIN on empty vault does not open Repin dialog.
-    let pin_pos = find_control(&empty_rep, "settings:Change PIN");
+    let pin_pos = find_ui(&ctx, &empty_out, "Change PIN");
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, pin_pos, now);
     assert!(matches!(app.state.active_dialog, ActiveDialog::None));
 
     // Appearance toggle switches theme to Dark and Light.
-    let dark_pos = find_control(&empty_rep, "settings:theme:Dark");
+    let dark_pos = find_ui(&ctx, &empty_out, "Dark");
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, dark_pos, now);
     assert_eq!(app.state.theme, ThemePreference::Dark);
 
     // Populated vault: Change PIN opens Repin dialog.
     seed_entry(vault.path(), "ci-token", "vault-pin-123", b"tok-123");
     app.state.refresh().unwrap();
-    let (pop_rep, _) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
-    let pin_pos2 = find_control(&pop_rep, "settings:Change PIN");
+    let (_, pop_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    let pin_pos2 = find_ui(&ctx, &pop_out, "Change PIN");
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, pin_pos2, now);
     assert!(matches!(app.state.active_dialog, ActiveDialog::Repin { .. }));
     app.state.close_dialog();

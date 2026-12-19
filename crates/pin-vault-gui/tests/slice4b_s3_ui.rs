@@ -72,22 +72,45 @@ fn sample_receiver_cmd() -> String {
     }
 }
 
+fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => {
+                let s = t.galley.text().trim();
+                if !s.is_empty() {
+                    out.push(s.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for cs in shapes {
+        walk(&cs.shape, &mut out);
+    }
+    out
+}
+
 fn run_frame(
     ctx: &egui::Context,
     app: &mut ManagerApp,
     width: f32,
     height: f32,
     now: Instant,
-) -> FrameLayoutReport {
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
-        ..Default::default()
-    };
+) -> (FrameLayoutReport, Vec<String>) {
     let mut report = FrameLayoutReport::default();
-    let _ = ctx.run(raw, |ctx| {
-        report = app.render_manager_frame(ctx, now);
-    });
-    report
+    let mut out = egui::FullOutput::default();
+    for _ in 0..2 {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
+            ..Default::default()
+        };
+        out = ctx.run(raw, |ctx| {
+            report = app.render_manager_frame(ctx, now);
+        });
+    }
+    (report, collect_texts(&out.shapes))
 }
 
 #[test]
@@ -96,15 +119,16 @@ fn s3_add_sheet_progressive_disclosure_and_multi_receiver_layout() {
     let state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
     app.state.open_add_dialog();
     // Step 1 starts with Delivery and Organization sections collapsed.
-    let rep_collapsed = run_frame(&ctx, &mut app, 960.0, 680.0, now);
+    let (rep_collapsed, texts_collapsed) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     assert_eq!(rep_collapsed.modal_rects.len(), 1);
-    assert!(rep_collapsed.interactive_rects.iter().any(|(l, _)| l == "modal:add:toggle_delivery"));
-    assert!(rep_collapsed.interactive_rects.iter().any(|(l, _)| l == "modal:add:toggle_org"));
-    assert!(!rep_collapsed.interactive_rects.iter().any(|(l, _)| l == "modal:add:note"));
+    assert!(texts_collapsed.iter().any(|t| t.contains("Delivery")));
+    assert!(texts_collapsed.iter().any(|t| t.contains("Organization")));
+    assert!(!texts_collapsed.iter().any(|t| t.contains("Encrypted note")));
 
     let cmd = sample_receiver_cmd();
     if let ActiveDialog::AddEntry(ref mut f) = app.state.active_dialog {
@@ -119,15 +143,21 @@ fn s3_add_sheet_progressive_disclosure_and_multi_receiver_layout() {
         app.state.theme = theme;
         for (w, h) in [(700.0, 520.0), (1280.0, 800.0)] {
             let _ = run_frame(&ctx, &mut app, w, h, now);
-            let rep = run_frame(&ctx, &mut app, w, h, now);
+            let (rep, texts) = run_frame(&ctx, &mut app, w, h, now);
             assert_eq!(rep.modal_rects.len(), 1);
             assert!(
                 rep.clipped_or_empty_controls.is_empty(),
                 "S3 Add layout clipped at {theme:?} {w}x{h}: {:?}",
                 rep.clipped_or_empty_controls
             );
-            assert!(rep.interactive_rects.iter().any(|(l, _)| l == "modal:add:recv_target_0"));
-            assert!(rep.interactive_rects.iter().any(|(l, _)| l == "modal:add:recv_target_1"));
+            assert!(
+                texts.iter().any(|t| t == "2 receivers"),
+                "missing 2 receivers summary at {theme:?} {w}x{h}: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|t| t == "Receiver 1"),
+                "missing Receiver 1 at {theme:?} {w}x{h}: {texts:?}"
+            );
         }
     }
 }
@@ -173,11 +203,12 @@ fn s3_edit_sheet_collapses_rotation_keeps_note_blank_and_renders_step2() {
 
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
-    let rep1 = run_frame(&ctx, &mut app, 960.0, 680.0, now);
+    let (rep1, texts1) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     assert_eq!(rep1.modal_rects.len(), 1);
-    assert!(rep1.interactive_rects.iter().any(|(l, _)| l == "modal:update:toggle_delivery"));
+    assert!(texts1.iter().any(|t| t.contains("Delivery")));
     assert!(rep1.clipped_or_empty_controls.is_empty());
 
     app.state.advance_update_entry().unwrap();
@@ -185,9 +216,9 @@ fn s3_edit_sheet_collapses_rotation_keeps_note_blank_and_renders_step2() {
         assert_eq!(form.step, DialogStep::Pin);
     }
     let _ = run_frame(&ctx, &mut app, 700.0, 520.0, now);
-    let rep2 = run_frame(&ctx, &mut app, 700.0, 520.0, now);
+    let (rep2, texts2) = run_frame(&ctx, &mut app, 700.0, 520.0, now);
     assert_eq!(rep2.modal_rects.len(), 1);
-    assert!(rep2.interactive_rects.iter().any(|(l, _)| l == "modal:update:Update Entry"));
+    assert!(texts2.iter().any(|t| t == "Save changes"));
     assert!(rep2.clipped_or_empty_controls.is_empty());
 }
 
@@ -197,6 +228,7 @@ fn s3_section_collapse_persists_after_user_toggle() {
     let state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
     app.state.open_add_dialog();
@@ -208,16 +240,19 @@ fn s3_section_collapse_persists_after_user_toggle() {
         }];
         f.delivery_section_open = true;
     }
-    let rep_open = run_frame(&ctx, &mut app, 960.0, 680.0, now);
-    assert!(rep_open.interactive_rects.iter().any(|(l, _)| l == "modal:add:recv_target_0"));
+    let (_, texts_open) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
+    assert!(
+        texts_open.iter().any(|t| t == "Receiver 1"),
+        "expected Receiver 1 when expanded: {texts_open:?}"
+    );
 
     // User collapses the section; subsequent frames must keep it collapsed.
     if let ActiveDialog::AddEntry(ref mut f) = app.state.active_dialog {
         f.delivery_section_open = false;
     }
-    let rep_closed = run_frame(&ctx, &mut app, 960.0, 680.0, now);
+    let (_, texts_closed) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     if let ActiveDialog::AddEntry(ref f) = app.state.active_dialog {
         assert!(!f.delivery_section_open);
     }
-    assert!(!rep_closed.interactive_rects.iter().any(|(l, _)| l == "modal:add:recv_target_0"));
+    assert!(!texts_closed.iter().any(|t| t == "Receiver 1"));
 }

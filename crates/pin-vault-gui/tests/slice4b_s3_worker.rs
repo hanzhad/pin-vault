@@ -234,34 +234,43 @@ fn s3_async_edit_keeps_note_blank_and_preserves_untouched_receivers_and_note() {
     assert_eq!(decrypted.receivers.len(), 2);
 }
 
+fn find_text_center(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+    fn walk(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, needle)),
+            egui::Shape::Text(t) if t.galley.text().trim() == needle => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        }
+    }
+    shapes.iter().find_map(|cs| walk(&cs.shape, needle))
+}
+
 fn run_frame(
     ctx: &egui::Context,
     app: &mut ManagerApp,
     events: Vec<egui::Event>,
     now: Instant,
-) -> FrameLayoutReport {
+) -> (FrameLayoutReport, egui::FullOutput) {
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 680.0))),
         events,
         ..Default::default()
     };
     let mut report = FrameLayoutReport::default();
-    let _ = ctx.run(raw, |ctx| {
+    let out = ctx.run(raw, |ctx| {
         report = app.render_manager_frame(ctx, now);
     });
-    report
+    (report, out)
 }
 
 fn click_control(ctx: &egui::Context, app: &mut ManagerApp, label: &str, now: Instant) {
-    let rep = run_frame(ctx, app, Vec::new(), now);
-    let pos = rep
-        .interactive_rects
-        .iter()
-        .find(|(l, _)| l == label)
-        .unwrap_or_else(|| panic!("control {label} not found"))
-        .1
-        .center();
-    let events = vec![
+    let _ = run_frame(ctx, app, Vec::new(), now);
+    let (_, out) = run_frame(ctx, app, Vec::new(), now);
+    let pos = find_text_center(&out.shapes, label)
+        .unwrap_or_else(|| panic!("control {label} not found"));
+    let down = vec![
         egui::Event::PointerMoved(pos),
         egui::Event::PointerButton {
             pos,
@@ -269,6 +278,10 @@ fn click_control(ctx: &egui::Context, app: &mut ManagerApp, label: &str, now: In
             pressed: true,
             modifiers: egui::Modifiers::NONE,
         },
+    ];
+    let _ = run_frame(ctx, app, down, now);
+    let up = vec![
+        egui::Event::PointerMoved(pos),
         egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -276,7 +289,7 @@ fn click_control(ctx: &egui::Context, app: &mut ManagerApp, label: &str, now: In
             modifiers: egui::Modifiers::NONE,
         },
     ];
-    let _ = run_frame(ctx, app, events, now);
+    let _ = run_frame(ctx, app, up, now);
 }
 
 #[test]
@@ -298,10 +311,11 @@ fn s3_manager_frame_submit_dispatches_async_worker_and_blocks_escape() {
 
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
     let _ = run_frame(&ctx, &mut app, Vec::new(), now);
-    click_control(&ctx, &mut app, "modal:add:Save Entry", now);
+    click_control(&ctx, &mut app, "Create vault & save", now);
     assert!(app.state.is_dialog_busy());
 
     let esc = vec![egui::Event::Key {

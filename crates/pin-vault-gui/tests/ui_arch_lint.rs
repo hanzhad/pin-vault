@@ -233,6 +233,69 @@ fn workspace_zone_b_and_zone_a1_pass_arch_lint_under_50ms() {
 }
 
 #[test]
+fn zero_legacy_ui_files_and_zero_kill_list_references_remain_in_src() {
+    let root = crate_dir();
+    let src_dir = root.join("src");
+
+    const LEGACY_FILES: &[&str] = &[
+        "manager_ui.rs",
+        "dialogs_ui.rs",
+        "s3_dialogs.rs",
+        "prompts_ui.rs",
+        "widgets.rs",
+        "theme.rs",
+    ];
+    for legacy in LEGACY_FILES {
+        let p = src_dir.join(legacy);
+        assert!(
+            !p.exists(),
+            "superseded legacy UI file must be deleted: {}",
+            p.display()
+        );
+    }
+
+    const KILL_LIST_IMPORTS: &[&str] = &[
+        "crate::theme",
+        "crate::widgets",
+        "crate::manager_ui",
+        "crate::dialogs_ui",
+        "crate::s3_dialogs",
+        "crate::prompts_ui",
+        "mod theme;",
+        "mod widgets;",
+        "mod manager_ui;",
+        "mod dialogs_ui;",
+        "mod s3_dialogs;",
+        "mod prompts_ui;",
+    ];
+    let mut all_src = Vec::new();
+    collect_rs_files(&src_dir, &mut all_src);
+    all_src.sort();
+    let mut violations = Vec::new();
+    for path in all_src {
+        let rel = path.strip_prefix(&root).unwrap_or(&path);
+        let src = fs::read_to_string(&path).expect("read src file");
+        for (idx, line) in src.lines().enumerate() {
+            let code = strip_line_comment(line);
+            for needle in KILL_LIST_IMPORTS {
+                if code.contains(needle) {
+                    violations.push(format!(
+                        "{}:{}: Kill List reference `{needle}`",
+                        rel.display(),
+                        idx + 1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Kill List references found in src/:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
 fn kit_and_screen_sources_are_utf8_no_bom_and_lf_only() {
     let root = crate_dir();
     let mut files = vec![root.join("tests").join("ui_arch_lint.rs")];
