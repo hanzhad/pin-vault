@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::epaint::ClippedShape;
-use egui::{Context, FontFamily, FontId, Pos2, RawInput, Rect, Shape, Vec2};
+use egui::{Context, Event, FontFamily, FontId, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
 use pin_vault_core::meta::{EntryFormat, ReceiverMetadata, VaultEntryInfo};
 use pin_vault_gui::kit::tokens::{
     apply_kit_theme, font_family_medium, Palette, ThemePreference, CONTROL_HEIGHT,
@@ -12,7 +12,8 @@ use pin_vault_gui::kit::tokens::{
 };
 use pin_vault_gui::screens::inspector::{render_entry_inspector, InspectorOutcome};
 use pin_vault_gui::state::{
-    VaultUiState, VerifiedReceiverDisplay, ViewedSecretState, SECRET_AUTO_CLEAR_DURATION,
+    ActiveDialog, UnlockScope, VaultUiState, VerifiedReceiverDisplay, ViewedSecretState,
+    SECRET_AUTO_CLEAR_DURATION,
 };
 use zeroize::Zeroizing;
 
@@ -502,4 +503,83 @@ fn inspector_closed_renders_nothing() {
     let snap = run_inspector_frame(&ctx, Vec2::new(1280.0, 800.0), ThemePreference::Light, &mut state, now);
     assert!(!snap.outcome.rendered);
     assert!(!snap.contains_text("github-ci-pat"));
+}
+
+#[test]
+fn secret_only_inspector_promotes_verify_and_unlock_to_action_row() {
+    let ctx = Context::default();
+    let now = Instant::now();
+    let size = Vec2::new(1024.0, 720.0);
+    let mut state = empty_state();
+    state.entries = vec![secret_only_entry()];
+    state.selected_entry = Some("ssh-bastion-key".to_owned());
+    state.inspector_open = true;
+    state.viewed_secret = None;
+
+    let snap = run_inspector_frame(&ctx, size, ThemePreference::Light, &mut state, now);
+    assert!(snap.outcome.rendered);
+    assert!(
+        snap.contains_text("View secret"),
+        "secret-only inspector must render View secret CTA"
+    );
+    assert!(
+        snap.contains_text("Verify & unlock"),
+        "secret-only inspector must render Verify & unlock directly in the action row without opening More actions"
+    );
+    assert_eq!(
+        snap.primary_cta_rects.len(),
+        1,
+        "View secret must remain the sole Primary CTA in secret-only inspector"
+    );
+
+    // Find the rendered center of the "Verify & unlock" button label and click it directly.
+    let mut dialog_focus_armed = false;
+    let out = ctx.run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            ..Default::default()
+        },
+        |ctx| {
+            let p = apply_kit_theme(ctx, ThemePreference::Light);
+            let _ = render_entry_inspector(ctx, &mut state, &p, now, &mut dialog_focus_armed);
+        },
+    );
+    let mut verify_center: Option<Pos2> = None;
+    walk_shapes(&out.shapes, &mut |_clip, shape| {
+        if let Shape::Text(ts) = shape {
+            if ts.galley.text().contains("Verify & unlock") {
+                verify_center = Some(ts.visual_bounding_rect().center());
+            }
+        }
+    });
+    let click_pos = verify_center.expect("Verify & unlock button rect must be rendered");
+
+    for pressed in [true, false] {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.events.push(Event::PointerMoved(click_pos));
+        input.events.push(Event::PointerButton {
+            pos: click_pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        let _ = ctx.run(input, |ctx| {
+            let p = apply_kit_theme(ctx, ThemePreference::Light);
+            let _ = render_entry_inspector(ctx, &mut state, &p, now, &mut dialog_focus_armed);
+        });
+    }
+
+    assert!(
+        matches!(
+            state.active_dialog,
+            ActiveDialog::Unlock {
+                scope: UnlockScope::Selected(ref name),
+                ..
+            } if name == "ssh-bastion-key"
+        ),
+        "clicking Verify & unlock must open ActiveDialog::Unlock for the selected entry"
+    );
 }
