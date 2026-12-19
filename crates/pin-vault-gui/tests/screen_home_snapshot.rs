@@ -1,16 +1,17 @@
 //! Fast headless snapshot, geometry, CTA hierarchy, and scroll/focus reset tests for Home (`screens::home`).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::epaint::ClippedShape;
-use egui::{Context, FontFamily, FontId, Pos2, RawInput, Rect, Shape, Vec2};
-use pin_vault_core::meta::{ReceiverMetadata, VaultEntryInfo};
+use egui::{Context, Event, FontFamily, FontId, Key, Modifiers, Pos2, RawInput, Rect, Shape, Vec2};
+use pin_vault_core::meta::{EntryFormat, ReceiverMetadata, VaultEntryInfo};
 use pin_vault_gui::errors::OuterLayerStatus;
 use pin_vault_gui::kit::tokens::{
     apply_kit_theme, font_family_medium, Palette, ThemePreference, CHIP_HEIGHT, CONTROL_HEIGHT,
 };
 use pin_vault_gui::screens::home::{render_home_screen, HomeListState};
-use pin_vault_gui::state::{StatusBanner, VaultUiState};
+use pin_vault_gui::state::{StatusBanner, VaultUiState, ViewedSecretState};
+use zeroize::Zeroizing;
 
 struct FrameCapture {
     rendered_texts: Vec<String>,
@@ -455,5 +456,76 @@ fn filter_and_search_changes_reset_scroll_offset_and_clamp_focus() {
     assert!(
         home_state.focused_index.is_some_and(|i| i < prod_count),
         "focus must be clamped within [0, count - 1] after clearing search"
+    );
+}
+
+#[test]
+fn escape_closes_inspector_clears_viewed_secret_and_preserves_search_text() {
+    let ctx = Context::default();
+    let mut state = populated_state();
+    state.inspector_open = true;
+    state.search_text = "keep".to_owned();
+    state.viewed_secret = Some(ViewedSecretState {
+        entry_name: "ssh-bastion-key".to_owned(),
+        format: EntryFormat::PinVault4,
+        secret_utf8: Some(Zeroizing::new("fixture-secret-value".to_owned())),
+        secret_len: 20,
+        note: Zeroizing::new(String::new()),
+        receiver_count: 1,
+        receiver_command: Zeroizing::new("ssh-add -".to_owned()),
+        verified_receivers: Vec::new(),
+        revealed: true,
+        expires_at: Instant::now() + Duration::from_secs(30),
+    });
+
+    let mut home_state = HomeListState::new();
+    let outer = ready_outer();
+    let size = Vec2::new(1024.0, 720.0);
+
+    // Settle initial frame before sending Escape.
+    let _ = run_home_frame(
+        &ctx,
+        size,
+        ThemePreference::Light,
+        &mut state,
+        &mut home_state,
+        &outer,
+    );
+
+    let mut input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+        ..Default::default()
+    };
+    input.events.push(Event::Key {
+        key: Key::Escape,
+        physical_key: Some(Key::Escape),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    let mut dialog_focus_armed = false;
+    let _ = ctx.run(input, |ctx| {
+        let p = apply_kit_theme(ctx, ThemePreference::Light);
+        render_home_screen(
+            ctx,
+            &mut state,
+            &mut home_state,
+            &p,
+            &outer,
+            &mut dialog_focus_armed,
+        );
+    });
+
+    assert!(
+        !state.inspector_open,
+        "Escape must close the open inspector drawer"
+    );
+    assert!(
+        state.viewed_secret.is_none(),
+        "Escape must clear viewed_secret when closing the inspector"
+    );
+    assert_eq!(
+        state.search_text, "keep",
+        "Escape closing inspector must not fall through to clear search_text"
     );
 }

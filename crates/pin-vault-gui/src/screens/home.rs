@@ -782,8 +782,9 @@ fn handle_home_shortcuts(
     if esc {
         if state.tag_overflow_open {
             state.tag_overflow_open = false;
-        } else if state.inspector_open {
+        } else if state.inspector_open || state.viewed_secret.is_some() {
             state.inspector_open = false;
+            state.clear_viewed_secret();
         } else if !state.search_text.is_empty() {
             state.search_text.clear();
             home_state.sync_filter_and_clamp(state);
