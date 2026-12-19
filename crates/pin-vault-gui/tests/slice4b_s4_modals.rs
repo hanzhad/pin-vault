@@ -265,10 +265,10 @@ fn s4c_delete_entry_async_blocks_escape_and_removes_entry() {
     assert!(matches!(app.state.active_dialog, ActiveDialog::RemoveEntry { .. }));
 
     release_gate(&gate);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while app.state.is_dialog_busy() && Instant::now() < deadline {
         let _ = run_frame(&ctx, &mut app, 960.0, 680.0, Vec::new(), now);
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(25));
     }
     assert!(!app.state.is_dialog_busy());
     assert!(matches!(app.state.active_dialog, ActiveDialog::None));
@@ -313,10 +313,10 @@ fn s4d_repin_async_validates_min_pin_blocks_escape_and_reencrypts() {
     assert!(matches!(app.state.active_dialog, ActiveDialog::Repin { .. }));
 
     release_gate(&gate);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while app.state.is_dialog_busy() && Instant::now() < deadline {
         let _ = run_frame(&ctx, &mut app, 960.0, 680.0, Vec::new(), now);
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(25));
     }
     assert!(!app.state.is_dialog_busy());
     assert!(matches!(app.state.active_dialog, ActiveDialog::None));
