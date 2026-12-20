@@ -14,8 +14,10 @@ use crate::kit::tokens::{
     font_body_md, font_body_sm, font_headline_sm, font_label_md, font_title_md, font_title_sm,
     Palette, ThemePreference, SETTINGS_MAX_WIDTH, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
 };
-use crate::state::{ManagerView, StatusBanner, VaultUiState, SECRET_AUTO_CLEAR_DURATION};
-use crate::update_check::{current_app_version, launch_updater};
+use crate::state::{
+    ManagerView, StatusBanner, UpdateCheckStatus, VaultUiState, SECRET_AUTO_CLEAR_DURATION,
+};
+use crate::update_check::{current_app_version, format_display_version, launch_updater};
 
 /// Render the Vault Settings screen (S5) inside a full `CentralPanel`.
 pub fn render_vault_settings_panel(
@@ -305,20 +307,69 @@ fn render_preferences_updates_group(
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("Version v{}", current_app_version()))
-                    .font(font_body_sm())
-                    .color(p.on_surface_variant),
+                RichText::new(format!(
+                    "Version {}",
+                    format_display_version(current_app_version())
+                ))
+                .font(font_body_sm())
+                .color(p.on_surface_variant),
             );
-            if let Some(ref ver) = state.available_update {
-                let update_label = format!("Update to v{ver}");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(ref ver) = state.available_update {
+                    let update_label = format!("Update to {}", format_display_version(ver));
                     if primary_button(ui, p, &update_label, true).clicked() {
                         if let Err(err) = launch_updater() {
                             state.status_banner = Some(StatusBanner::error(err));
                         }
                     }
-                });
-            }
+                    ui.add_space(SPACE_SM);
+                }
+                let checking = state.is_checking_for_updates();
+                let check_label = if checking {
+                    "Checking..."
+                } else {
+                    "Check for updates"
+                };
+                if ghost_button_with_icon(ui, p, Icon::Refresh, check_label, !checking).clicked() {
+                    state.start_manual_update_check();
+                }
+            });
         });
+
+        match state.update_check_status {
+            UpdateCheckStatus::Idle => {}
+            UpdateCheckStatus::Checking => {
+                ui.add_space(SPACE_XS);
+                ui.label(
+                    RichText::new("Checking for updates...")
+                        .font(font_body_sm())
+                        .color(p.on_surface_variant),
+                );
+            }
+            UpdateCheckStatus::UpToDate => {
+                ui.add_space(SPACE_XS);
+                ui.label(
+                    RichText::new("You are up to date.")
+                        .font(font_body_sm())
+                        .color(p.success),
+                );
+            }
+            UpdateCheckStatus::UpdateAvailable(ref ver) => {
+                ui.add_space(SPACE_XS);
+                ui.label(
+                    RichText::new(format!("Update {} available.", format_display_version(ver)))
+                        .font(font_body_sm())
+                        .color(p.primary),
+                );
+            }
+            UpdateCheckStatus::Failed => {
+                ui.add_space(SPACE_XS);
+                ui.label(
+                    RichText::new("Update check failed.")
+                        .font(font_body_sm())
+                        .color(p.error),
+                );
+            }
+        }
     });
 }

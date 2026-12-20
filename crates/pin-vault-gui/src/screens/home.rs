@@ -21,7 +21,7 @@ use crate::kit::tokens::{
 use crate::state::{
     ActiveDialog, BannerKind, ManagerView, StatusBanner, UnlockScope, VaultUiState,
 };
-use crate::update_check::launch_updater;
+use crate::update_check::{format_display_version, launch_updater};
 
 const MAX_VISIBLE_FILTER_TAGS: usize = 5;
 const ONBOARDING_MAX_WIDTH: f32 = 440.0;
@@ -245,9 +245,12 @@ pub fn render_update_strip(
                 draw_icon(ui, Icon::Info, 16.0, p.on_secondary_container);
                 ui.add_space(SPACE_SM);
                 ui.label(
-                    RichText::new(format!("Update v{version} available"))
-                        .font(font_label_md())
-                        .color(p.on_secondary_container),
+                    RichText::new(format!(
+                        "Update {} available",
+                        format_display_version(&version)
+                    ))
+                    .font(font_label_md())
+                    .color(p.on_secondary_container),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(ui, p, Icon::Close, "Dismiss update notice", true).clicked() {

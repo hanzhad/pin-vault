@@ -17,6 +17,24 @@ pub struct UpdateCache {
     pub latest_version: String,
 }
 
+/// Outcome of a manual update check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheckResult {
+    UpdateAvailable(String),
+    UpToDate,
+    Failed,
+}
+
+/// Format a version string with a single leading `v` prefix.
+pub fn format_display_version(version: &str) -> String {
+    let trimmed = version.trim();
+    let bare = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    format!("v{bare}")
+}
+
 fn parse_bare_semver(raw: &str) -> Option<(u64, u64, u64)> {
     let mut parts = raw.split('.');
     let major = parse_numeric_part(parts.next()?)?;
@@ -101,6 +119,28 @@ pub fn available_update(current: &str, cache: Option<&UpdateCache>) -> Option<St
     }
 }
 
+/// Evaluate a manual update check from the updater exit status and refreshed cache.
+pub fn evaluate_check_outcome(
+    succeeded: bool,
+    current: &str,
+    cache: Option<&UpdateCache>,
+) -> UpdateCheckResult {
+    if !succeeded {
+        return UpdateCheckResult::Failed;
+    }
+    let Some(cache) = cache else {
+        return UpdateCheckResult::Failed;
+    };
+    if parse_semver(&cache.latest_version).is_none() {
+        return UpdateCheckResult::Failed;
+    }
+    if let Some(version) = available_update(current, Some(cache)) {
+        UpdateCheckResult::UpdateAvailable(version)
+    } else {
+        UpdateCheckResult::UpToDate
+    }
+}
+
 /// Load and validate `<vault_dir>/update-check.json`, returning `None` on any error.
 pub fn load_update_cache(vault_dir: &Path) -> Option<UpdateCache> {
     let path = vault_dir.join(UPDATE_CACHE_FILENAME);
@@ -127,7 +167,7 @@ fn sibling_tool(name: &str) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-fn run_updater_check(vault_dir: &Path) {
+fn run_updater_check(vault_dir: &Path) -> bool {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
@@ -148,12 +188,12 @@ fn run_updater_check(vault_dir: &Path) {
         c
     };
 
-    let _ = cmd
-        .env("PIN_VAULT_HOME", vault_dir)
+    cmd.env("PIN_VAULT_HOME", vault_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Spawn a detached background update check when the cache is missing or stale.
@@ -172,12 +212,27 @@ pub fn spawn_background_check_if_stale(
 
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        run_updater_check(&vault_dir);
+        let _ = run_updater_check(&vault_dir);
         let refreshed = load_update_cache(&vault_dir);
         let update = available_update(current_version, refreshed.as_ref());
         let _ = tx.send(update);
     });
     Some(rx)
+}
+
+/// Spawn a detached manual update check that bypasses the 24-hour cache TTL.
+pub fn spawn_manual_update_check(
+    vault_dir: PathBuf,
+    current_version: &'static str,
+) -> Receiver<UpdateCheckResult> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let succeeded = run_updater_check(&vault_dir);
+        let refreshed = load_update_cache(&vault_dir);
+        let outcome = evaluate_check_outcome(succeeded, current_version, refreshed.as_ref());
+        let _ = tx.send(outcome);
+    });
+    rx
 }
 
 /// Launch the external `pin-vault-update` tool so the user can install an update.
