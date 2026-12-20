@@ -24,6 +24,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::errors::friendly_error_message;
 use crate::update_check::{
     available_update, current_app_version, load_update_cache, spawn_background_check_if_stale,
+    spawn_manual_update_check, UpdateCheckResult,
 };
 
 /// Duration before a viewed secret or copied clipboard entry is cleared.
@@ -1121,6 +1122,17 @@ pub fn resolve_gui_vault_dir(
     resolve_vault_dir(wsl_distro)
 }
 
+/// Current status of a manual update check in Vault Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateCheckStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    UpdateAvailable(String),
+    Failed,
+}
+
 /// Headless-testable state machine for Mode 1 (Desktop Vault Manager).
 #[derive(Debug, Clone)]
 enum DialogWorkerKind {
@@ -1158,7 +1170,9 @@ pub struct VaultUiState {
     pub unlock_live: DialogUnlockLive,
     pub available_update: Option<String>,
     pub update_dismissed: bool,
+    pub update_check_status: UpdateCheckStatus,
     update_check_rx: Option<Receiver<Option<String>>>,
+    manual_update_check_rx: Option<Receiver<UpdateCheckResult>>,
     async_outer: Option<std::sync::Arc<dyn OuterLayer>>,
     dialog_worker: Option<crate::worker::WorkerHandle>,
     dialog_worker_kind: Option<DialogWorkerKind>,
@@ -1202,7 +1216,9 @@ impl VaultUiState {
             unlock_live: DialogUnlockLive::default(),
             available_update: initial_update,
             update_dismissed: false,
+            update_check_status: UpdateCheckStatus::Idle,
             update_check_rx: None,
+            manual_update_check_rx: None,
             async_outer: None,
             dialog_worker: None,
             dialog_worker_kind: None,
@@ -1704,21 +1720,71 @@ impl VaultUiState {
         }
     }
 
-    /// Poll the background update check channel without blocking the UI thread.
-    pub fn poll_update_check(&mut self) {
-        let Some(ref rx) = self.update_check_rx else {
+    /// Start a detached manual update check that bypasses the 24-hour cache TTL.
+    pub fn start_manual_update_check(&mut self) {
+        if self.manual_update_check_rx.is_some() {
             return;
-        };
-        match rx.try_recv() {
-            Ok(maybe_ver) => {
-                if maybe_ver.is_some() {
-                    self.available_update = maybe_ver;
-                }
-                self.update_check_rx = None;
+        }
+        self.update_check_status = UpdateCheckStatus::Checking;
+        self.manual_update_check_rx = Some(spawn_manual_update_check(
+            self.vault_dir.clone(),
+            current_app_version(),
+        ));
+    }
+
+    /// Return true when a manual update check is in progress.
+    pub fn is_checking_for_updates(&self) -> bool {
+        self.manual_update_check_rx.is_some()
+    }
+
+    /// Apply the outcome of a manual update check to manager state.
+    pub fn apply_manual_update_check_result(&mut self, result: UpdateCheckResult) {
+        match result {
+            UpdateCheckResult::UpdateAvailable(version) => {
+                self.available_update = Some(version.clone());
+                self.update_dismissed = false;
+                self.update_check_status = UpdateCheckStatus::UpdateAvailable(version);
             }
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => {
-                self.update_check_rx = None;
+            UpdateCheckResult::UpToDate => {
+                self.available_update = None;
+                self.update_check_status = UpdateCheckStatus::UpToDate;
+            }
+            UpdateCheckResult::Failed => {
+                self.update_check_status = UpdateCheckStatus::Failed;
+            }
+        }
+    }
+
+    /// Poll background and manual update check channels without blocking the UI thread.
+    pub fn poll_update_check(&mut self) {
+        if let Some(ref rx) = self.update_check_rx {
+            match rx.try_recv() {
+                Ok(maybe_ver) => {
+                    if maybe_ver.is_some() {
+                        self.available_update = maybe_ver;
+                    }
+                    self.update_check_rx = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.update_check_rx = None;
+                }
+            }
+        }
+
+        let manual_event = match self.manual_update_check_rx {
+            Some(ref rx) => match rx.try_recv() {
+                Ok(result) => Some(Ok(result)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err(())),
+            },
+            None => None,
+        };
+        if let Some(event) = manual_event {
+            self.manual_update_check_rx = None;
+            match event {
+                Ok(result) => self.apply_manual_update_check_result(result),
+                Err(()) => self.apply_manual_update_check_result(UpdateCheckResult::Failed),
             }
         }
     }
@@ -2252,6 +2318,7 @@ impl VaultUiState {
         self.viewed_secret.is_some()
             || self.clipboard_dirty
             || self.update_check_rx.is_some()
+            || self.manual_update_check_rx.is_some()
             || self.status_banner.is_some()
     }
 

@@ -2,9 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use pin_vault_gui::state::{UpdateCheckStatus, VaultUiState};
 use pin_vault_gui::update_check::{
-    available_update, current_app_version, is_cache_stale, is_newer_version, load_update_cache,
-    parse_update_cache, resolve_app_version, UpdateCache,
+    available_update, current_app_version, evaluate_check_outcome, format_display_version,
+    is_cache_stale, is_newer_version, load_update_cache, parse_update_cache, resolve_app_version,
+    UpdateCache, UpdateCheckResult,
 };
 
 static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(1);
@@ -224,4 +226,99 @@ fn current_app_version_returns_valid_version_and_matches_pkg_when_unset() {
     {
         assert_eq!(version, env!("CARGO_PKG_VERSION"));
     }
+}
+
+#[test]
+fn format_display_version_normalizes_to_single_leading_v() {
+    assert_eq!(format_display_version("3.4.1"), "v3.4.1");
+    assert_eq!(format_display_version("v3.4.1"), "v3.4.1");
+    assert_eq!(format_display_version("V3.4.1"), "v3.4.1");
+    assert_eq!(format_display_version(" 3.4.1 "), "v3.4.1");
+    assert_eq!(format_display_version(" v3.4.1 "), "v3.4.1");
+}
+
+#[test]
+fn evaluate_check_outcome_classifies_available_up_to_date_and_failed() {
+    let newer_bare = UpdateCache {
+        checked_at: 1_700_000_000,
+        latest_version: "3.5.0".to_string(),
+    };
+    assert_eq!(
+        evaluate_check_outcome(true, "3.4.1", Some(&newer_bare)),
+        UpdateCheckResult::UpdateAvailable("3.5.0".to_string())
+    );
+
+    let newer_prefixed = UpdateCache {
+        checked_at: 1_700_000_000,
+        latest_version: "v3.5.0".to_string(),
+    };
+    assert_eq!(
+        evaluate_check_outcome(true, "3.4.1", Some(&newer_prefixed)),
+        UpdateCheckResult::UpdateAvailable("v3.5.0".to_string())
+    );
+
+    let equal = UpdateCache {
+        checked_at: 1_700_000_000,
+        latest_version: "v3.4.1".to_string(),
+    };
+    assert_eq!(
+        evaluate_check_outcome(true, "3.4.1", Some(&equal)),
+        UpdateCheckResult::UpToDate
+    );
+
+    let older = UpdateCache {
+        checked_at: 1_700_000_000,
+        latest_version: "3.3.9".to_string(),
+    };
+    assert_eq!(
+        evaluate_check_outcome(true, "3.4.1", Some(&older)),
+        UpdateCheckResult::UpToDate
+    );
+
+    assert_eq!(
+        evaluate_check_outcome(true, "3.4.1", None),
+        UpdateCheckResult::Failed
+    );
+
+    let malformed = UpdateCache {
+        checked_at: 1_700_000_000,
+        latest_version: "not-a-version".to_string(),
+    };
+    assert_eq!(
+        evaluate_check_outcome(true, "3.4.1", Some(&malformed)),
+        UpdateCheckResult::Failed
+    );
+
+    assert_eq!(
+        evaluate_check_outcome(false, "3.4.1", Some(&newer_prefixed)),
+        UpdateCheckResult::Failed
+    );
+}
+
+#[test]
+fn apply_manual_update_check_result_updates_state_transitions() {
+    let vault = TempVaultDir::new("manual-state");
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).expect("load empty vault");
+
+    assert_eq!(state.update_check_status, UpdateCheckStatus::Idle);
+    assert!(!state.is_checking_for_updates());
+
+    state.update_dismissed = true;
+    state.apply_manual_update_check_result(UpdateCheckResult::UpdateAvailable("v3.5.0".into()));
+    assert_eq!(state.available_update.as_deref(), Some("v3.5.0"));
+    assert!(!state.update_dismissed);
+    assert_eq!(
+        state.update_check_status,
+        UpdateCheckStatus::UpdateAvailable("v3.5.0".into())
+    );
+
+    state.update_dismissed = true;
+    state.apply_manual_update_check_result(UpdateCheckResult::Failed);
+    assert_eq!(state.available_update.as_deref(), Some("v3.5.0"));
+    assert!(state.update_dismissed);
+    assert_eq!(state.update_check_status, UpdateCheckStatus::Failed);
+
+    state.apply_manual_update_check_result(UpdateCheckResult::UpToDate);
+    assert!(state.available_update.is_none());
+    assert_eq!(state.update_check_status, UpdateCheckStatus::UpToDate);
 }
