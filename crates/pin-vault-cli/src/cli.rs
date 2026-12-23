@@ -1,8 +1,11 @@
 use pin_vault_core::crypto::validate_note;
 use pin_vault_core::delivery::{tokenize_receiver, validate_receiver_argv};
+use std::collections::BTreeMap;
+
 use pin_vault_core::meta::{
-    normalize_tags, validate_description, validate_entry_name, validate_kind,
-    validate_non_empty_label, validate_tag,
+    normalize_tags, validate_attribute_key, validate_attribute_value, validate_description,
+    validate_entry_name, validate_kind, validate_non_empty_label, validate_secret_key,
+    validate_tag, DeliveryPayloadMode, ATTR_LOGIN, ATTR_SERVICE,
 };
 use pin_vault_core::{validate_receivers, CoreError, ExitCode, ReceiverSpec};
 
@@ -63,6 +66,7 @@ pub struct ListArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddArgs {
     pub name: String,
+    pub secret_key: Option<String>,
     pub from_stdin: bool,
     pub receivers: Option<Vec<ReceiverSpec>>,
     pub note: Option<String>,
@@ -72,12 +76,15 @@ pub struct AddArgs {
     pub expects: Option<String>,
     pub receiver_target: Option<String>,
     pub receiver_tags: Vec<String>,
+    pub attributes: BTreeMap<String, String>,
+    pub delivery_format: Option<DeliveryPayloadMode>,
     pub wsl_distro: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GetArgs {
     pub name: Option<String>,
+    pub secret_key: Option<String>,
     pub wsl_distro: Option<String>,
 }
 
@@ -111,6 +118,7 @@ pub enum FieldPatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateArgs {
     pub name: Option<String>,
+    pub secret_key: Option<String>,
     pub part: Option<UpdatePart>,
     pub from_stdin: bool,
     pub receiver_argv: Option<Vec<String>>,
@@ -123,6 +131,13 @@ pub struct UpdateArgs {
     pub expects: FieldPatch,
     pub receiver_target: FieldPatch,
     pub receiver_tags: Vec<String>,
+    pub attributes: BTreeMap<String, String>,
+    pub delivery_format: Option<DeliveryPayloadMode>,
+    pub links: Vec<(String, String)>,
+    pub unlinks: Vec<(String, String)>,
+    pub link_all: Vec<String>,
+    pub remove_secret: Option<String>,
+    pub force: bool,
     pub wsl_distro: Option<String>,
 }
 
@@ -172,6 +187,52 @@ usage: pin-vault <command>
   repin                                       re-encrypt all entries under a new PIN
   gui                                         launch the desktop vault application
 "
+}
+
+/// Parse `<entity>` or `<entity>/<key>` and reject `/` in entity or invalid keys.
+pub fn parse_entry_address(raw: &str) -> Result<(String, Option<String>), CliError> {
+    if let Some((entity, key)) = raw.split_once('/') {
+        if key.contains('/') {
+            return Err(CliError::usage(format!(
+                "invalid entry address '{raw}': expected <entity> or <entity>/<key>"
+            )));
+        }
+        validate_entry_name(entity)?;
+        validate_secret_key(key)?;
+        Ok((entity.to_string(), Some(key.to_string())))
+    } else {
+        validate_entry_name(raw)?;
+        Ok((raw.to_string(), None))
+    }
+}
+
+fn parse_delivery_format(val: &str) -> Result<DeliveryPayloadMode, CliError> {
+    match val {
+        "auto" => Ok(DeliveryPayloadMode::Auto),
+        "raw" => Ok(DeliveryPayloadMode::Raw),
+        "json" => Ok(DeliveryPayloadMode::JsonBundleV1),
+        _ => Err(CliError::usage(format!(
+            "invalid --delivery-format '{val}': expected auto, raw, or json"
+        ))),
+    }
+}
+
+fn parse_attr_pair(raw: &str) -> Result<(String, String), CliError> {
+    let (key, val) = raw
+        .split_once('=')
+        .ok_or_else(|| CliError::usage(format!("invalid --attr '{raw}': expected <key>=<value>")))?;
+    validate_attribute_key(key)?;
+    validate_attribute_value(val)?;
+    Ok((key.to_string(), val.to_string()))
+}
+
+fn parse_link_pair(raw: &str, flag: &str) -> Result<(String, String), CliError> {
+    let (key, target) = raw
+        .split_once(':')
+        .ok_or_else(|| CliError::usage(format!("invalid {flag} '{raw}': expected <key>:<target>")))?;
+    validate_secret_key(key)?;
+    validate_non_empty_label(target, "receiver_target")?;
+    Ok((key.to_string(), target.to_string()))
 }
 
 fn split_target_receiver(spec: &str) -> Option<(&str, &str)> {
@@ -326,6 +387,8 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
     let mut expects: Option<String> = None;
     let mut receiver_target: Option<String> = None;
     let mut receiver_tags: Vec<String> = Vec::new();
+    let mut attributes = BTreeMap::new();
+    let mut delivery_format: Option<DeliveryPayloadMode> = None;
     let mut wsl_distro: Option<String> = None;
 
     let mut i = 0;
@@ -380,6 +443,25 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
                 validate_tag(val)?;
                 receiver_tags.push(val.to_string());
             }
+            "--login" => {
+                let val = take_flag_value(args, &mut i, "--login")?;
+                validate_attribute_value(val)?;
+                attributes.insert(ATTR_LOGIN.to_string(), val.to_string());
+            }
+            "--service" => {
+                let val = take_flag_value(args, &mut i, "--service")?;
+                validate_attribute_value(val)?;
+                attributes.insert(ATTR_SERVICE.to_string(), val.to_string());
+            }
+            "--attr" => {
+                let val = take_flag_value(args, &mut i, "--attr")?;
+                let (k, v) = parse_attr_pair(val)?;
+                attributes.insert(k, v);
+            }
+            "--delivery-format" => {
+                let val = take_flag_value(args, &mut i, "--delivery-format")?;
+                delivery_format = Some(parse_delivery_format(val)?);
+            }
             "--wsl-distro" => {
                 let val = take_flag_value(args, &mut i, "--wsl-distro")?;
                 if val.trim().is_empty() {
@@ -402,12 +484,12 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
         i += 1;
     }
 
-    let name = name.ok_or_else(|| {
+    let raw_name = name.ok_or_else(|| {
         CliError::usage(
             "usage: pin-vault add <name> [--stdin] [--receiver <cmd|target=cmd>]... [--receiver-arg <a>...] [-- <argv...>] [--note <text>]",
         )
     })?;
-    validate_entry_name(&name)?;
+    let (name, secret_key) = parse_entry_address(&raw_name)?;
 
     let receiver_sources = usize::from(!raw_receivers.is_empty())
         + usize::from(has_receiver_arg)
@@ -515,6 +597,7 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
 
     Ok(AddArgs {
         name,
+        secret_key,
         from_stdin,
         receivers,
         note,
@@ -524,12 +607,15 @@ fn parse_add(args: &[String]) -> Result<AddArgs, CliError> {
         expects,
         receiver_target,
         receiver_tags,
+        attributes,
+        delivery_format,
         wsl_distro,
     })
 }
 
 fn parse_get(args: &[String]) -> Result<GetArgs, CliError> {
     let mut name: Option<String> = None;
+    let mut secret_key: Option<String> = None;
     let mut wsl_distro: Option<String> = None;
 
     let mut i = 0;
@@ -549,14 +635,19 @@ fn parse_get(args: &[String]) -> Result<GetArgs, CliError> {
                 if name.is_some() {
                     return Err(CliError::usage("usage: pin-vault get [name]"));
                 }
-                validate_entry_name(positional)?;
-                name = Some(positional.to_string());
+                let (entity, key) = parse_entry_address(positional)?;
+                name = Some(entity);
+                secret_key = key;
             }
         }
         i += 1;
     }
 
-    Ok(GetArgs { name, wsl_distro })
+    Ok(GetArgs {
+        name,
+        secret_key,
+        wsl_distro,
+    })
 }
 
 fn parse_field_patch(val: &str, validator: impl FnOnce(&str) -> Result<(), CoreError>) -> Result<FieldPatch, CliError> {
@@ -570,6 +661,7 @@ fn parse_field_patch(val: &str, validator: impl FnOnce(&str) -> Result<(), CoreE
 
 fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
     let mut name: Option<String> = None;
+    let mut secret_key: Option<String> = None;
     let mut part: Option<UpdatePart> = None;
     let mut parts_count = 0usize;
     let mut from_stdin = false;
@@ -589,6 +681,13 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
     let mut expects = FieldPatch::Keep;
     let mut receiver_target = FieldPatch::Keep;
     let mut receiver_tags: Vec<String> = Vec::new();
+    let mut attributes = BTreeMap::new();
+    let mut delivery_format: Option<DeliveryPayloadMode> = None;
+    let mut links = Vec::new();
+    let mut unlinks = Vec::new();
+    let mut link_all = Vec::new();
+    let mut remove_secret: Option<String> = None;
+    let mut force = false;
     let mut wsl_distro: Option<String> = None;
 
     let mut i = 0;
@@ -682,6 +781,44 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
                 validate_tag(val)?;
                 receiver_tags.push(val.to_string());
             }
+            "--login" => {
+                let val = take_flag_value(args, &mut i, "--login")?;
+                validate_attribute_value(val)?;
+                attributes.insert(ATTR_LOGIN.to_string(), val.to_string());
+            }
+            "--service" => {
+                let val = take_flag_value(args, &mut i, "--service")?;
+                validate_attribute_value(val)?;
+                attributes.insert(ATTR_SERVICE.to_string(), val.to_string());
+            }
+            "--attr" => {
+                let val = take_flag_value(args, &mut i, "--attr")?;
+                let (k, v) = parse_attr_pair(val)?;
+                attributes.insert(k, v);
+            }
+            "--delivery-format" => {
+                let val = take_flag_value(args, &mut i, "--delivery-format")?;
+                delivery_format = Some(parse_delivery_format(val)?);
+            }
+            "--link" => {
+                let val = take_flag_value(args, &mut i, "--link")?;
+                links.push(parse_link_pair(val, "--link")?);
+            }
+            "--unlink" => {
+                let val = take_flag_value(args, &mut i, "--unlink")?;
+                unlinks.push(parse_link_pair(val, "--unlink")?);
+            }
+            "--link-all" => {
+                let val = take_flag_value(args, &mut i, "--link-all")?;
+                validate_non_empty_label(val, "receiver_target")?;
+                link_all.push(val.to_string());
+            }
+            "--remove-secret" => {
+                let val = take_flag_value(args, &mut i, "--remove-secret")?;
+                validate_secret_key(val)?;
+                remove_secret = Some(val.to_string());
+            }
+            "--force" => force = true,
             "--wsl-distro" => {
                 let val = take_flag_value(args, &mut i, "--wsl-distro")?;
                 if val.trim().is_empty() {
@@ -700,8 +837,9 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
                         "one name, and a value is never an argument: --token asks for it",
                     ));
                 }
-                validate_entry_name(positional)?;
-                name = Some(positional.to_string());
+                let (entity, key) = parse_entry_address(positional)?;
+                name = Some(entity);
+                secret_key = key;
             }
         }
         i += 1;
@@ -808,6 +946,7 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
 
     Ok(UpdateArgs {
         name,
+        secret_key,
         part,
         from_stdin,
         receiver_argv,
@@ -820,6 +959,13 @@ fn parse_update(args: &[String]) -> Result<UpdateArgs, CliError> {
         expects,
         receiver_target,
         receiver_tags,
+        attributes,
+        delivery_format,
+        links,
+        unlinks,
+        link_all,
+        remove_secret,
+        force,
         wsl_distro,
     })
 }
@@ -1094,6 +1240,7 @@ mod tests {
             upd,
             CommandKind::Update(UpdateArgs {
                 name: Some("gate".into()),
+                secret_key: None,
                 part: None,
                 from_stdin: false,
                 receiver_argv: None,
@@ -1106,6 +1253,13 @@ mod tests {
                 expects: FieldPatch::Clear,
                 receiver_target: FieldPatch::Clear,
                 receiver_tags: vec![],
+                attributes: BTreeMap::new(),
+                delivery_format: None,
+                links: vec![],
+                unlinks: vec![],
+                link_all: vec![],
+                remove_secret: None,
+                force: false,
                 wsl_distro: None,
             })
         );

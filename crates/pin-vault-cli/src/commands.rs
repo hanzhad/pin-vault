@@ -6,7 +6,7 @@ use pin_vault_core::crypto::validate_note;
 use pin_vault_core::delivery::{
     deliver_to_receivers, filter_receivers, tokenize_receiver, validate_receiver_argv,
 };
-use pin_vault_core::meta::VaultEntryInfo;
+use pin_vault_core::meta::{SecretBinding, VaultEntryInfo};
 use pin_vault_core::paths::resolve_vault_dir;
 use pin_vault_core::storage::{
     decrypt_entry, encrypt_and_store_entry, encrypt_and_store_entry_receivers, remove_entry,
@@ -57,6 +57,35 @@ fn write_json_line(value: &serde_json::Value) -> Result<(), CliError> {
     Ok(())
 }
 
+fn build_sorted_links(meta: &EntryMetadata) -> Vec<serde_json::Value> {
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    for recv in &meta.receivers {
+        match &recv.binding {
+            SecretBinding::All => {
+                for secret in &meta.secrets {
+                    pairs.push((secret.key.as_str(), recv.target.as_str()));
+                }
+            }
+            SecretBinding::Keys(keys) => {
+                for key in keys {
+                    pairs.push((key.as_str(), recv.target.as_str()));
+                }
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+        .into_iter()
+        .map(|(secret_key, receiver_target)| {
+            json!({
+                "secret_key": secret_key,
+                "receiver_target": receiver_target,
+            })
+        })
+        .collect()
+}
+
 fn cmd_list(args: ListArgs) -> Result<(), CliError> {
     let vault_dir = resolve_vault_dir(args.wsl_distro.as_deref())?;
     let vault_exists = vault_dir.is_dir();
@@ -83,24 +112,51 @@ fn cmd_list(args: ListArgs) -> Result<(), CliError> {
 
     if args.json {
         if is_detailed {
+            let detailed: Vec<serde_json::Value> = filtered
+                .iter()
+                .map(|entry| {
+                    let meta = MetaStore::read_entry_meta(&vault_dir, &entry.name);
+                    let mut obj = serde_json::to_value(entry).unwrap_or_else(|_| json!({}));
+                    if let Some(map) = obj.as_object_mut() {
+                        match meta {
+                            Some(m) => {
+                                let links = build_sorted_links(&m);
+                                map.insert("secrets".to_string(), json!(m.secrets));
+                                map.insert("attributes".to_string(), json!(m.attributes));
+                                map.insert("links".to_string(), json!(links));
+                            }
+                            None => {
+                                map.insert("secrets".to_string(), json!([]));
+                                map.insert("attributes".to_string(), json!({}));
+                                map.insert("links".to_string(), json!([]));
+                            }
+                        }
+                    }
+                    obj
+                })
+                .collect();
             return write_json_line(&json!({
-                "version": 2,
+                "version": 3,
                 "vault_exists": vault_exists,
-                "entry_count": filtered.len(),
-                "entries": filtered,
+                "entry_count": detailed.len(),
+                "entries": detailed,
             }));
         }
         let compact: Vec<serde_json::Value> = filtered
             .iter()
             .map(|entry| {
+                let meta = MetaStore::read_entry_meta(&vault_dir, &entry.name);
                 json!({
                     "name": entry.name,
                     "description": entry.description,
+                    "secret_count": meta.as_ref().map(|m| m.secrets.len()),
+                    "receiver_count": meta.as_ref().map(|m| m.receivers.len()),
+                    "deliverable": meta.as_ref().map(|m| !m.receivers.is_empty()),
                 })
             })
             .collect();
         return write_json_line(&json!({
-            "version": 2,
+            "version": 3,
             "vault_exists": vault_exists,
             "entry_count": compact.len(),
             "entries": compact,

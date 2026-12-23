@@ -83,7 +83,7 @@ fn list_missing_vault_compact_and_detailed() {
         assert_eq!(
             parsed,
             serde_json::json!({
-                "version": 2,
+                "version": 3,
                 "vault_exists": false,
                 "entry_count": 0,
                 "entries": []
@@ -152,13 +152,13 @@ fn list_compact_vs_detailed_and_filters_without_outer_unwrap() {
     assert_eq!(
         compact_json,
         serde_json::json!({
-            "version": 2,
+            "version": 3,
             "vault_exists": true,
             "entry_count": 3,
             "entries": [
-                {"name": "alpha", "description": null},
-                {"name": "no-meta", "description": null},
-                {"name": "zeta", "description": "Runner PAT"}
+                {"name": "alpha", "description": null, "secret_count": 1, "receiver_count": 0, "deliverable": false},
+                {"name": "no-meta", "description": null, "secret_count": null, "receiver_count": null, "deliverable": null},
+                {"name": "zeta", "description": "Runner PAT", "secret_count": 1, "receiver_count": 1, "deliverable": true}
             ]
         })
     );
@@ -179,7 +179,7 @@ fn list_compact_vs_detailed_and_filters_without_outer_unwrap() {
     let detailed_json_out = run_no_wrap(&["list", "--detailed", "--json"]);
     assert_eq!(detailed_json_out.status.code(), Some(0));
     let detailed_json: Value = serde_json::from_slice(&detailed_json_out.stdout).unwrap();
-    assert_eq!(detailed_json["version"], 2);
+    assert_eq!(detailed_json["version"], 3);
     assert_eq!(detailed_json["vault_exists"], true);
     assert_eq!(detailed_json["entry_count"], 3);
     assert_eq!(detailed_json["entries"][2]["name"], "zeta");
@@ -206,7 +206,7 @@ fn list_compact_vs_detailed_and_filters_without_outer_unwrap() {
     let by_name_json_out = run_no_wrap(&["list", "--name", "alpha", "--name", "zeta", "--json"]);
     assert_eq!(by_name_json_out.status.code(), Some(0));
     let by_name_json: Value = serde_json::from_slice(&by_name_json_out.stdout).unwrap();
-    assert_eq!(by_name_json["version"], 2);
+    assert_eq!(by_name_json["version"], 3);
     assert_eq!(by_name_json["vault_exists"], true);
     assert_eq!(by_name_json["entry_count"], 2);
     assert_eq!(by_name_json["entries"][0]["name"], "alpha");

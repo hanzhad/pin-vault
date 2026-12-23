@@ -42,7 +42,7 @@ fn json_contracts_and_cross_platform_exit_codes() {
     let lv: Value = serde_json::from_slice(&lst.stdout).unwrap();
     assert_eq!(
         lv,
-        serde_json::json!({"version": 2, "vault_exists": false, "entry_count": 0, "entries": []})
+        serde_json::json!({"version": 3, "vault_exists": false, "entry_count": 0, "entries": []})
     );
 
     // 64: usage errors (invalid name, unknown cmd, edit, status, conflicting flags).
@@ -52,7 +52,7 @@ fn json_contracts_and_cross_platform_exit_codes() {
         &["status"],
         &["status", "--json"],
         &["add", ".dotstart"],
-        &["add", "bad/slash"],
+        &["add", "bad/slash/extra"],
         &["add", "ok", "--receiver", "cat", "--receiver-arg", "cat"],
         &["update", "ok", "--tag", "ci", "--clear-tags"],
         &["update", "ok", "--stdin"],

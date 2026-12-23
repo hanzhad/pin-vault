@@ -93,7 +93,7 @@ jobs:
         run: |
           out="$(PIN_VAULT_HOME="$RUNNER_TEMP/pv-musl-smoke" target/x86_64-unknown-linux-musl/release/pin-vault list --json)"
           printf '%s\n' "$out"
-          python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d == {"version": 2, "vault_exists": False, "entry_count": 0, "entries": []}, d' "$out"
+          python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d == {"version": 3, "vault_exists": False, "entry_count": 0, "entries": []}, d' "$out"
 
   e2e:
     strategy:
