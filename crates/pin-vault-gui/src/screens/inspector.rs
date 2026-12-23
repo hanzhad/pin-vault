@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use eframe::egui::{self, Align, Id, Layout, Margin, PopupCloseBehavior, Rect, RichText};
-use pin_vault_core::meta::VaultEntryInfo;
+use pin_vault_core::meta::{SecretMetadata, VaultEntryInfo, ATTR_LOGIN, ATTR_SERVICE};
 
 use crate::kit::icons::{draw_icon, Icon};
 use crate::kit::primitives::{
@@ -15,7 +15,7 @@ use crate::kit::tokens::{
     font_body_sm, font_label_md, font_mono_md, font_mono_sm, font_title_sm, Palette,
     MODAL_DEFAULT_WIDTH, RADIUS_DEFAULT, RADIUS_MD, RADIUS_SM, SPACE_MD, SPACE_SM, SPACE_XS,
 };
-use crate::state::{ActiveDialog, UnlockScope, VaultUiState, SECRET_AUTO_CLEAR_DURATION};
+use crate::state::{ActiveDialog, StatusBanner, UnlockScope, VaultUiState, SECRET_AUTO_CLEAR_DURATION};
 
 /// Outcome returned by `render_entry_inspector`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -75,6 +75,8 @@ pub fn render_entry_inspector(
         MODAL_DEFAULT_WIDTH,
         can_close,
         |ui| {
+            let is_login = state.is_login_entry(&info.name);
+            let has_receivers = info.receiver_present == Some(true) || !info.receivers.is_empty();
             render_kind_and_tag_pills(ui, p, &info);
             render_action_row(ui, p, state, &info, dialog_focus_armed);
 
@@ -83,13 +85,26 @@ pub fn render_entry_inspector(
                 render_viewed_secret_card(ctx, ui, p, state, now);
             }
 
-            ui.add_space(SPACE_MD);
-            if let Some(target) = render_receivers_section(ui, p, &info) {
-                state.open_unlock_dialog(UnlockScope::EntryTarget {
-                    entry: info.name.clone(),
-                    target,
-                });
-                *dialog_focus_armed = true;
+            if is_login {
+                ui.add_space(SPACE_MD);
+                render_login_fields_section(ctx, ui, p, state, &info, dialog_focus_armed);
+            } else {
+                let secret_items = state.entry_secret_items(&info.name).to_vec();
+                if secret_items.len() >= 2 {
+                    ui.add_space(SPACE_MD);
+                    render_secret_items_section(ui, p, &secret_items);
+                }
+            }
+
+            if !is_login || has_receivers {
+                ui.add_space(SPACE_MD);
+                if let Some(target) = render_receivers_section(ui, p, &info) {
+                    state.open_unlock_dialog(UnlockScope::EntryTarget {
+                        entry: info.name.clone(),
+                        target,
+                    });
+                    *dialog_focus_armed = true;
+                }
             }
         },
     );
@@ -133,11 +148,18 @@ fn render_action_row(
         .as_ref()
         .is_some_and(|v| v.entry_name == info.name);
     let has_receivers = info.receiver_present == Some(true) || !info.receivers.is_empty();
+    let is_composite = info.receivers.len() >= 2 || state.entry_secret_items(&info.name).len() >= 2;
     let popup_id = ui.make_persistent_id(("inspector_more_menu", &info.name));
 
     ui.horizontal_wrapped(|ui| {
         if has_receivers {
             if primary_button_with_icon(ui, p, Icon::Unlock, "Unlock & deliver", true).clicked() {
+                state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
+                *dialog_focus_armed = true;
+            }
+            if is_composite
+                && tonal_button(ui, p, "Unlock all", true).clicked()
+            {
                 state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
                 *dialog_focus_armed = true;
             }
@@ -391,6 +413,110 @@ fn render_viewed_secret_card(
             }
         }
     }
+}
+
+fn render_login_fields_section(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    state: &mut VaultUiState,
+    info: &VaultEntryInfo,
+    dialog_focus_armed: &mut bool,
+) {
+    let service = state
+        .entry_attribute(&info.name, ATTR_SERVICE)
+        .map(str::to_owned);
+    let login = state
+        .entry_attribute(&info.name, ATTR_LOGIN)
+        .map(str::to_owned);
+
+    if let Some(val) = service {
+        render_copyable_attr_row(ctx, ui, p, state, "Site / Service", &val);
+        ui.add_space(SPACE_SM);
+    }
+    if let Some(val) = login {
+        render_copyable_attr_row(ctx, ui, p, state, "Login / Email", &val);
+        ui.add_space(SPACE_SM);
+    }
+
+    surface_panel(
+        ui,
+        p.surface_container,
+        RADIUS_DEFAULT,
+        Margin::symmetric(SPACE_MD as i8, SPACE_SM as i8),
+        |ui| {
+            ui.label(
+                RichText::new("Password")
+                    .font(font_label_md())
+                    .color(p.on_surface_variant),
+            );
+            ui.add_space(SPACE_XS);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("••••••••")
+                        .font(font_mono_md())
+                        .color(p.on_surface),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if tonal_button(ui, p, "Show / Copy Password (PIN)", true).clicked() {
+                        state.open_view_secret_prompt();
+                        *dialog_focus_armed = true;
+                    }
+                });
+            });
+        },
+    );
+}
+
+fn render_copyable_attr_row(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    state: &mut VaultUiState,
+    label: &str,
+    value: &str,
+) {
+    surface_panel(
+        ui,
+        p.surface_container,
+        RADIUS_DEFAULT,
+        Margin::symmetric(SPACE_MD as i8, SPACE_SM as i8),
+        |ui| {
+            ui.label(
+                RichText::new(label)
+                    .font(font_label_md())
+                    .color(p.on_surface_variant),
+            );
+            ui.add_space(SPACE_XS);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(value)
+                        .font(font_mono_md())
+                        .color(p.on_surface),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if tonal_button(ui, p, "Copy", true).clicked() {
+                        ctx.copy_text(value.to_owned());
+                        state.status_banner = Some(StatusBanner::info(format!("{label} copied.")));
+                    }
+                });
+            });
+        },
+    );
+}
+
+fn render_secret_items_section(ui: &mut egui::Ui, p: &Palette, items: &[SecretMetadata]) {
+    ui.label(
+        RichText::new("Secrets")
+            .font(font_title_sm())
+            .color(p.on_surface),
+    );
+    ui.add_space(SPACE_SM);
+    ui.horizontal_wrapped(|ui| {
+        for item in items {
+            status_badge(ui, p, &item.key, BadgeTone::Neutral);
+        }
+    });
 }
 
 fn render_receivers_section(

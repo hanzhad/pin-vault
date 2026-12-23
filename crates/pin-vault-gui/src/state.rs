@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -11,7 +11,7 @@ use pin_vault_core::delivery::{
 };
 use pin_vault_core::meta::{
     validate_description, validate_kind, validate_non_empty_label, validate_tag,
-    EntryMetadata, MetaStore, VaultEntryInfo,
+    EntryMetadata, MetaStore, SecretMetadata, VaultEntryInfo, ATTR_LOGIN, ATTR_SERVICE,
 };
 use pin_vault_core::{
     decrypt_entry, encrypt_and_store_entry_receivers, remove_entry, repin_all, resolve_vault_dir,
@@ -493,11 +493,21 @@ enum DialogWorkerKind {
     Repin,
 }
 
+/// Active top-level context tab on the Home screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HomeTab {
+    #[default]
+    Secrets,
+    Logins,
+}
+
 pub struct VaultUiState {
     pub vault_dir: PathBuf,
     pub view: ManagerView,
     pub theme: ThemePreference,
     pub entries: Vec<VaultEntryInfo>,
+    pub entry_meta: BTreeMap<String, EntryMetadata>,
+    pub active_tab: HomeTab,
     pub search_text: String,
     pub tag_filter: Option<String>,
     pub kind_filter: Option<String>,
@@ -539,6 +549,8 @@ impl VaultUiState {
             view: ManagerView::Entries,
             theme: ThemePreference::System,
             entries: Vec::new(),
+            entry_meta: BTreeMap::new(),
+            active_tab: HomeTab::default(),
             search_text: String::new(),
             tag_filter: None,
             kind_filter: None,
@@ -663,6 +675,14 @@ impl VaultUiState {
     /// Reload entry metadata from disk without invoking any outer layer or PIN prompt.
     pub fn refresh(&mut self) -> Result<(), CoreError> {
         self.entries = MetaStore::list_entries(&self.vault_dir)?;
+        self.entry_meta = self
+            .entries
+            .iter()
+            .filter_map(|e| {
+                MetaStore::read_entry_meta(&self.vault_dir, &e.name)
+                    .map(|m| (e.name.clone(), m))
+            })
+            .collect();
         if let Some(ref selected) = self.selected_entry {
             if !self.entries.iter().any(|e| &e.name == selected) {
                 self.selected_entry = None;
@@ -754,7 +774,74 @@ impl VaultUiState {
                             .iter()
                             .any(|t| t.to_ascii_lowercase().contains(&query))
                 });
-                in_name || in_desc || in_kind || in_expects || in_target || in_tags || in_receivers
+                let in_meta = self.entry_meta.get(&entry.name).is_some_and(|m| {
+                    m.attributes
+                        .values()
+                        .any(|v| v.to_ascii_lowercase().contains(&query))
+                        || m.secrets
+                            .iter()
+                            .any(|s| s.key.to_ascii_lowercase().contains(&query))
+                });
+                in_name
+                    || in_desc
+                    || in_kind
+                    || in_expects
+                    || in_target
+                    || in_tags
+                    || in_receivers
+                    || in_meta
+            })
+            .collect()
+    }
+
+    /// Return true when an entry routes to the Logins tab.
+    pub fn is_login_entry(&self, name: &str) -> bool {
+        self.entry_meta.get(name).is_some_and(|meta| {
+            meta.attributes.contains_key(ATTR_SERVICE)
+                || meta.attributes.contains_key(ATTR_LOGIN)
+        })
+    }
+
+    /// Return a public metadata attribute value for an entry.
+    pub fn entry_attribute(&self, name: &str, key: &str) -> Option<&str> {
+        self.entry_meta
+            .get(name)
+            .and_then(|meta| meta.attributes.get(key))
+            .map(String::as_str)
+    }
+
+    /// Return non-secret key metadata entries for an entry.
+    pub fn entry_secret_items(&self, name: &str) -> &[SecretMetadata] {
+        self.entry_meta
+            .get(name)
+            .map(|meta| meta.secrets.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Return `(secrets_count, logins_count)` across all loaded entries.
+    pub fn tab_counts(&self) -> (usize, usize) {
+        let logins = self
+            .entries
+            .iter()
+            .filter(|e| self.is_login_entry(&e.name))
+            .count();
+        (self.entries.len().saturating_sub(logins), logins)
+    }
+
+    /// Return entries matching filters and active tab (search spans both tabs).
+    pub fn visible_entries(&self) -> Vec<&VaultEntryInfo> {
+        let query_active = !self.search_text.trim().is_empty();
+        self.filtered_entries()
+            .into_iter()
+            .filter(|entry| {
+                if query_active {
+                    return true;
+                }
+                let is_login = self.is_login_entry(&entry.name);
+                match self.active_tab {
+                    HomeTab::Secrets => !is_login,
+                    HomeTab::Logins => is_login,
+                }
             })
             .collect()
     }
