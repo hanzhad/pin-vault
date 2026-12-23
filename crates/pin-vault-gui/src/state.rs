@@ -13,7 +13,7 @@ use pin_vault_core::meta::{
     validate_description, validate_kind, validate_non_empty_label, validate_tag,
     EntryMetadata, MetaStore, SecretMetadata, VaultEntryInfo, ATTR_LOGIN, ATTR_SERVICE,
 };
-use pin_vault_core::storage::{decrypt_entry_record, encrypt_and_store_record};
+use pin_vault_core::storage::encrypt_and_store_record;
 use pin_vault_core::{
     decrypt_entry, encrypt_and_store_entry_receivers, remove_entry, repin_all, resolve_vault_dir,
     validate_entry_name, validate_receivers, verify_pin_any, CoreError, ExitCode,
@@ -362,6 +362,7 @@ struct ValidatedAddEntry {
     receivers: Vec<ReceiverSpec>,
     note: Zeroizing<String>,
     meta: EntryMetadata,
+    v3_record: Option<pin_vault_core::model::DecryptedRecord>,
 }
 
 fn validate_add_entry_form(
@@ -404,12 +405,57 @@ fn validate_add_entry_form(
         }
     }
 
+    let v3_record = if form.mode == AddEntryMode::Secret
+        && (form.total_secrets() > 1 || !form.secret_key.trim().is_empty() || !form.receiver_bindings.is_empty())
+    {
+        use pin_vault_core::meta::{validate_secret_key, DeliveryPayloadMode, EntryFormat, SecretBinding, DEFAULT_SECRET_KEY};
+        use pin_vault_core::model::{DecryptedRecord, ReceiverSpec as ModelRx, SecretItem};
+        let mut keys = Vec::with_capacity(form.total_secrets());
+        let first_key = optional_trimmed(&form.secret_key).unwrap_or_else(|| DEFAULT_SECRET_KEY.to_owned());
+        validate_secret_key(&first_key)?;
+        let mut secrets = vec![SecretItem { key: first_key.clone(), value: secret.clone(), note: Zeroizing::new(String::new()) }];
+        keys.push(first_key);
+        for (i, d) in form.extra_secrets.iter().enumerate() {
+            let k = optional_trimmed(&d.key).unwrap_or_else(|| format!("item-{}", i + 2));
+            validate_secret_key(&k)?;
+            if keys.contains(&k) { return Err(CoreError::InvalidInput(format!("duplicate secret key '{k}'"))); }
+            let val = SecretBytes::from_zeroizing(Zeroizing::new(d.value.as_bytes().to_vec()))?;
+            keys.push(k.clone());
+            secrets.push(SecretItem { key: k, value: val, note: Zeroizing::new(String::new()) });
+        }
+        let model_rxs = receivers.iter().enumerate().map(|(rx_idx, r)| {
+            let bound: Vec<String> = keys.iter().enumerate()
+                .filter(|(si, _)| form.is_secret_bound(rx_idx, *si))
+                .map(|(_, k)| k.clone()).collect();
+            let binding = if bound.len() == keys.len() { SecretBinding::All } else { SecretBinding::Keys(bound) };
+            ModelRx { target: r.target.clone(), argv: r.argv.clone(), tags: r.tags.clone(), binding, payload_mode: DeliveryPayloadMode::Auto }
+        }).collect();
+        meta.schema = 3;
+        Some(DecryptedRecord { format: EntryFormat::PinVault4, secrets, receivers: model_rxs, note: form.note.clone() })
+    } else if !meta.attributes.is_empty() {
+        use pin_vault_core::meta::{DeliveryPayloadMode, EntryFormat, SecretBinding, DEFAULT_SECRET_KEY};
+        use pin_vault_core::model::{DecryptedRecord, ReceiverSpec as ModelRx, SecretItem};
+        meta.schema = 3;
+        Some(DecryptedRecord {
+            format: EntryFormat::PinVault4,
+            secrets: vec![SecretItem { key: DEFAULT_SECRET_KEY.to_owned(), value: secret.clone(), note: Zeroizing::new(String::new()) }],
+            receivers: receivers.iter().map(|r| ModelRx {
+                target: r.target.clone(), argv: r.argv.clone(), tags: r.tags.clone(),
+                binding: SecretBinding::Keys(vec![DEFAULT_SECRET_KEY.to_owned()]), payload_mode: DeliveryPayloadMode::Auto,
+            }).collect(),
+            note: form.note.clone(),
+        })
+    } else {
+        None
+    };
+
     Ok(ValidatedAddEntry {
         name,
         secret,
         receivers,
         note: form.note.clone(),
         meta,
+        v3_record,
     })
 }
 
@@ -1179,16 +1225,13 @@ impl VaultUiState {
             let _ = verify_pin_any(&self.vault_dir, &existing_names, &pin, outer)?;
         }
 
-        encrypt_and_store_entry_receivers(
-            &self.vault_dir,
-            &validated.name,
-            &pin,
-            &validated.receivers,
-            &validated.secret,
-            validated.note.as_str(),
-            &validated.meta,
-            outer,
-        )?;
+        match validated.v3_record {
+            Some(ref rec) => encrypt_and_store_record(&self.vault_dir, &validated.name, &pin, rec, &validated.meta, outer)?,
+            None => encrypt_and_store_entry_receivers(
+                &self.vault_dir, &validated.name, &pin, &validated.receivers,
+                &validated.secret, validated.note.as_str(), &validated.meta, outer,
+            )?,
+        }
 
         let name = validated.name;
         self.close_dialog();
@@ -1285,87 +1328,15 @@ impl VaultUiState {
         let pin = PinBuffer::from_string((*pin_text).clone());
         drop(pin_text);
 
-        match decrypt_entry(&self.vault_dir, &validated.entry_name, &pin, outer) {
-            Ok(existing) => {
-                let final_secret = validated.new_secret.unwrap_or_else(|| existing.secret.clone());
-                let final_receivers = validated
-                    .new_receivers
-                    .unwrap_or_else(|| existing.receivers.clone());
-                let final_note = if validated.replace_note {
-                    validated.note
-                } else {
-                    let mut z = Zeroizing::new(String::with_capacity(existing.note.len()));
-                    z.push_str(existing.note.as_str());
-                    z
-                };
-                let meta = EntryMetadata::new_v2(
-                    !final_receivers.is_empty(),
-                    validated.kind,
-                    validated.description,
-                    validated.tags,
-                    validated.expects,
-                    validated.receiver_target,
-                )?;
-                encrypt_and_store_entry_receivers(
-                    &self.vault_dir,
-                    &validated.entry_name,
-                    &pin,
-                    &final_receivers,
-                    &final_secret,
-                    final_note.as_str(),
-                    &meta,
-                    outer,
-                )?;
-            }
-            Err(_) => {
-                let mut record =
-                    decrypt_entry_record(&self.vault_dir, &validated.entry_name, &pin, outer)?;
-                if let Some(new_secret) = validated.new_secret {
-                    if let Some(first) = record.secrets.first_mut() {
-                        first.value = new_secret;
-                    }
-                }
-                if let Some(new_receivers) = validated.new_receivers {
-                    record.receivers = new_receivers
-                        .into_iter()
-                        .map(|r| pin_vault_core::model::ReceiverSpec {
-                            target: r.target.clone(),
-                            argv: r.argv.clone(),
-                            tags: r.tags.clone(),
-                            binding: pin_vault_core::meta::SecretBinding::Keys(vec![
-                                pin_vault_core::meta::DEFAULT_SECRET_KEY.to_owned(),
-                            ]),
-                            payload_mode: pin_vault_core::meta::DeliveryPayloadMode::Auto,
-                        })
-                        .collect();
-                }
-                if validated.replace_note {
-                    record.note = validated.note;
-                }
-                let mut meta = EntryMetadata::new_v2(
-                    !record.receivers.is_empty(),
-                    validated.kind,
-                    validated.description,
-                    validated.tags,
-                    validated.expects,
-                    validated.receiver_target,
-                )?;
-                if let Some(existing_meta) = self.entry_meta.get(&validated.entry_name) {
-                    meta.attributes = existing_meta.attributes.clone();
-                    meta.secrets = existing_meta.secrets.clone();
-                }
-                meta.schema = 3;
-                encrypt_and_store_record(
-                    &self.vault_dir,
-                    &validated.entry_name,
-                    &pin,
-                    &record,
-                    &meta,
-                    outer,
-                )?;
-            }
-        }
-
+        let req = crate::worker::UpdateEntryRequest {
+            vault_dir: self.vault_dir.clone(), entry_name: validated.entry_name.clone(), pin,
+            new_secret: validated.new_secret, new_receivers: validated.new_receivers,
+            replace_note: validated.replace_note, note: validated.note, kind: validated.kind,
+            description: validated.description, tags: validated.tags, expects: validated.expects,
+            receiver_target: validated.receiver_target,
+            existing_meta: self.entry_meta.get(&validated.entry_name).cloned(),
+        };
+        crate::worker::update_entry_single_decrypt(&req, outer)?;
         let entry_name = validated.entry_name;
         self.close_dialog();
         self.refresh()?;

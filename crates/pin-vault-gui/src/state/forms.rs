@@ -196,6 +196,17 @@ impl AddEntryForm {
         }
     }
 
+    pub fn remove_extra_secret(&mut self, rm: usize) {
+        self.extra_secrets.remove(rm);
+        let removed_idx = rm + 1;
+        let total = self.total_secrets();
+        for list in &mut self.receiver_bindings {
+            list.retain(|&i| i != removed_idx);
+            for i in list.iter_mut() { if *i > removed_idx { *i -= 1; } }
+            if list.is_empty() { *list = (0..total).collect(); }
+        }
+    }
+
     pub fn zeroize_sensitive(&mut self) {
         self.secret.zeroize();
         for d in &mut self.extra_secrets { d.value.zeroize(); d.revealed = false; }
@@ -462,6 +473,8 @@ pub fn validate_add_fields_inline(
         errors.secret = Some("Secret value must not be empty.".to_string());
     } else if form.secret.len() > MAX_SECRET_BYTES {
         errors.secret = Some(format!("Secret value exceeds the {MAX_SECRET_BYTES}-byte limit."));
+    } else if form.extra_secrets.iter().any(|d| d.value.is_empty() || d.value.len() > MAX_SECRET_BYTES) {
+        errors.secret = Some("Each secret value must be non-empty and within size limits.".to_string());
     }
 
     errors.receiver =

@@ -274,7 +274,7 @@ fn render_multi_receiver_editor(
 fn format_update_delivery_summary(
     receiver_count: usize,
     replace_secret: bool,
-    replace_note: bool,
+    note_patch: &FieldPatch<zeroize::Zeroizing<String>>,
 ) -> String {
     let mut parts = Vec::new();
     if receiver_count == 1 {
@@ -285,8 +285,10 @@ fn format_update_delivery_summary(
     if replace_secret {
         parts.push("rotate secret".to_owned());
     }
-    if replace_note {
-        parts.push("replace note".to_owned());
+    match note_patch {
+        FieldPatch::Set(_) => parts.push("replace note".to_owned()),
+        FieldPatch::Clear => parts.push("clear note".to_owned()),
+        FieldPatch::Keep => {}
     }
     if parts.is_empty() {
         "Unchanged".to_owned()
@@ -570,7 +572,7 @@ pub fn render_add_entry_modal(
                                 }
                             }
                             if let Some(rm) = remove_secret_idx {
-                                form.extra_secrets.remove(rm);
+                                form.remove_extra_secret(rm);
                             }
                         }
 
@@ -597,18 +599,11 @@ pub fn render_add_entry_modal(
                                 form.field_errors.receiver.is_some(),
                             );
                             if is_multi_secret {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Receives all {secret_count} secrets"
-                                        ))
+                                ui.label(
+                                    RichText::new(format!("Receives all {secret_count} secrets"))
                                         .font(font_body_sm())
                                         .color(p.on_surface_variant),
-                                    );
-                                    if ghost_button(ui, p, "Customize", !busy).clicked() {
-                                        form.customize_bindings = !form.customize_bindings;
-                                    }
-                                });
+                                );
                             }
                         } else {
                             let mut remove_rx = None;
@@ -975,8 +970,7 @@ pub fn render_update_entry_modal(
                         )
                         .clicked()
                         {
-                            form.note_patch = FieldPatch::Set(form.note.clone());
-                            form.replace_note = true;
+                                form.replace_note = true;
                         }
                         ui.add_space(SPACE_XS);
                         if filter_chip(ui, p, "Clear", matches!(current_patch, FieldPatch::Clear))
@@ -1012,7 +1006,7 @@ pub fn render_update_entry_modal(
                     let summary = format_update_delivery_summary(
                         form.receivers.len(),
                         form.replace_secret,
-                        form.replace_note,
+                        &form.resolved_note_patch(),
                     );
                     let mut receivers_changed = false;
                     disclosure_card(
