@@ -411,11 +411,11 @@ fn raw_mode_is_byte_for_byte_identical_for_single_secret() {
 fn continue_on_failure_and_output_truncation_events() {
     let dir = unique_temp_dir("continue-trunc");
     let fail_recv = write_receiver_script(&dir, "fail", "exit 42");
-    let ok_recv = write_receiver_script(
-        &dir,
-        "noisy_ok",
-        "cat > /dev/null\nprintf '0123456789abcdef0123456789abcdef'",
-    );
+    #[cfg(unix)]
+    let ok_body = "cat > /dev/null\nprintf '0123456789abcdef0123456789abcdef'";
+    #[cfg(windows)]
+    let ok_body = "cat > NUL\necho 0123456789abcdef0123456789abcdef";
+    let ok_recv = write_receiver_script(&dir, "noisy_ok", ok_body);
     let record = sample_record(
         vec![secret_item("default", b"secret-val")],
         vec![
