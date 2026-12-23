@@ -5,12 +5,20 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use zeroize::{Zeroize, Zeroizing};
 
+use std::collections::HashSet;
+
 use crate::error::CoreError;
 use crate::memory::{
     validate_receivers, DecryptedRecord, DerivedKey, PinBuffer, ReceiverSpec, SecretBytes,
-    MAX_RECEIVERS, MAX_SECRET_BYTES,
+    MAX_RECEIVERS, MAX_RECEIVER_TARGET_BYTES, MAX_SECRET_BYTES,
 };
-use crate::meta::{validate_entry_name, EntryFormat};
+use crate::meta::{
+    validate_entry_name, validate_secret_key, DeliveryPayloadMode, EntryFormat, SecretBinding,
+    DEFAULT_SECRET_KEY, MAX_SECRETS_PER_ENTRY,
+};
+use crate::model::{
+    DecryptedRecord as ModelDecryptedRecord, ReceiverSpec as ModelReceiverSpec, SecretItem,
+};
 
 pub const ENVELOPE_MAGIC: &[u8; 4] = b"PVLT";
 pub const ENVELOPE_VERSION_V4: u8 = 4;
@@ -39,6 +47,7 @@ pub const MAX_P_COST: u32 = 16;
 
 pub const PAYLOAD_VERSION_1: u8 = 1;
 pub const PAYLOAD_VERSION_2: u8 = 2;
+pub const PAYLOAD_VERSION_3: u8 = 3;
 
 /// Argon2id parameters stored in the `pin-vault4` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,6 +390,248 @@ fn parse_v2_receivers(cursor: &mut &[u8]) -> Result<Vec<ReceiverSpec>, CoreError
     Ok(receivers)
 }
 
+
+fn validate_v3_secret_items(secrets: &[SecretItem]) -> Result<HashSet<&str>, CoreError> {
+    if secrets.is_empty() || secrets.len() > MAX_SECRETS_PER_ENTRY {
+        return Err(CoreError::InvalidInput(format!(
+            "entry must contain 1..={MAX_SECRETS_PER_ENTRY} secrets"
+        )));
+    }
+    let mut keys = HashSet::with_capacity(secrets.len());
+    for item in secrets {
+        validate_secret_key(&item.key)?;
+        if !keys.insert(item.key.as_str()) {
+            return Err(CoreError::InvalidInput(format!(
+                "duplicate secret key: {}",
+                item.key
+            )));
+        }
+        if item.value.is_empty() || item.value.len() > MAX_SECRET_BYTES {
+            return Err(CoreError::InvalidInput(format!(
+                "secret length must be 1..={MAX_SECRET_BYTES} bytes"
+            )));
+        }
+        validate_note(item.note.as_str())?;
+    }
+    Ok(keys)
+}
+
+fn validate_v3_receivers(
+    receivers: &[ModelReceiverSpec],
+    secret_keys: &HashSet<&str>,
+) -> Result<(), CoreError> {
+    if receivers.len() > MAX_RECEIVERS {
+        return Err(CoreError::InvalidInput(format!(
+            "receiver count exceeds {MAX_RECEIVERS}"
+        )));
+    }
+    let mut seen_targets = HashSet::with_capacity(receivers.len());
+    for recv in receivers {
+        if recv.argv.is_empty() || recv.argv[0].is_empty() {
+            return Err(CoreError::InvalidInput(
+                "receiver argv must contain a non-empty program".into(),
+            ));
+        }
+        if recv.target.contains('\n') || recv.target.contains('\r') || recv.target.len() > MAX_RECEIVER_TARGET_BYTES {
+            return Err(CoreError::InvalidInput(format!("receiver target exceeds {MAX_RECEIVER_TARGET_BYTES} bytes or has newline")));
+        }
+        if receivers.len() > 1 && (recv.target.is_empty() || !seen_targets.insert(recv.target.as_str())) {
+            return Err(CoreError::InvalidInput("receiver target must be non-empty and unique".into()));
+        }
+        match &recv.binding {
+            SecretBinding::All if recv.payload_mode == DeliveryPayloadMode::Raw => {
+                return Err(CoreError::InvalidInput("cannot combine All binding with Raw payload mode".into()));
+            }
+            SecretBinding::All => {}
+            SecretBinding::Keys(keys) => {
+                if keys.is_empty() || keys.len() > MAX_SECRETS_PER_ENTRY {
+                    return Err(CoreError::InvalidInput("binding keys must be non-empty and within limit".into()));
+                }
+                let mut seen = HashSet::with_capacity(keys.len());
+                for key in keys {
+                    validate_secret_key(key)?;
+                    if !seen.insert(key.as_str()) || !secret_keys.contains(key.as_str()) {
+                        return Err(CoreError::InvalidInput(format!("invalid or duplicate binding key: {key}")));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Encode a composite v3 inner payload inside a `Zeroizing<Vec<u8>>`.
+pub fn encode_inner_payload_v3(
+    record: &ModelDecryptedRecord,
+) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+    let secret_keys = validate_v3_secret_items(&record.secrets)?;
+    validate_v3_receivers(&record.receivers, &secret_keys)?;
+    validate_note(record.note.as_str())?;
+
+    let secret_count = u16::try_from(record.secrets.len())
+        .map_err(|_| CoreError::InvalidInput("too many secrets".into()))?;
+    let recv_count = u16::try_from(record.receivers.len())
+        .map_err(|_| CoreError::InvalidInput("too many receivers".into()))?;
+
+    let mut out = Zeroizing::new(Vec::with_capacity(128));
+    out.push(PAYLOAD_VERSION_3);
+    out.extend_from_slice(&secret_count.to_le_bytes());
+    for item in &record.secrets {
+        push_len_str(&mut out, &item.key, "secret key")?;
+        let val_len = u32::try_from(item.value.len())
+            .map_err(|_| CoreError::InvalidInput("secret length overflow".into()))?;
+        out.extend_from_slice(&val_len.to_le_bytes());
+        out.extend_from_slice(item.value.as_bytes());
+        push_len_str(&mut out, item.note.as_str(), "secret note")?;
+    }
+    out.extend_from_slice(&recv_count.to_le_bytes());
+    for recv in &record.receivers {
+        push_len_str(&mut out, &recv.target, "receiver target")?;
+        push_str_list(&mut out, &recv.argv, "receiver argument")?;
+        push_str_list(&mut out, &recv.tags, "receiver tag")?;
+        match &recv.binding {
+            SecretBinding::All => out.push(0),
+            SecretBinding::Keys(keys) => {
+                out.push(1);
+                push_str_list(&mut out, keys, "binding key")?;
+            }
+        }
+        let mode_byte = match recv.payload_mode {
+            DeliveryPayloadMode::Auto => 0,
+            DeliveryPayloadMode::Raw => 1,
+            DeliveryPayloadMode::JsonBundleV1 => 2,
+        };
+        out.push(mode_byte);
+    }
+    push_len_str(&mut out, record.note.as_str(), "note")?;
+    Ok(out)
+}
+
+fn take_utf8_string(cursor: &mut &[u8], label: &str) -> Result<String, CoreError> {
+    let len = take_u32_le(cursor)? as usize;
+    let bytes = take_slice(cursor, len)?;
+    std::str::from_utf8(bytes)
+        .map(str::to_string)
+        .map_err(|_| CoreError::AuthFailed(format!("{label} is not valid UTF-8")))
+}
+
+fn take_zeroizing_note(cursor: &mut &[u8], label: &str) -> Result<Zeroizing<String>, CoreError> {
+    let len = take_u32_le(cursor)? as usize;
+    let bytes = take_slice(cursor, len)?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| CoreError::AuthFailed(format!("{label} is not valid UTF-8")))?;
+    validate_note(text)
+        .map_err(|_| CoreError::AuthFailed(format!("{label} must be a single line")))?;
+    let mut out = Zeroizing::new(String::with_capacity(len));
+    out.push_str(text);
+    Ok(out)
+}
+
+fn parse_v3_inner_payload(plaintext: &[u8]) -> Result<ModelDecryptedRecord, CoreError> {
+    let mut cursor = plaintext;
+    if take_u8(&mut cursor)? != PAYLOAD_VERSION_3 {
+        return Err(CoreError::AuthFailed("unsupported inner payload version".into()));
+    }
+
+    let secret_count = take_u16_le(&mut cursor)? as usize;
+    if secret_count == 0 || secret_count > MAX_SECRETS_PER_ENTRY || secret_count.saturating_mul(12) > cursor.len() {
+        return Err(CoreError::AuthFailed("invalid secret count".into()));
+    }
+    let mut secrets = Vec::with_capacity(secret_count);
+    for _ in 0..secret_count {
+        let key = take_utf8_string(&mut cursor, "secret key")?;
+        let val_len = take_u32_le(&mut cursor)? as usize;
+        if val_len == 0 || val_len > MAX_SECRET_BYTES {
+            return Err(CoreError::AuthFailed(format!("secret length must be 1..={MAX_SECRET_BYTES} bytes")));
+        }
+        let mut val_buf = Zeroizing::new(Vec::with_capacity(val_len));
+        val_buf.extend_from_slice(take_slice(&mut cursor, val_len)?);
+        let value = SecretBytes::from_zeroizing(val_buf).map_err(|_| CoreError::AuthFailed("invalid secret payload".into()))?;
+        secrets.push(SecretItem { key, value, note: take_zeroizing_note(&mut cursor, "secret note")? });
+    }
+
+    let recv_count = take_u16_le(&mut cursor)? as usize;
+    if recv_count > MAX_RECEIVERS || recv_count.saturating_mul(10) > cursor.len() {
+        return Err(CoreError::AuthFailed("invalid receiver count".into()));
+    }
+    let mut receivers = Vec::with_capacity(recv_count);
+    for _ in 0..recv_count {
+        let target = take_utf8_string(&mut cursor, "receiver target")?;
+        let mut argv = take_str_list(&mut cursor, "receiver argument")?;
+        let mut tags = take_str_list(&mut cursor, "receiver tag")?;
+        let binding = match take_u8(&mut cursor)? {
+            0 => SecretBinding::All,
+            1 => {
+                let mut keys = take_str_list(&mut cursor, "binding key")?;
+                SecretBinding::Keys(std::mem::take(&mut keys.0))
+            }
+            _ => return Err(CoreError::AuthFailed("unknown binding mode tag".into())),
+        };
+        let payload_mode = match take_u8(&mut cursor)? {
+            0 => DeliveryPayloadMode::Auto,
+            1 => DeliveryPayloadMode::Raw,
+            2 => DeliveryPayloadMode::JsonBundleV1,
+            _ => return Err(CoreError::AuthFailed("unknown payload mode tag".into())),
+        };
+        receivers.push(ModelReceiverSpec {
+            target,
+            argv: std::mem::take(&mut argv.0),
+            tags: std::mem::take(&mut tags.0),
+            binding,
+            payload_mode,
+        });
+    }
+
+    let note = take_zeroizing_note(&mut cursor, "note")?;
+    if !cursor.is_empty() {
+        return Err(CoreError::AuthFailed(
+            "unexpected trailing bytes in inner payload".into(),
+        ));
+    }
+
+    let secret_keys = validate_v3_secret_items(&secrets)
+        .map_err(|_| CoreError::AuthFailed("invalid secret list in payload".into()))?;
+    validate_v3_receivers(&receivers, &secret_keys)
+        .map_err(|_| CoreError::AuthFailed("invalid receiver list in payload".into()))?;
+
+    Ok(ModelDecryptedRecord {
+        format: EntryFormat::PinVault4,
+        secrets,
+        receivers,
+        note,
+    })
+}
+
+/// Parse a v1, v2, or v3 inner payload into a composite `model::DecryptedRecord`.
+pub fn parse_inner_payload_v3(plaintext: &[u8]) -> Result<ModelDecryptedRecord, CoreError> {
+    let Some(&version) = plaintext.first() else {
+        return Err(CoreError::AuthFailed("truncated inner payload".into()));
+    };
+    if version == PAYLOAD_VERSION_3 {
+        return parse_v3_inner_payload(plaintext);
+    }
+    let mut legacy = parse_inner_payload(plaintext)?;
+    let default_binding = SecretBinding::Keys(vec![DEFAULT_SECRET_KEY.to_string()]);
+    let receivers = if !legacy.receivers.is_empty() {
+        legacy.receivers.iter_mut().map(|r| ModelReceiverSpec {
+            target: std::mem::take(&mut r.target), argv: std::mem::take(&mut r.argv),
+            tags: std::mem::take(&mut r.tags), binding: default_binding.clone(),
+            payload_mode: DeliveryPayloadMode::Auto,
+        }).collect()
+    } else if !legacy.receiver_argv.is_empty() {
+        vec![ModelReceiverSpec {
+            target: String::new(), argv: std::mem::take(&mut legacy.receiver_argv),
+            tags: Vec::new(), binding: default_binding, payload_mode: DeliveryPayloadMode::Auto,
+        }]
+    } else { Vec::new() };
+    Ok(ModelDecryptedRecord {
+        format: legacy.format,
+        secrets: vec![SecretItem { key: DEFAULT_SECRET_KEY.to_string(), value: legacy.secret.clone(), note: Zeroizing::new(String::new()) }],
+        receivers,
+        note: Zeroizing::new(std::mem::take(&mut *legacy.note)),
+    })
+}
+
 /// Parse canonical v1 or v2 inner payload with bounds checks before allocations.
 pub fn parse_inner_payload(plaintext: &[u8]) -> Result<DecryptedRecord, CoreError> {
     let mut cursor = plaintext;
@@ -542,19 +793,38 @@ pub fn encrypt_v4_receivers(
     )
 }
 
-/// Decrypt and authenticate a `pin-vault4` inner envelope.
-pub fn decrypt_v4(
+/// Encrypt a composite v3 record using explicit KDF parameters.
+pub fn encrypt_v4_record_with_params(
+    entry_name: &str,
+    pin: &PinBuffer,
+    record: &ModelDecryptedRecord,
+    params: KdfParams,
+) -> Result<Vec<u8>, CoreError> {
+    let payload = encode_inner_payload_v3(record)?;
+    encrypt_v4_payload(entry_name, pin, payload.as_slice(), params)
+}
+
+/// Encrypt a composite v3 record using active KDF parameters.
+pub fn encrypt_v4_record(
+    entry_name: &str,
+    pin: &PinBuffer,
+    record: &ModelDecryptedRecord,
+) -> Result<Vec<u8>, CoreError> {
+    encrypt_v4_record_with_params(entry_name, pin, record, KdfParams::active())
+}
+
+fn decrypt_v4_plaintext(
     envelope: &[u8],
     entry_name: &str,
     pin: &PinBuffer,
-) -> Result<DecryptedRecord, CoreError> {
+) -> Result<Zeroizing<Vec<u8>>, CoreError> {
     validate_entry_name(entry_name)?;
     let header = validate_envelope_header(envelope)?;
     let aad = build_aad(&envelope[..HEADER_LEN], entry_name)?;
     let key = derive_key_v4(pin, &header.salt, header.params)?;
 
     let cipher = XChaCha20Poly1305::new(key.as_bytes().into());
-    let plaintext = Zeroizing::new(
+    Ok(Zeroizing::new(
         cipher
             .decrypt(
                 XNonce::from_slice(&header.nonce),
@@ -564,9 +834,27 @@ pub fn decrypt_v4(
                 },
             )
             .map_err(|_| CoreError::AuthFailed("wrong PIN or corrupted entry".into()))?,
-    );
+    ))
+}
 
+/// Decrypt and authenticate a `pin-vault4` inner envelope.
+pub fn decrypt_v4(
+    envelope: &[u8],
+    entry_name: &str,
+    pin: &PinBuffer,
+) -> Result<DecryptedRecord, CoreError> {
+    let plaintext = decrypt_v4_plaintext(envelope, entry_name, pin)?;
     parse_inner_payload(&plaintext)
+}
+
+/// Decrypt and authenticate a `pin-vault4` envelope into a composite `model::DecryptedRecord`.
+pub fn decrypt_v4_record(
+    envelope: &[u8],
+    entry_name: &str,
+    pin: &PinBuffer,
+) -> Result<ModelDecryptedRecord, CoreError> {
+    let plaintext = decrypt_v4_plaintext(envelope, entry_name, pin)?;
+    parse_inner_payload_v3(&plaintext)
 }
 
 #[cfg(test)]
