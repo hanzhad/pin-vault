@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[test]
 fn store_entry_auto_is_removed_from_cli_sources() {
@@ -32,6 +32,7 @@ fn store_entry_auto_is_removed_from_cli_sources() {
 mod unix_e2e {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     use std::process::{Command, Output, Stdio};
     use std::time::{SystemTime, UNIX_EPOCH};
 
