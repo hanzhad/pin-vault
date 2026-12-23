@@ -18,7 +18,7 @@ use crate::kit::tokens::{
     font_mono_md, font_title_md, Palette, LIST_MAX_WIDTH, PAGE_MARGIN, RADIUS_DEFAULT, RADIUS_MD,
     RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS,
 };
-use crate::state::{ActiveDialog, BannerKind, ManagerView, UnlockScope, VaultUiState};
+use crate::state::{ActiveDialog, BannerKind, HomeTab, ManagerView, UnlockScope, VaultUiState};
 use crate::update_check::format_display_version;
 
 const MAX_VISIBLE_FILTER_TAGS: usize = 5;
@@ -32,7 +32,7 @@ pub struct HomeListState {
     pub scroll_offset: f32,
     pub focused_index: Option<usize>,
     scroll_reset_pending: bool,
-    last_filter_key: (String, Option<String>, Option<String>),
+    last_filter_key: (String, Option<String>, Option<String>, HomeTab),
 }
 
 impl HomeListState {
@@ -53,6 +53,7 @@ impl HomeListState {
             state.search_text.clone(),
             state.tag_filter.clone(),
             state.kind_filter.clone(),
+            state.active_tab,
         );
         let changed = key != self.last_filter_key;
         if changed {
@@ -61,7 +62,7 @@ impl HomeListState {
         }
 
         let filtered_names: Vec<String> = state
-            .filtered_entries()
+            .visible_entries()
             .into_iter()
             .map(|e| e.name.clone())
             .collect();
@@ -641,6 +642,44 @@ pub fn render_home_list(
                 home_state.sync_filter_and_clamp(state);
             }
 
+            ui.add_space(SPACE_SM);
+            let (secrets_count, logins_count) = state.tab_counts();
+            let mut tab_changed = false;
+            surface_panel(
+                ui,
+                p.surface_container,
+                RADIUS_DEFAULT,
+                Margin::same(SPACE_XS as i8),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_XS;
+                        let secrets_label = format!("Secrets ({secrets_count})");
+                        let logins_label = format!("Logins ({logins_count})");
+                        let secrets_resp = if state.active_tab == HomeTab::Secrets {
+                            tonal_button(ui, p, &secrets_label, true)
+                        } else {
+                            ghost_button(ui, p, &secrets_label, true)
+                        };
+                        if secrets_resp.clicked() && state.active_tab != HomeTab::Secrets {
+                            state.active_tab = HomeTab::Secrets;
+                            tab_changed = true;
+                        }
+                        let logins_resp = if state.active_tab == HomeTab::Logins {
+                            tonal_button(ui, p, &logins_label, true)
+                        } else {
+                            ghost_button(ui, p, &logins_label, true)
+                        };
+                        if logins_resp.clicked() && state.active_tab != HomeTab::Logins {
+                            state.active_tab = HomeTab::Logins;
+                            tab_changed = true;
+                        }
+                    });
+                },
+            );
+            if tab_changed {
+                home_state.sync_filter_and_clamp(state);
+            }
+
             if !state.available_tags().is_empty() {
                 ui.add_space(SPACE_MD);
                 render_filter_strip(ctx, ui, state, home_state, p, col_w);
@@ -657,7 +696,7 @@ pub fn render_home_list(
             }
 
             let filtered: Vec<VaultEntryInfo> = state
-                .filtered_entries()
+                .visible_entries()
                 .into_iter()
                 .cloned()
                 .collect();
@@ -797,7 +836,7 @@ fn handle_home_shortcuts(
         *dialog_focus_armed = true;
     } else if (down || up) && !state.entries.is_empty() {
         let filtered: Vec<String> = state
-            .filtered_entries()
+            .visible_entries()
             .into_iter()
             .map(|e| e.name.clone())
             .collect();
