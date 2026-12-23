@@ -225,6 +225,8 @@ fn update_entry_form_populates_and_wipes_sensitive_fields() {
             target: "eu".to_string(),
             command: "cat".to_string(),
             tags: vec!["edge".to_string()],
+            binding: Default::default(),
+            payload_mode: Default::default(),
         }],
     };
 
