@@ -664,9 +664,14 @@ fn atomic_batch_rewrite(
         let wrapped = outer.wrap(&envelope)?;
         let existing_meta = MetaStore::read_entry_meta(vault_dir, name);
         let mut meta = build_schema3_meta(rec, existing_meta.as_ref());
-        let is_legacy_v1 = !record_needs_payload_v3(rec) && rec.receivers.len() <= 1 && rec.receivers.iter().all(|r| r.target.is_empty() && r.tags.is_empty());
-        if is_legacy_v1 && existing_meta.as_ref().map_or(true, |m| m.schema < 3) {
-            meta.receivers.clear();
+        let needs_v3 = record_needs_payload_v3(rec);
+        let is_legacy_v1 = !needs_v3 && rec.receivers.len() <= 1 && rec.receivers.iter().all(|r| r.target.is_empty() && r.tags.is_empty());
+        if !needs_v3 && existing_meta.as_ref().map_or(true, |m| m.schema < 3) {
+            meta.schema = 2;
+            meta.secrets.clear();
+            if is_legacy_v1 {
+                meta.receivers.clear();
+            }
         }
         let meta_bytes = meta.to_json_bytes()?;
 
