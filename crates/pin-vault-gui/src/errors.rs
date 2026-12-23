@@ -172,6 +172,17 @@ pub fn friendly_error_message(err: &CoreError) -> String {
             Some(c) => format!("Receiver for '{entry}' exited with status {c}."),
             None => format!("Receiver for '{entry}' terminated by signal or failed to start."),
         },
+        CoreError::ReferentialIntegrity {
+            secret_key,
+            affected_receivers,
+        } => format!(
+            "Secret '{secret_key}' is still referenced by receivers: {}.",
+            affected_receivers.join(", ")
+        ),
+        CoreError::ReceiverTimedOut {
+            entry,
+            timeout_secs,
+        } => format!("Receiver for '{entry}' timed out after {timeout_secs} seconds."),
     }
 }
 
