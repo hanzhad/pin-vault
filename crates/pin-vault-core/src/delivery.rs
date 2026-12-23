@@ -386,6 +386,33 @@ fn finish_status(status: std::io::Result<std::process::ExitStatus>, write_ok: bo
     }
 }
 
+fn wait_for_pipe_or_sleep(
+    rx: &mpsc::Receiver<PipeMsg>,
+    readers: &mut usize,
+    disconnected: &mut bool,
+    wait: Duration,
+) -> Option<PipeMsg> {
+    if *disconnected {
+        thread::sleep(wait);
+        return None;
+    }
+    match rx.recv_timeout(wait) {
+        Ok(PipeMsg::Done) => {
+            *readers = readers.saturating_sub(1);
+            if *readers == 0 { *disconnected = true; }
+            None
+        }
+        Ok(msg) => Some(msg),
+        Err(mpsc::RecvTimeoutError::Timeout) => None,
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            *readers = 0;
+            *disconnected = true;
+            thread::sleep(wait);
+            None
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn deliver_payload_with_options<F: FnMut(DeliveryEvent) + Send>(
     entry_name: &str,
@@ -452,22 +479,8 @@ fn deliver_payload_with_options<F: FnMut(DeliveryEvent) + Send>(
                 break Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "receiver timed out"));
             }
             let wait = deadline.map(|dl| dl.saturating_duration_since(Instant::now()).min(POLL_SLICE)).unwrap_or(POLL_SLICE);
-            if disconnected {
-                thread::sleep(wait);
-            } else {
-                match rx.recv_timeout(wait) {
-                    Ok(PipeMsg::Chunk(s, d)) => budget.push(s, d),
-                    Ok(PipeMsg::Done) => {
-                        readers = readers.saturating_sub(1);
-                        if readers == 0 { disconnected = true; }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        readers = 0;
-                        disconnected = true;
-                        thread::sleep(wait);
-                    }
-                }
+            if let Some(PipeMsg::Chunk(s, d)) = wait_for_pipe_or_sleep(&rx, &mut readers, &mut disconnected, wait) {
+                budget.push(s, d);
             }
         };
         if timed_out {
@@ -642,6 +655,28 @@ mod tests {
         };
         let err = plan_entry_delivery("e", &[], &BTreeMap::new(), &rec, &DeliveryFilter::default()).unwrap_err();
         assert_eq!(err.kind(), crate::error::CoreErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn wait_for_pipe_or_sleep_blocks_after_disconnect_and_early_eof() {
+        let wait = Duration::from_millis(40);
+        let min_elapsed = Duration::from_millis(30);
+
+        // readers == 0 (capture_output: false) sleeps instead of spinning.
+        let (tx, rx) = mpsc::channel::<PipeMsg>();
+        drop(tx);
+        let (mut readers, mut disconnected) = (0usize, true);
+        let start = Instant::now();
+        assert!(wait_for_pipe_or_sleep(&rx, &mut readers, &mut disconnected, wait).is_none());
+        assert!(start.elapsed() >= min_elapsed);
+
+        // Early-EOF disconnect (capture_output: true) flips disconnected and sleeps.
+        let (mut readers, mut disconnected) = (1usize, false);
+        let start = Instant::now();
+        assert!(wait_for_pipe_or_sleep(&rx, &mut readers, &mut disconnected, wait).is_none());
+        assert!(disconnected);
+        assert_eq!(readers, 0);
+        assert!(start.elapsed() >= min_elapsed);
     }
 
     #[cfg(unix)]
