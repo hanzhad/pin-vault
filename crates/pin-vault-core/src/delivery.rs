@@ -212,6 +212,11 @@ pub fn plan_entry_delivery(
         let payload_mode = match recv.payload_mode {
             DeliveryPayloadMode::Auto if bound.len() <= 1 => DeliveryPayloadMode::Raw,
             DeliveryPayloadMode::Auto => DeliveryPayloadMode::JsonBundleV1,
+            DeliveryPayloadMode::Raw if bound.len() > 1 => {
+                return Err(CoreError::InvalidInput(format!(
+                    "raw payload mode supports at most 1 secret for {entry_name}"
+                )));
+            }
             explicit => explicit,
         };
         targets.push(PlannedTarget {
@@ -435,6 +440,7 @@ fn deliver_payload_with_options<F: FnMut(DeliveryEvent) + Send>(
         let deadline = options.timeout.map(|d| Instant::now() + d);
         let mut budget = OutputBudget { callback: on_event, entry: entry_name, target, remaining: options.max_output_bytes, truncated: false };
         let mut timed_out = false;
+        let mut disconnected = readers == 0;
         let exit_status = loop {
             match child.try_wait() {
                 Ok(Some(st)) => break Ok(st),
@@ -446,11 +452,22 @@ fn deliver_payload_with_options<F: FnMut(DeliveryEvent) + Send>(
                 break Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "receiver timed out"));
             }
             let wait = deadline.map(|dl| dl.saturating_duration_since(Instant::now()).min(POLL_SLICE)).unwrap_or(POLL_SLICE);
-            match rx.recv_timeout(wait) {
-                Ok(PipeMsg::Chunk(s, d)) => budget.push(s, d),
-                Ok(PipeMsg::Done) => readers = readers.saturating_sub(1),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => readers = 0,
+            if disconnected {
+                thread::sleep(wait);
+            } else {
+                match rx.recv_timeout(wait) {
+                    Ok(PipeMsg::Chunk(s, d)) => budget.push(s, d),
+                    Ok(PipeMsg::Done) => {
+                        readers = readers.saturating_sub(1);
+                        if readers == 0 { disconnected = true; }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        readers = 0;
+                        disconnected = true;
+                        thread::sleep(wait);
+                    }
+                }
             }
         };
         if timed_out {
@@ -473,7 +490,10 @@ fn deliver_payload_with_options<F: FnMut(DeliveryEvent) + Send>(
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
-            let write_ok = writer_rx.and_then(|wrx| wrx.recv_timeout(DRAIN_GRACE).ok()).map_or(true, |r| r.is_ok());
+            let write_ok = match writer_rx {
+                Some(wrx) => matches!(wrx.recv_timeout(DRAIN_GRACE), Ok(Ok(()))),
+                None => true,
+            };
             finish_status(exit_status, write_ok, error_entry)
         }
     } else {
@@ -600,6 +620,48 @@ mod tests {
         fperms.set_mode(0o700);
         fs::set_permissions(&fail_script, fperms).unwrap();
         assert_eq!(deliver_secret("demo", &[fail_script.to_string_lossy().into_owned()], &secret).unwrap_err().exit_code(), ExitCode::ExecutionOrIo);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn plan_rejects_explicit_raw_on_multi_secret_binding() {
+        let rec = DecryptedRecord {
+            format: crate::meta::EntryFormat::PinVault4,
+            secrets: vec![
+                crate::model::SecretItem { key: "a".into(), value: SecretBytes::new(b"1".to_vec()).unwrap(), note: Zeroizing::new(String::new()) },
+                crate::model::SecretItem { key: "b".into(), value: SecretBytes::new(b"2".to_vec()).unwrap(), note: Zeroizing::new(String::new()) },
+            ],
+            receivers: vec![crate::model::ReceiverSpec {
+                target: "t".into(),
+                argv: vec!["cat".into()],
+                tags: vec![],
+                binding: SecretBinding::All,
+                payload_mode: DeliveryPayloadMode::Raw,
+            }],
+            note: Zeroizing::new(String::new()),
+        };
+        let err = plan_entry_delivery("e", &[], &BTreeMap::new(), &rec, &DeliveryFilter::default()).unwrap_err();
+        assert_eq!(err.kind(), crate::error::CoreErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_without_capture_output_completes_and_times_out_cleanly() {
+        use std::os::unix::fs::PermissionsExt;
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("pv-deliv-nc-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ok_script = dir.join("ok.sh");
+        fs::write(&ok_script, "#!/bin/sh\ncat > /dev/null\n").unwrap();
+        fs::set_permissions(&ok_script, fs::Permissions::from_mode(0o700)).unwrap();
+        let slow_script = dir.join("slow.sh");
+        fs::write(&slow_script, "#!/bin/sh\nsleep 10\n").unwrap();
+        fs::set_permissions(&slow_script, fs::Permissions::from_mode(0o700)).unwrap();
+        let secret = SecretBytes::new(b"val".to_vec()).unwrap();
+        let opts = DeliveryOptions { no_window: true, capture_output: false, timeout: Some(Duration::from_millis(200)), max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES };
+        deliver_secret_with_options("e", "ok", &[ok_script.to_string_lossy().into_owned()], &secret, opts, &mut |_| {}).unwrap();
+        let err = deliver_secret_with_options("e", "slow", &[slow_script.to_string_lossy().into_owned()], &secret, opts, &mut |_| {}).unwrap_err();
+        assert!(matches!(err, CoreError::ReceiverTimedOut { .. }));
         let _ = fs::remove_dir_all(dir);
     }
 }
