@@ -517,9 +517,36 @@ fn delete_secret_policy_enforces_last_secret_guard_and_integrity_modes() {
     }
     assert_eq!(reject_rec.secrets.len(), 2);
 
-    // UnlinkOnly removes the secret and strips the key from Keys bindings.
+    // UnlinkOnly rejects receivers bound solely to the deleted secret without mutating state.
+    let mut unlink_err_rec = sample_multi_record();
+    let mut unlink_err_meta = sample_schema3_meta();
+    let err = delete_secret(
+        &mut unlink_err_rec,
+        &mut unlink_err_meta,
+        "primary",
+        DeleteSecretPolicy::UnlinkOnly,
+    )
+    .unwrap_err();
+    match err {
+        CoreError::ReferentialIntegrity {
+            secret_key,
+            affected_receivers,
+        } => {
+            assert_eq!(secret_key, "primary");
+            assert_eq!(affected_receivers, vec!["host-primary"]);
+        }
+        other => panic!("expected ReferentialIntegrity, got {other:?}"),
+    }
+    assert_eq!(unlink_err_rec.secrets.len(), 2);
+    assert_eq!(unlink_err_rec.receivers.len(), 3);
+    assert_eq!(unlink_err_meta.secrets.len(), 2);
+    assert_eq!(unlink_err_meta.receivers.len(), 3);
+
+    // UnlinkOnly succeeds when receivers keep non-empty bindings (All and multi-key).
     let mut unlink_rec = sample_multi_record();
     let mut unlink_meta = sample_schema3_meta();
+    unlink_rec.receivers.retain(|r| r.target != "host-primary");
+    unlink_meta.receivers.retain(|r| r.target != "host-primary");
     delete_secret(
         &mut unlink_rec,
         &mut unlink_meta,
@@ -533,9 +560,17 @@ fn delete_secret_policy_enforces_last_secret_guard_and_integrity_modes() {
     assert_eq!(unlink_meta.secrets[0].key, "backup");
     assert_eq!(unlink_rec.receivers[0].binding, SecretBinding::All);
     assert_eq!(
-        unlink_rec.receivers[2].binding,
+        unlink_rec.receivers[1].binding,
         SecretBinding::Keys(vec!["backup".into()])
     );
+    assert_eq!(unlink_meta.receivers[0].binding, SecretBinding::All);
+    assert_eq!(
+        unlink_meta.receivers[1].binding,
+        SecretBinding::Keys(vec!["backup".into()])
+    );
+    assert!(encode_inner_payload_v3(&unlink_rec).is_ok());
+    let unlink_meta_json = unlink_meta.to_json_bytes().unwrap();
+    assert!(EntryMetadata::parse_bytes(&unlink_meta_json).is_some());
 
     // CascadeRemoveReceivers removes the secret and receivers referencing it.
     let mut cascade_rec = sample_multi_record();
