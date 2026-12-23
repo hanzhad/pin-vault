@@ -398,6 +398,14 @@ impl EntryMetadata {
         }
         for recv in &mut parsed.receivers {
             recv.tags = normalize_tags(std::mem::take(&mut recv.tags)).ok()?;
+            if let SecretBinding::Keys(ref keys) = recv.binding {
+                if keys.is_empty() || keys.len() > MAX_SECRETS_PER_ENTRY {
+                    return None;
+                }
+                for key in keys {
+                    validate_secret_key(key).ok()?;
+                }
+            }
         }
         if parsed.schema == 2 {
             if parsed.receiver_present == Some(true) && parsed.receivers.is_empty() {
@@ -600,6 +608,38 @@ mod tests {
         assert!(EntryMetadata::parse_bytes(b"receiver_present=1\n").is_none());
         assert!(EntryMetadata::parse_bytes(b"corrupt{{{").is_none());
         assert!(EntryMetadata::parse_bytes(b"{\"schema\":1}").is_none());
+    }
+
+    #[test]
+    fn reject_invalid_or_oversized_receiver_binding_keys() {
+        let bad_key = br#"{"schema":3,"format":"pin-vault4","receiver_present":true,"kind":null,"description":null,"tags":[],"expects":null,"receiver_target":null,"receivers":[{"target":"t1","command":"/bin/cat","tags":[],"binding":{"mode":"keys","keys":["bad/key"]},"payload_mode":"auto"}]}"#;
+        assert!(EntryMetadata::parse_bytes(bad_key).is_none());
+
+        let empty_keys = br#"{"schema":3,"format":"pin-vault4","receiver_present":true,"kind":null,"description":null,"tags":[],"expects":null,"receiver_target":null,"receivers":[{"target":"t1","command":"/bin/cat","tags":[],"binding":{"mode":"keys","keys":[]},"payload_mode":"auto"}]}"#;
+        assert!(EntryMetadata::parse_bytes(empty_keys).is_none());
+
+        let too_many_keys: Vec<String> = (0..=MAX_SECRETS_PER_ENTRY)
+            .map(|i| format!("key{i}"))
+            .collect();
+        let json = serde_json::json!({
+            "schema": 3,
+            "format": "pin-vault4",
+            "receiver_present": true,
+            "kind": null,
+            "description": null,
+            "tags": [],
+            "expects": null,
+            "receiver_target": null,
+            "receivers": [{
+                "target": "t1",
+                "command": "/bin/cat",
+                "tags": [],
+                "binding": { "mode": "keys", "keys": too_many_keys },
+                "payload_mode": "auto"
+            }]
+        });
+        let bytes = serde_json::to_vec(&json).unwrap();
+        assert!(EntryMetadata::parse_bytes(&bytes).is_none());
     }
 
     #[test]
