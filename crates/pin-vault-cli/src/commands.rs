@@ -627,13 +627,13 @@ fn cmd_update(args: UpdateArgs) -> Result<(), CliError> {
                 };
                 let target_key = args
                     .secret_key
-                    .as_deref()
-                    .unwrap_or(DEFAULT_SECRET_KEY);
+                    .clone()
+                    .unwrap_or_else(|| default_binding_key(&final_secrets, None));
                 if let Some(existing) = final_secrets.iter_mut().find(|s| s.key == target_key) {
                     existing.value = new_secret;
                 } else {
                     final_secrets.push(SecretItem {
-                        key: target_key.to_string(),
+                        key: target_key,
                         value: new_secret,
                         note: Zeroizing::new(String::new()),
                     });
@@ -714,9 +714,13 @@ fn cmd_update(args: UpdateArgs) -> Result<(), CliError> {
 
     if let Some(fmt) = args.delivery_format {
         if let FieldPatch::Set(ref target) = args.receiver_target {
-            if let Some(recv) = final_receivers.iter_mut().find(|r| r.target == *target) {
-                recv.payload_mode = fmt;
-            }
+            let recv = final_receivers
+                .iter_mut()
+                .find(|r| r.target == *target)
+                .ok_or_else(|| {
+                    CliError::usage(format!("no receiver target {target} in {name}"))
+                })?;
+            recv.payload_mode = fmt;
         } else {
             for recv in &mut final_receivers {
                 recv.payload_mode = fmt;
@@ -810,6 +814,18 @@ fn cmd_update(args: UpdateArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> Result<(), CliError> {
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| CliError::from_core(CoreError::Io(e.to_string())))
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> Result<(), CliError> {
+    Ok(())
+}
+
 fn cmd_remove(args: RemoveArgs) -> Result<(), CliError> {
     let vault_dir = resolve_vault_dir(args.wsl_distro.as_deref())?;
     ensure_entry_exists(&vault_dir, &args.name)?;
@@ -825,6 +841,7 @@ fn cmd_remove(args: RemoveArgs) -> Result<(), CliError> {
         std::fs::remove_file(&meta_path)
             .map_err(|e| CliError::from_core(CoreError::Io(e.to_string())))?;
     }
+    sync_dir(&vault_dir)?;
     println!("✓ removed {}", args.name);
     Ok(())
 }
