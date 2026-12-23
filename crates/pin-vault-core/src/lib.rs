@@ -3,6 +3,7 @@ pub mod delivery;
 pub mod error;
 pub mod memory;
 pub mod meta;
+pub mod model;
 pub mod outer;
 pub mod paths;
 pub mod process;

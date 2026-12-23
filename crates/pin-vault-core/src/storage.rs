@@ -270,6 +270,8 @@ fn receivers_to_metadata(receivers: &[ReceiverSpec]) -> Vec<ReceiverMetadata> {
             target: r.target.clone(),
             command: format_receiver_argv(&r.argv),
             tags: r.tags.clone(),
+            binding: Default::default(),
+            payload_mode: Default::default(),
         })
         .collect()
 }
@@ -415,6 +417,8 @@ fn preserved_v2_meta(vault_dir: &Path, name: &str, rec: &DecryptedRecord, use_v2
             tags: existing.tags,
             expects: existing.expects,
             receiver_target: target.or(existing.receiver_target),
+            secrets: Vec::new(),
+            attributes: Default::default(),
             receivers,
         }
     } else {
@@ -428,6 +432,8 @@ fn preserved_v2_meta(vault_dir: &Path, name: &str, rec: &DecryptedRecord, use_v2
             tags: Vec::new(),
             expects: None,
             receiver_target: target,
+            secrets: Vec::new(),
+            attributes: Default::default(),
             receivers,
         }
     }

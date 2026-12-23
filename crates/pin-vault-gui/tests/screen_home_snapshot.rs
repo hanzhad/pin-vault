@@ -215,6 +215,8 @@ fn make_entry(
                 target: (*target).to_owned(),
                 command: (*cmd).to_owned(),
                 tags: Vec::new(),
+                binding: Default::default(),
+                payload_mode: Default::default(),
             })
             .collect(),
     }

@@ -251,6 +251,8 @@ fn make_sample_entries() -> Vec<VaultEntryInfo> {
                 target: format!("target-{idx}"),
                 command: format!("/usr/local/bin/receiver-{idx} --stdin"),
                 tags: vec!["auto".to_owned()],
+                binding: Default::default(),
+                payload_mode: Default::default(),
             });
         }
         let meta = EntryMetadata::new_v2(

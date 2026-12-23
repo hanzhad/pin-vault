@@ -206,6 +206,8 @@ fn sample_entry() -> VaultEntryInfo {
             target: "gh-cli".to_owned(),
             command: "gh auth login --with-token".to_owned(),
             tags: vec!["ci".to_owned()],
+            binding: Default::default(),
+            payload_mode: Default::default(),
         }],
     }
 }

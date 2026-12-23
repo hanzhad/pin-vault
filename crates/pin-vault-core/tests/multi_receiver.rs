@@ -253,16 +253,24 @@ fn metadata_receivers_legacy_json_compat_and_matches_tag() {
             target: "pc".into(),
             command: "/bin/cat".into(),
             tags: vec!["local".into()],
+            binding: Default::default(),
+            payload_mode: Default::default(),
         },
         ReceiverMetadata {
             target: "vps".into(),
             command: "ssh vps cat".into(),
             tags: vec!["remote".into(), "vps".into()],
+            binding: Default::default(),
+            payload_mode: Default::default(),
         },
     ];
     let bytes = multi_meta.to_json_bytes().unwrap();
     let parsed = EntryMetadata::parse_bytes(&bytes).unwrap();
-    assert_eq!(parsed, multi_meta);
+    assert_eq!(parsed.schema, multi_meta.schema);
+    assert_eq!(parsed.receivers, multi_meta.receivers);
+    assert_eq!(parsed.tags, multi_meta.tags);
+    assert_eq!(parsed.secrets.len(), 1);
+    assert_eq!(parsed.secrets[0].key, "default");
 
     let info = VaultEntryInfo::from_meta("multi".into(), Some(parsed));
     assert_eq!(info.receivers.len(), 2);
