@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
@@ -11,7 +13,9 @@ use pin_vault_core::delivery::{
 };
 use pin_vault_core::meta::{DeliveryPayloadMode, EntryFormat, SecretBinding};
 use pin_vault_core::model::{DecryptedRecord, ReceiverSpec, SecretItem};
-use pin_vault_core::{CoreError, CoreErrorKind, ExitCode, SecretBytes};
+#[cfg(unix)]
+use pin_vault_core::CoreError;
+use pin_vault_core::{CoreErrorKind, ExitCode, SecretBytes};
 use zeroize::Zeroizing;
 
 fn unique_temp_dir(tag: &str) -> PathBuf {
