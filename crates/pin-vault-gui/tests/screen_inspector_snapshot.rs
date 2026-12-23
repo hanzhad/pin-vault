@@ -238,11 +238,15 @@ fn receiver_entry() -> VaultEntryInfo {
                 target: "runner-vps".to_owned(),
                 command: "gh auth login --with-token".to_owned(),
                 tags: vec!["ci".to_owned()],
+                binding: Default::default(),
+                payload_mode: Default::default(),
             },
             ReceiverMetadata {
                 target: "local-docker".to_owned(),
                 command: "docker login ghcr.io -u ci-bot --password-stdin".to_owned(),
                 tags: vec!["local".to_owned()],
+                binding: Default::default(),
+                payload_mode: Default::default(),
             },
         ],
     }

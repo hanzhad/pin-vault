@@ -1,7 +1,8 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::CoreError;
 
@@ -10,6 +11,27 @@ pub const MAX_ENTRY_NAME_LEN: usize = 128;
 
 /// Maximum metadata description length in bytes.
 pub const MAX_DESCRIPTION_BYTES: usize = 256;
+
+/// Default secret key assigned to single-secret and legacy entries.
+pub const DEFAULT_SECRET_KEY: &str = "default";
+
+/// Maximum secret key length in bytes.
+pub const MAX_SECRET_KEY_BYTES: usize = 64;
+
+/// Maximum number of secrets allowed per entry.
+pub const MAX_SECRETS_PER_ENTRY: usize = 64;
+
+/// Maximum number of open metadata attributes per entry.
+pub const MAX_ATTRIBUTES: usize = 32;
+
+/// Maximum byte length of one attribute value.
+pub const MAX_ATTRIBUTE_VALUE_BYTES: usize = 256;
+
+/// Canonical attribute key for account login or email.
+pub const ATTR_LOGIN: &str = "login";
+
+/// Canonical attribute key for account service or site.
+pub const ATTR_SERVICE: &str = "service";
 
 /// Supported vault entry formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +55,64 @@ impl EntryFormat {
     }
 }
 
+/// Authenticated selector specifying which secrets a receiver receives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretBinding {
+    All,
+    Keys(Vec<String>),
+}
+
+impl Default for SecretBinding {
+    fn default() -> Self {
+        Self::Keys(vec![DEFAULT_SECRET_KEY.to_string()])
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+enum SecretBindingSerialize<'a> {
+    All,
+    Keys { keys: &'a [String] },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+enum SecretBindingDeserialize {
+    All,
+    Keys { keys: Vec<String> },
+}
+
+impl Serialize for SecretBinding {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let repr = match self {
+            Self::All => SecretBindingSerialize::All,
+            Self::Keys(keys) => SecretBindingSerialize::Keys { keys },
+        };
+        repr.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretBinding {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match SecretBindingDeserialize::deserialize(deserializer)? {
+            SecretBindingDeserialize::All => Ok(Self::All),
+            SecretBindingDeserialize::Keys { keys } => Ok(Self::Keys(keys)),
+        }
+    }
+}
+
+/// Wire encoding mode for delivering secrets to a receiver on stdin.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum DeliveryPayloadMode {
+    #[default]
+    Auto = 0,
+    Raw = 1,
+    #[serde(rename = "json")]
+    JsonBundleV1 = 2,
+}
+
 /// Validate an entry name against `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
 pub fn validate_entry_name(name: &str) -> Result<(), CoreError> {
     let bytes = name.as_bytes();
@@ -52,6 +132,64 @@ pub fn validate_entry_name(name: &str) -> Result<(), CoreError> {
     {
         return Err(CoreError::InvalidInput(
             "entry name may only contain letters, digits, ., _, and -".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a secret key against `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
+pub fn validate_secret_key(key: &str) -> Result<(), CoreError> {
+    let bytes = key.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_SECRET_KEY_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "secret key must be 1 to {MAX_SECRET_KEY_BYTES} ASCII characters"
+        )));
+    }
+    if !bytes[0].is_ascii_alphanumeric() {
+        return Err(CoreError::InvalidInput(
+            "secret key must start with an ASCII letter or digit".into(),
+        ));
+    }
+    if !bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(CoreError::InvalidInput(
+            "secret key may only contain letters, digits, ., _, and -".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate an attribute key against `^[a-z0-9._-]{1,64}$`.
+pub fn validate_attribute_key(key: &str) -> Result<(), CoreError> {
+    let bytes = key.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return Err(CoreError::InvalidInput(
+            "attribute key must be 1 to 64 ASCII characters".into(),
+        ));
+    }
+    if !bytes
+        .iter()
+        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+    {
+        return Err(CoreError::InvalidInput(
+            "attribute key must match ^[a-z0-9._-]{1,64}$".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a single-line UTF-8 attribute value (`1..=256` bytes).
+pub fn validate_attribute_value(value: &str) -> Result<(), CoreError> {
+    if value.is_empty() || value.len() > MAX_ATTRIBUTE_VALUE_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "attribute value must be 1 to {MAX_ATTRIBUTE_VALUE_BYTES} bytes"
+        )));
+    }
+    if value.contains('\n') || value.contains('\r') || value.contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "attribute value must be a single line without NUL bytes".into(),
         ));
     }
     Ok(())
@@ -115,6 +253,20 @@ pub fn validate_non_empty_label(label: &str, field: &str) -> Result<(), CoreErro
     Ok(())
 }
 
+/// Non-secret display metadata for one secret stored in `<name>.meta`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretMetadata {
+    pub key: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub expects: Option<String>,
+}
+
 /// Non-secret display metadata for one receiver stored in `<name>.meta`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiverMetadata {
@@ -122,6 +274,10 @@ pub struct ReceiverMetadata {
     pub command: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub binding: SecretBinding,
+    #[serde(default)]
+    pub payload_mode: DeliveryPayloadMode,
 }
 
 /// Non-secret metadata stored in `<name>.meta`.
@@ -138,6 +294,10 @@ pub struct EntryMetadata {
     pub tags: Vec<String>,
     pub expects: Option<String>,
     pub receiver_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<SecretMetadata>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub receivers: Vec<ReceiverMetadata>,
 }
@@ -175,6 +335,8 @@ impl EntryMetadata {
             tags,
             expects,
             receiver_target,
+            secrets: Vec::new(),
+            attributes: BTreeMap::new(),
             receivers: Vec::new(),
         })
     }
@@ -187,7 +349,7 @@ impl EntryMetadata {
         Ok(out)
     }
 
-    /// Parse schema-2 JSON `.meta` bytes; return `None` when malformed.
+    /// Parse schema-2 or schema-3 JSON `.meta` bytes; return `None` when malformed.
     pub fn parse_bytes(bytes: &[u8]) -> Option<Self> {
         let text = std::str::from_utf8(bytes).ok()?;
         let trimmed = text.trim();
@@ -195,7 +357,7 @@ impl EntryMetadata {
             return None;
         }
         let mut parsed: Self = serde_json::from_str(trimmed).ok()?;
-        if parsed.schema != 2 {
+        if parsed.schema != 2 && parsed.schema != 3 {
             return None;
         }
         if let Some(ref k) = parsed.kind {
@@ -211,8 +373,51 @@ impl EntryMetadata {
         if let Some(ref rt) = parsed.receiver_target {
             validate_non_empty_label(rt, "receiver_target").ok()?;
         }
+        if parsed.attributes.len() > MAX_ATTRIBUTES {
+            return None;
+        }
+        for (k, v) in &parsed.attributes {
+            validate_attribute_key(k).ok()?;
+            validate_attribute_value(v).ok()?;
+        }
+        if parsed.secrets.len() > MAX_SECRETS_PER_ENTRY {
+            return None;
+        }
+        for secret in &mut parsed.secrets {
+            validate_secret_key(&secret.key).ok()?;
+            if let Some(ref k) = secret.kind {
+                validate_kind(k).ok()?;
+            }
+            if let Some(ref d) = secret.description {
+                validate_description(d).ok()?;
+            }
+            if let Some(ref e) = secret.expects {
+                validate_non_empty_label(e, "expects").ok()?;
+            }
+            secret.tags = normalize_tags(std::mem::take(&mut secret.tags)).ok()?;
+        }
         for recv in &mut parsed.receivers {
             recv.tags = normalize_tags(std::mem::take(&mut recv.tags)).ok()?;
+        }
+        if parsed.schema == 2 {
+            if parsed.receiver_present == Some(true) && parsed.receivers.is_empty() {
+                parsed.receivers.push(ReceiverMetadata {
+                    target: parsed.receiver_target.clone().unwrap_or_default(),
+                    command: parsed.receiver_command.clone().unwrap_or_default(),
+                    tags: Vec::new(),
+                    binding: SecretBinding::default(),
+                    payload_mode: DeliveryPayloadMode::Auto,
+                });
+            }
+            if parsed.secrets.is_empty() {
+                parsed.secrets.push(SecretMetadata {
+                    key: DEFAULT_SECRET_KEY.to_string(),
+                    kind: parsed.kind.clone(),
+                    description: parsed.description.clone(),
+                    tags: parsed.tags.clone(),
+                    expects: parsed.expects.clone(),
+                });
+            }
         }
         Some(parsed)
     }
@@ -371,7 +576,14 @@ mod tests {
 
         let json = meta.to_json_bytes().unwrap();
         let parsed = EntryMetadata::parse_bytes(&json).unwrap();
-        assert_eq!(parsed, meta);
+        assert_eq!(parsed.schema, 2);
+        assert_eq!(parsed.tags, vec!["ci", "prod"]);
+        assert_eq!(parsed.receiver_command, meta.receiver_command);
+        assert_eq!(parsed.receivers.len(), 1);
+        assert_eq!(parsed.receivers[0].target, "ci-runners");
+        assert_eq!(parsed.receivers[0].command, "/usr/local/bin/ci-runners unlock");
+        assert_eq!(parsed.secrets.len(), 1);
+        assert_eq!(parsed.secrets[0].key, DEFAULT_SECRET_KEY);
 
         // Existing v2 .meta without receiver_command remains valid.
         let minimal_v2 = br#"{"schema":2,"format":"pin-vault4","receiver_present":true,"kind":"token","description":null,"tags":[],"expects":null,"receiver_target":null}"#;
