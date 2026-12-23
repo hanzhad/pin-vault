@@ -185,7 +185,7 @@ assert (m, t, p) == (exp_m, exp_t, exp_p), f"got {(m, t, p)}, expected {(exp_m, 
 PY
 }
 
-# Verify entry is stored as pin-vault4 + schema-2 .meta and returns exact value + note.
+# Verify entry is stored as pin-vault4 + schema-3 .meta and returns exact value + note.
 is_v4() {
   local name=$1 pin=$2 val_file=$3 exp_note=$4
   "$tmp/wrap" unwrap <"$home/$name.bin" >"$tmp/env.bin" || return 1
@@ -194,7 +194,7 @@ import json, sys
 env = open(sys.argv[1], "rb").read()
 assert env[:6] == b"PVLT\x04\x01" and len(env) >= 75
 meta = json.loads(open(sys.argv[2], "r", encoding="utf-8").read())
-assert meta["schema"] == 2 and meta["format"] == "pin-vault4"
+assert meta["schema"] == 3 and meta["format"] == "pin-vault4"
 PY
   pv "$pin\n" get "$name"
   [ "$rc" -eq 0 ] || return 1
