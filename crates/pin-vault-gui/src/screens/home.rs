@@ -18,10 +18,8 @@ use crate::kit::tokens::{
     font_mono_md, font_title_md, Palette, LIST_MAX_WIDTH, PAGE_MARGIN, RADIUS_DEFAULT, RADIUS_MD,
     RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS,
 };
-use crate::state::{
-    ActiveDialog, BannerKind, ManagerView, StatusBanner, UnlockScope, VaultUiState,
-};
-use crate::update_check::{format_display_version, launch_updater};
+use crate::state::{ActiveDialog, BannerKind, ManagerView, UnlockScope, VaultUiState};
+use crate::update_check::format_display_version;
 
 const MAX_VISIBLE_FILTER_TAGS: usize = 5;
 const ONBOARDING_MAX_WIDTH: f32 = 440.0;
@@ -220,7 +218,7 @@ pub fn render_header(
 
 /// Render the borderless tonal update notification strip when an update is available.
 pub fn render_update_strip(
-    ctx: &egui::Context,
+    _ctx: &egui::Context,
     ui: &mut egui::Ui,
     state: &mut VaultUiState,
     p: &Palette,
@@ -269,10 +267,7 @@ pub fn render_update_strip(
         state.update_dismissed = true;
     }
     if trigger_update {
-        match launch_updater() {
-            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Err(msg) => state.status_banner = Some(StatusBanner::error(msg)),
-        }
+        state.pending_update_launch = Some(true);
     }
 }
 

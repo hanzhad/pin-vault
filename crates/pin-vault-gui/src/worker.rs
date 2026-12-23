@@ -15,7 +15,7 @@ use pin_vault_core::storage::{
 use pin_vault_core::{CoreError, DecryptedRecord, OuterLayer, PinBuffer, ReceiverSpec, SecretBytes};
 use zeroize::Zeroizing;
 
-use crate::kit::primitives::OutputLine;
+use crate::output_model::OutputLine;
 
 /// Bounded RAM-only captured receiver output buffer that zeroizes on drop.
 #[derive(Debug, Default)]

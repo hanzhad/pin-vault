@@ -3,6 +3,8 @@ pub mod cli;
 pub mod errors;
 pub mod icon;
 pub mod kit;
+pub mod layout_report;
+pub mod output_model;
 pub mod screens;
 pub mod state;
 pub mod update_check;

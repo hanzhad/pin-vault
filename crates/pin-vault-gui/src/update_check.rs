@@ -3,6 +3,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pin_vault_core::process::configure_no_window;
 use serde::{Deserialize, Serialize};
 
 /// Cache validity window in seconds (24 hours).
@@ -170,12 +171,10 @@ fn sibling_tool(name: &str) -> Option<PathBuf> {
 fn run_updater_check(vault_dir: &Path) -> bool {
     #[cfg(windows)]
     let mut cmd = {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let program = sibling_tool("pin-vault-update.cmd")
             .unwrap_or_else(|| PathBuf::from("pin-vault-update.cmd"));
         let mut c = Command::new(program);
-        c.arg("--check").creation_flags(CREATE_NO_WINDOW);
+        c.arg("--check");
         c
     };
 
@@ -188,6 +187,7 @@ fn run_updater_check(vault_dir: &Path) -> bool {
         c
     };
 
+    configure_no_window(&mut cmd);
     cmd.env("PIN_VAULT_HOME", vault_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
