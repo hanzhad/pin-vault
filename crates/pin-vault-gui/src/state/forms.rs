@@ -301,8 +301,10 @@ impl UpdateEntryForm {
 
     pub fn resolved_note_patch(&self) -> FieldPatch<Zeroizing<String>> {
         match &self.note_patch {
+            FieldPatch::Clear => FieldPatch::Clear,
+            FieldPatch::Set(_) => FieldPatch::Set(self.note.clone()),
             FieldPatch::Keep if self.replace_note => FieldPatch::Set(self.note.clone()),
-            other => other.clone(),
+            FieldPatch::Keep => FieldPatch::Keep,
         }
     }
 

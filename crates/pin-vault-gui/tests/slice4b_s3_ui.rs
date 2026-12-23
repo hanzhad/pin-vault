@@ -123,26 +123,24 @@ fn s3_add_sheet_progressive_disclosure_and_multi_receiver_layout() {
     let now = Instant::now();
 
     app.state.open_add_dialog();
-    // Step 1 starts with Delivery and Organization sections collapsed.
+    // Step 1 starts at Slice 6b Level 1 (quiet defaults, no Send: chips or Receiver 1 header).
     let (rep_collapsed, texts_collapsed) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     assert_eq!(rep_collapsed.modal_rects.len(), 1);
-    assert!(texts_collapsed.iter().any(|t| t.contains("Delivery")));
-    assert!(texts_collapsed.iter().any(|t| t.contains("Organization")));
-    assert!(!texts_collapsed.iter().any(|t| t.contains("Encrypted note")));
+    assert!(texts_collapsed.iter().any(|t| t.contains("Receiver")));
+    assert!(texts_collapsed.iter().any(|t| t.contains("+ Add secret")));
+    assert!(texts_collapsed.iter().any(|t| t.contains("+ Add receiver")));
+    assert!(!texts_collapsed.iter().any(|t| t == "Receiver 1"));
 
-    let cmd = sample_receiver_cmd();
+    // Add 2 receivers and verify no clipped controls across themes and viewports.
     if let ActiveDialog::AddEntry(ref mut f) = app.state.active_dialog {
-        f.delivery_section_open = true;
         f.receivers = vec![
-            ReceiverDraft { target: "ci".into(), command: cmd.clone(), tags_csv: "prod".into() },
-            ReceiverDraft { target: "cli".into(), command: cmd, tags_csv: String::new() },
+            ReceiverDraft { target: "ci".into(), command: sample_receiver_cmd(), tags_csv: "prod".into() },
+            ReceiverDraft { target: "staging".into(), command: sample_receiver_cmd(), tags_csv: "dev".into() },
         ];
     }
-
     for theme in [ThemePreference::Light, ThemePreference::Dark] {
         app.state.theme = theme;
-        for (w, h) in [(700.0, 520.0), (1280.0, 800.0)] {
-            let _ = run_frame(&ctx, &mut app, w, h, now);
+        for (w, h) in [(960.0, 680.0), (700.0, 520.0)] {
             let (rep, texts) = run_frame(&ctx, &mut app, w, h, now);
             assert_eq!(rep.modal_rects.len(), 1);
             assert!(
@@ -151,12 +149,8 @@ fn s3_add_sheet_progressive_disclosure_and_multi_receiver_layout() {
                 rep.clipped_or_empty_controls
             );
             assert!(
-                texts.iter().any(|t| t == "2 receivers"),
-                "missing 2 receivers summary at {theme:?} {w}x{h}: {texts:?}"
-            );
-            assert!(
-                texts.iter().any(|t| t == "Receiver 1"),
-                "missing Receiver 1 at {theme:?} {w}x{h}: {texts:?}"
+                texts.iter().any(|t| t == "Remove"),
+                "missing Remove button for multi-receiver row at {theme:?} {w}x{h}: {texts:?}"
             );
         }
     }
@@ -225,14 +219,19 @@ fn s3_edit_sheet_collapses_rotation_keeps_note_blank_and_renders_step2() {
 #[test]
 fn s3_section_collapse_persists_after_user_toggle() {
     let vault = TempVault::new("collapse-persist");
-    let state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    let pin = PinBuffer::from_string("123456".into());
+    let secret = SecretBytes::from_zeroizing(Zeroizing::new(b"secret-1".to_vec())).unwrap();
+    let meta = EntryMetadata::new_v2(false, None, None, vec![], None, None).unwrap();
+    encrypt_and_store_entry_receivers(vault.path(), "ci-entry", &pin, &[], &secret, "", &meta, &MockOuter).unwrap();
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).unwrap();
+    state.select_entry(Some("ci-entry".into()));
     let mut app = ManagerApp::new_headless(state, Box::new(MockOuter), Box::new(CoreSecretDeliverer));
     let ctx = egui::Context::default();
     pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
-    app.state.open_add_dialog();
-    if let ActiveDialog::AddEntry(ref mut f) = app.state.active_dialog {
+    app.state.open_update_dialog();
+    if let ActiveDialog::UpdateEntry(ref mut f) = app.state.active_dialog {
         f.receivers = vec![ReceiverDraft {
             target: "ci".into(),
             command: sample_receiver_cmd(),
@@ -247,11 +246,11 @@ fn s3_section_collapse_persists_after_user_toggle() {
     );
 
     // User collapses the section; subsequent frames must keep it collapsed.
-    if let ActiveDialog::AddEntry(ref mut f) = app.state.active_dialog {
+    if let ActiveDialog::UpdateEntry(ref mut f) = app.state.active_dialog {
         f.delivery_section_open = false;
     }
     let (_, texts_closed) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
-    if let ActiveDialog::AddEntry(ref f) = app.state.active_dialog {
+    if let ActiveDialog::UpdateEntry(ref f) = app.state.active_dialog {
         assert!(!f.delivery_section_open);
     }
     assert!(!texts_closed.iter().any(|t| t == "Receiver 1"));
