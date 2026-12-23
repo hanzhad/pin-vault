@@ -1,5 +1,5 @@
 use std::env;
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
