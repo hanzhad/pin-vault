@@ -13,7 +13,7 @@ use crate::memory::{
     MAX_RECEIVERS, MAX_RECEIVER_TARGET_BYTES, MAX_SECRET_BYTES,
 };
 use crate::meta::{
-    validate_entry_name, validate_secret_key, DeliveryPayloadMode, EntryFormat, SecretBinding,
+    validate_entry_name, validate_secret_key, validate_tag, DeliveryPayloadMode, EntryFormat, SecretBinding,
     DEFAULT_SECRET_KEY, MAX_SECRETS_PER_ENTRY,
 };
 use crate::model::{
@@ -438,6 +438,7 @@ fn validate_v3_receivers(
         if receivers.len() > 1 && (recv.target.is_empty() || !seen_targets.insert(recv.target.as_str())) {
             return Err(CoreError::InvalidInput("receiver target must be non-empty and unique".into()));
         }
+        for tag in &recv.tags { validate_tag(tag)?; }
         match &recv.binding {
             SecretBinding::All if recv.payload_mode == DeliveryPayloadMode::Raw => {
                 return Err(CoreError::InvalidInput("cannot combine All binding with Raw payload mode".into()));
@@ -1039,5 +1040,22 @@ mod tests {
                 p_cost: 1
             }
         );
+    }
+
+    #[test]
+    fn payload_v3_rejects_invalid_receiver_tags() {
+        let rec = ModelDecryptedRecord {
+            format: EntryFormat::PinVault4,
+            secrets: vec![SecretItem { key: "k".into(), value: SecretBytes::new(b"v".to_vec()).unwrap(), note: Zeroizing::new(String::new()) }],
+            receivers: vec![ModelReceiverSpec { target: "t".into(), argv: vec!["/bin/cat".into()], tags: vec!["bad tag".into()], binding: SecretBinding::All, payload_mode: DeliveryPayloadMode::Auto }],
+            note: Zeroizing::new(String::new()),
+        };
+        assert_eq!(encode_inner_payload_v3(&rec).unwrap_err().exit_code(), ExitCode::Usage);
+        let mut raw = vec![PAYLOAD_VERSION_3, 1, 0, 1, 0, 0, 0, b'k', 1, 0, 0, 0, b'v', 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, b't', 1, 0, 8, 0, 0, 0];
+        raw.extend_from_slice(b"/bin/cat");
+        raw.extend_from_slice(&[1, 0, 7, 0, 0, 0]);
+        raw.extend_from_slice(b"bad tag");
+        raw.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        assert_eq!(parse_inner_payload_v3(&raw).unwrap_err().exit_code(), ExitCode::AuthFailed);
     }
 }

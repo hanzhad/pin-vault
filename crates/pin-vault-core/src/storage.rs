@@ -443,15 +443,17 @@ pub fn delete_secret(
             });
         }
         DeleteSecretPolicy::UnlinkOnly => {
+            let orphaned: Vec<String> = record.receivers.iter()
+                .filter(|r| matches!(&r.binding, SecretBinding::Keys(keys) if keys.len() == 1 && keys[0] == key))
+                .map(|r| r.target.clone()).collect();
+            if !orphaned.is_empty() {
+                return Err(CoreError::ReferentialIntegrity { secret_key: key.to_string(), affected_receivers: orphaned });
+            }
             for recv in &mut record.receivers {
-                if let SecretBinding::Keys(keys) = &mut recv.binding {
-                    keys.retain(|k| k != key);
-                }
+                if let SecretBinding::Keys(keys) = &mut recv.binding { keys.retain(|k| k != key); }
             }
             for recv in &mut meta.receivers {
-                if let SecretBinding::Keys(keys) = &mut recv.binding {
-                    keys.retain(|k| k != key);
-                }
+                if let SecretBinding::Keys(keys) = &mut recv.binding { keys.retain(|k| k != key); }
             }
         }
         DeleteSecretPolicy::CascadeRemoveReceivers => {
