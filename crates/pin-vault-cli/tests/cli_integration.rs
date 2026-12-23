@@ -64,7 +64,7 @@ fn help_edit_and_empty_metadata_commands() {
     assert!(!raw.contains(&b'\r'));
     assert!(raw.ends_with(b"\n"));
     let list_parsed: Value = serde_json::from_slice(raw).unwrap();
-    assert_eq!(list_parsed["version"], 2);
+    assert_eq!(list_parsed["version"], 3);
     assert_eq!(list_parsed["vault_exists"], false);
     assert_eq!(list_parsed["entry_count"], 0);
     assert_eq!(list_parsed["entries"].as_array().unwrap().len(), 0);
@@ -114,7 +114,7 @@ fn list_reads_metadata_without_outer_unwrap() {
     assert_eq!(lst.status.code(), Some(0));
     assert!(lst.stderr.is_empty());
     let lst_json: Value = serde_json::from_slice(&lst.stdout).unwrap();
-    assert_eq!(lst_json["version"], 2);
+    assert_eq!(lst_json["version"], 3);
     assert_eq!(lst_json["vault_exists"], true);
     assert_eq!(lst_json["entry_count"], 3);
 

@@ -608,7 +608,7 @@ assert "list --json missing vault: valid JSON without dir or wrap" test "$rc" -e
 python3 - "$tmp/out" <<'PY' && ok "list --json missing vault: schema check" || bad "list --json missing vault: schema check"
 import json, sys
 d = json.loads(open(sys.argv[1], "rb").read().decode("utf-8"))
-assert d == {"version": 2, "vault_exists": False, "entry_count": 0, "entries": []}, d
+assert d == {"version": 3, "vault_exists": False, "entry_count": 0, "entries": []}, d
 PY
 
 recv_ok zeta; recv_ok alpha
@@ -626,13 +626,13 @@ raw = open(sys.argv[1], "rb").read()
 assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and raw.endswith(b"\n")
 d = json.loads(raw.decode("utf-8"))
 assert d == {
-    "version": 2,
+    "version": 3,
     "vault_exists": True,
     "entry_count": 3,
     "entries": [
-        {"name": "alpha", "description": "Alpha secret"},
-        {"name": "bare", "description": None},
-        {"name": "zeta", "description": "Zeta PAT"},
+        {"name": "alpha", "description": "Alpha secret", "secret_count": 1, "receiver_count": 0, "deliverable": False},
+        {"name": "bare", "description": None, "secret_count": None, "receiver_count": None, "deliverable": None},
+        {"name": "zeta", "description": "Zeta PAT", "secret_count": 1, "receiver_count": 1, "deliverable": True},
     ],
 }, d
 text = raw.decode("utf-8")
@@ -648,7 +648,7 @@ raw = open(sys.argv[1], "rb").read()
 zeta_recv = sys.argv[2]
 assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and raw.endswith(b"\n")
 d = json.loads(raw.decode("utf-8"))
-assert d["version"] == 2 and d["vault_exists"] is True
+assert d["version"] == 3 and d["vault_exists"] is True
 assert d["entry_count"] == 3
 names = [e["name"] for e in d["entries"]]
 assert names == ["alpha", "bare", "zeta"], names
@@ -665,7 +665,7 @@ assert "list --json --tag --kind: exits 0 without wrap" test "$rc" -eq 0 -a ! -s
 python3 - "$tmp/out" "$(recv zeta)" <<'PY' && ok "list --json --tag --kind: filters cleanly without secret leak" || bad "list --json --tag --kind: filters cleanly without secret leak"
 import json, sys
 d = json.loads(open(sys.argv[1], "rb").read().decode("utf-8"))
-assert d["version"] == 2 and d["vault_exists"] is True and d["entry_count"] == 1 and len(d["entries"]) == 1
+assert d["version"] == 3 and d["vault_exists"] is True and d["entry_count"] == 1 and len(d["entries"]) == 1
 assert d["entries"][0]["name"] == "zeta"
 assert d["entries"][0]["receiver_command"] == sys.argv[2]
 assert d["entries"][0]["receiver_target"] == "ci-runners"

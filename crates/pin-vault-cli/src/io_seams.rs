@@ -188,35 +188,57 @@ impl IoContext {
 
     /// Pick an entry name via interactive menu or numbered list.
     pub fn pick_entry(&mut self, names: &[String]) -> Result<String, CoreError> {
-        if names.is_empty() {
-            return Err(CoreError::NotFound(
-                "nothing stored yet: pin-vault add <name>".into(),
-            ));
+        self.pick_from_list(
+            names,
+            "which: ",
+            "nothing stored yet: pin-vault add <name>",
+            "not on the list: pin-vault list shows the names",
+        )
+    }
+
+    /// Pick a secret key via interactive menu or numbered list.
+    #[allow(dead_code)]
+    pub fn pick_secret(&mut self, keys: &[String]) -> Result<String, CoreError> {
+        self.pick_from_list(
+            keys,
+            "which secret: ",
+            "no secrets stored in entry",
+            "not on the list: choose one of the listed secret keys",
+        )
+    }
+
+    fn pick_from_list(
+        &mut self,
+        items: &[String],
+        prompt: &str,
+        empty_msg: &str,
+        invalid_msg: &str,
+    ) -> Result<String, CoreError> {
+        if items.is_empty() {
+            return Err(CoreError::NotFound(empty_msg.into()));
         }
 
         if self.menu_wanted() {
-            let idx = self.run_arrow_menu(names)?;
-            return Ok(names[idx].clone());
+            let idx = self.run_arrow_menu(items)?;
+            return Ok(items[idx].clone());
         }
 
         let mut stderr = io::stderr().lock();
-        for (idx, name) in names.iter().enumerate() {
-            let _ = writeln!(stderr, "  {}) {name}", idx + 1);
+        for (idx, item) in items.iter().enumerate() {
+            let _ = writeln!(stderr, "  {}) {item}", idx + 1);
         }
         drop(stderr);
 
-        let answer = self.ask_visible_line("which: ")?;
+        let answer = self.ask_visible_line(prompt)?;
         if let Ok(num) = answer.parse::<usize>() {
-            if num >= 1 && num <= names.len() {
-                return Ok(names[num - 1].clone());
+            if num >= 1 && num <= items.len() {
+                return Ok(items[num - 1].clone());
             }
         }
-        if let Some(found) = names.iter().find(|n| n.as_str() == answer) {
+        if let Some(found) = items.iter().find(|n| n.as_str() == answer) {
             return Ok(found.clone());
         }
-        Err(CoreError::InvalidInput(
-            "not on the list: pin-vault list shows the names".into(),
-        ))
+        Err(CoreError::InvalidInput(invalid_msg.into()))
     }
 
     /// Pick which payload part to update (`token`, `receiver`, or `note`).

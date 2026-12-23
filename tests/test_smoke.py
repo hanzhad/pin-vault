@@ -99,7 +99,7 @@ class SmokeTest(unittest.TestCase):
             lst_data = json.loads(lst.stdout.decode("utf-8"))
             self.assertEqual(
                 lst_data,
-                {"version": 2, "vault_exists": False, "entry_count": 0, "entries": []},
+                {"version": 3, "vault_exists": False, "entry_count": 0, "entries": []},
             )
 
 
