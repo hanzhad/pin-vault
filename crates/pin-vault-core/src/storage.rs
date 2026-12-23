@@ -6,13 +6,13 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 
 use crate::crypto::{decrypt_v4, encrypt_v4, encrypt_v4_receivers};
-use crate::delivery::format_receiver_argv;
+use crate::process::format_receiver_argv;
 use crate::error::CoreError;
 use crate::memory::{validate_receivers, DecryptedRecord, PinBuffer, ReceiverSpec, SecretBytes};
 use crate::meta::{
     validate_entry_name, EntryFormat, EntryMetadata, MetaStore, ReceiverMetadata,
 };
-use crate::outer::OuterLayer;
+use crate::outer::{OuterLayer, MAX_OUTER_BLOB_BYTES};
 
 #[cfg(feature = "test-seams")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,6 +315,11 @@ pub fn decrypt_entry(
         return Err(CoreError::NotFound(format!(
             "nothing stored as {name}: pin-vault list shows the names"
         )));
+    }
+    if fs::metadata(&bin_path)?.len() > MAX_OUTER_BLOB_BYTES as u64 {
+        return Err(CoreError::AuthFailed(
+            "encrypted entry exceeds maximum outer blob size".into(),
+        ));
     }
     let wrapped = fs::read(&bin_path)?;
     let unwrapped = outer.unwrap(&wrapped)?;

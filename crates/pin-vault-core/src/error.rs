@@ -18,6 +18,19 @@ impl ExitCode {
     }
 }
 
+/// Typed error category for O(1) matching without substring inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreErrorKind {
+    InvalidInput,
+    NotFound,
+    OuterLayer,
+    AuthFailed,
+    Io,
+    ReceiverFailed,
+    ReferentialIntegrity,
+    ReceiverTimedOut,
+}
+
 /// Core error type with deterministic CLI exit code mapping.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreError {
@@ -27,16 +40,34 @@ pub enum CoreError {
     AuthFailed(String),
     Io(String),
     ReceiverFailed { entry: String, code: Option<i32> },
+    ReferentialIntegrity { secret_key: String, affected_receivers: Vec<String> },
+    ReceiverTimedOut { entry: String, timeout_secs: u64 },
 }
 
 impl CoreError {
+    /// Return the typed error category in O(1) time.
+    pub const fn kind(&self) -> CoreErrorKind {
+        match self {
+            Self::InvalidInput(_) => CoreErrorKind::InvalidInput,
+            Self::NotFound(_) => CoreErrorKind::NotFound,
+            Self::OuterLayer(_) => CoreErrorKind::OuterLayer,
+            Self::AuthFailed(_) => CoreErrorKind::AuthFailed,
+            Self::Io(_) => CoreErrorKind::Io,
+            Self::ReceiverFailed { .. } => CoreErrorKind::ReceiverFailed,
+            Self::ReferentialIntegrity { .. } => CoreErrorKind::ReferentialIntegrity,
+            Self::ReceiverTimedOut { .. } => CoreErrorKind::ReceiverTimedOut,
+        }
+    }
+
     pub fn exit_code(&self) -> ExitCode {
         match self {
-            Self::InvalidInput(_) => ExitCode::Usage,
+            Self::InvalidInput(_) | Self::ReferentialIntegrity { .. } => ExitCode::Usage,
             Self::NotFound(_) => ExitCode::NotFound,
             Self::OuterLayer(_) => ExitCode::OuterLayer,
             Self::AuthFailed(_) => ExitCode::AuthFailed,
-            Self::Io(_) | Self::ReceiverFailed { .. } => ExitCode::ExecutionOrIo,
+            Self::Io(_) | Self::ReceiverFailed { .. } | Self::ReceiverTimedOut { .. } => {
+                ExitCode::ExecutionOrIo
+            }
         }
     }
 }
@@ -53,6 +84,14 @@ impl fmt::Display for CoreError {
                 Some(c) => write!(f, "{entry}: receiver exited with status {c}"),
                 None => write!(f, "{entry}: receiver terminated by signal"),
             },
+            Self::ReferentialIntegrity { secret_key, affected_receivers } => write!(
+                f,
+                "secret '{secret_key}' is referenced by receivers: {}",
+                affected_receivers.join(", ")
+            ),
+            Self::ReceiverTimedOut { entry, timeout_secs } => {
+                write!(f, "{entry}: receiver timed out after {timeout_secs}s")
+            }
         }
     }
 }

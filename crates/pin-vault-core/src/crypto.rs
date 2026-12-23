@@ -20,7 +20,7 @@ pub const AEAD_ID_XCHACHA20_POLY1305: u8 = 1;
 pub const HEADER_LEN: usize = 59;
 pub const TAG_LEN: usize = 16;
 pub const MIN_ENVELOPE_LEN: usize = HEADER_LEN + TAG_LEN;
-pub const MAX_ENVELOPE_LEN: usize = 128 * 1024;
+pub const MAX_ENVELOPE_LEN: usize = 1_048_576;
 
 pub const PROD_M_COST_KIB: u32 = 65_536;
 pub const PROD_T_COST: u32 = 3;
@@ -393,20 +393,22 @@ pub fn parse_inner_payload(plaintext: &[u8]) -> Result<DecryptedRecord, CoreErro
 
     let secret_len = take_u32_le(&mut cursor)? as usize;
     if secret_len == 0 || secret_len > MAX_SECRET_BYTES {
-        return Err(CoreError::InvalidInput(format!(
+        return Err(CoreError::AuthFailed(format!(
             "secret length must be 1..={MAX_SECRET_BYTES} bytes"
         )));
     }
     let secret_slice = take_slice(&mut cursor, secret_len)?;
     let mut secret_buf = Zeroizing::new(Vec::with_capacity(secret_len));
     secret_buf.extend_from_slice(secret_slice);
-    let secret = SecretBytes::from_zeroizing(secret_buf)?;
+    let secret = SecretBytes::from_zeroizing(secret_buf)
+        .map_err(|_| CoreError::AuthFailed("invalid secret payload".into()))?;
 
     let note_len = take_u32_le(&mut cursor)? as usize;
     let note_slice = take_slice(&mut cursor, note_len)?;
     let note_str = std::str::from_utf8(note_slice)
         .map_err(|_| CoreError::AuthFailed("note is not valid UTF-8".into()))?;
-    validate_note(note_str)?;
+    validate_note(note_str)
+        .map_err(|_| CoreError::AuthFailed("note must be a single line without newlines".into()))?;
     let mut note = Zeroizing::new(String::with_capacity(note_len));
     note.push_str(note_str);
 
@@ -469,7 +471,7 @@ fn encrypt_v4_payload(
     let total_len = HEADER_LEN + ciphertext.len();
     if total_len > MAX_ENVELOPE_LEN {
         return Err(CoreError::InvalidInput(
-            "encrypted envelope exceeds 128 KiB limit".into(),
+            "encrypted envelope exceeds 1 MiB limit".into(),
         ));
     }
     let mut out = Vec::with_capacity(total_len);
