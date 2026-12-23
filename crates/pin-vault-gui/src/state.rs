@@ -13,6 +13,7 @@ use pin_vault_core::meta::{
     validate_description, validate_kind, validate_non_empty_label, validate_tag,
     EntryMetadata, MetaStore, SecretMetadata, VaultEntryInfo, ATTR_LOGIN, ATTR_SERVICE,
 };
+use pin_vault_core::storage::{decrypt_entry_record, encrypt_and_store_record};
 use pin_vault_core::{
     decrypt_entry, encrypt_and_store_entry_receivers, remove_entry, repin_all, resolve_vault_dir,
     validate_entry_name, validate_receivers, verify_pin_any, CoreError, ExitCode,
@@ -37,8 +38,8 @@ mod viewed;
 
 use self::forms::{optional_trimmed, parse_tags_csv};
 pub use self::forms::{
-    validate_add_fields_inline, validate_update_fields_inline, AddEntryForm, DialogStep,
-    FieldErrors, ReceiverDraft, UpdateEntryForm,
+    validate_add_fields_inline, validate_update_fields_inline, AddEntryForm, AddEntryMode,
+    DialogStep, FieldErrors, FieldPatch, ReceiverDraft, SecretDraft, UpdateEntryForm,
 };
 pub use self::unlock::{
     DialogUnlockLive, EntryUnlockOutcome, EntryUnlockStatus, UnlockReport, UnlockScope,
@@ -386,7 +387,7 @@ fn validate_add_entry_form(
     let expects = optional_trimmed(&form.expects);
     let receiver_target = optional_trimmed(&form.receiver_target);
     validate_metadata_inputs(&kind, &description, &tags, &expects, &receiver_target)?;
-    let meta = EntryMetadata::new_v2(
+    let mut meta = EntryMetadata::new_v2(
         !receivers.is_empty(),
         kind,
         description,
@@ -394,6 +395,14 @@ fn validate_add_entry_form(
         expects,
         receiver_target,
     )?;
+    if form.mode == AddEntryMode::Login {
+        if let Some(svc) = optional_trimmed(&form.service) {
+            meta.attributes.insert(ATTR_SERVICE.to_owned(), svc);
+        }
+        if let Some(lgn) = optional_trimmed(&form.login) {
+            meta.attributes.insert(ATTR_LOGIN.to_owned(), lgn);
+        }
+    }
 
     Ok(ValidatedAddEntry {
         name,
@@ -435,9 +444,14 @@ fn validate_update_entry_form(form: &UpdateEntryForm) -> Result<ValidatedUpdateE
         None
     };
 
-    if form.replace_note {
-        validate_note(form.note.as_str())?;
-    }
+    let (replace_note, note_val) = match form.resolved_note_patch() {
+        FieldPatch::Keep => (false, Zeroizing::new(String::new())),
+        FieldPatch::Clear => (true, Zeroizing::new(String::new())),
+        FieldPatch::Set(val) => {
+            validate_note(val.as_str())?;
+            (true, val)
+        }
+    };
 
     let kind = optional_trimmed(&form.kind);
     let description = optional_trimmed(&form.description);
@@ -450,8 +464,8 @@ fn validate_update_entry_form(form: &UpdateEntryForm) -> Result<ValidatedUpdateE
         entry_name: form.entry_name.clone(),
         new_secret,
         new_receivers,
-        replace_note: form.replace_note,
-        note: form.note.clone(),
+        replace_note,
+        note: note_val,
         kind,
         description,
         tags,
@@ -881,8 +895,9 @@ impl VaultUiState {
 
     /// Open the Add Entry dialog.
     pub fn open_add_dialog(&mut self) {
+        let tab = self.active_tab;
         self.close_dialog();
-        self.active_dialog = ActiveDialog::AddEntry(AddEntryForm::new());
+        self.active_dialog = ActiveDialog::AddEntry(AddEntryForm::for_tab(tab));
     }
 
     /// Open the Update Entry dialog for the selected entry.
@@ -1270,38 +1285,86 @@ impl VaultUiState {
         let pin = PinBuffer::from_string((*pin_text).clone());
         drop(pin_text);
 
-        let existing = decrypt_entry(&self.vault_dir, &validated.entry_name, &pin, outer)?;
-        let final_secret = validated.new_secret.unwrap_or_else(|| existing.secret.clone());
-        let final_receivers = validated
-            .new_receivers
-            .unwrap_or_else(|| existing.receivers.clone());
-        let final_note = if validated.replace_note {
-            validated.note
-        } else {
-            let mut z = Zeroizing::new(String::with_capacity(existing.note.len()));
-            z.push_str(existing.note.as_str());
-            z
-        };
-
-        let meta = EntryMetadata::new_v2(
-            !final_receivers.is_empty(),
-            validated.kind,
-            validated.description,
-            validated.tags,
-            validated.expects,
-            validated.receiver_target,
-        )?;
-
-        encrypt_and_store_entry_receivers(
-            &self.vault_dir,
-            &validated.entry_name,
-            &pin,
-            &final_receivers,
-            &final_secret,
-            final_note.as_str(),
-            &meta,
-            outer,
-        )?;
+        match decrypt_entry(&self.vault_dir, &validated.entry_name, &pin, outer) {
+            Ok(existing) => {
+                let final_secret = validated.new_secret.unwrap_or_else(|| existing.secret.clone());
+                let final_receivers = validated
+                    .new_receivers
+                    .unwrap_or_else(|| existing.receivers.clone());
+                let final_note = if validated.replace_note {
+                    validated.note
+                } else {
+                    let mut z = Zeroizing::new(String::with_capacity(existing.note.len()));
+                    z.push_str(existing.note.as_str());
+                    z
+                };
+                let meta = EntryMetadata::new_v2(
+                    !final_receivers.is_empty(),
+                    validated.kind,
+                    validated.description,
+                    validated.tags,
+                    validated.expects,
+                    validated.receiver_target,
+                )?;
+                encrypt_and_store_entry_receivers(
+                    &self.vault_dir,
+                    &validated.entry_name,
+                    &pin,
+                    &final_receivers,
+                    &final_secret,
+                    final_note.as_str(),
+                    &meta,
+                    outer,
+                )?;
+            }
+            Err(_) => {
+                let mut record =
+                    decrypt_entry_record(&self.vault_dir, &validated.entry_name, &pin, outer)?;
+                if let Some(new_secret) = validated.new_secret {
+                    if let Some(first) = record.secrets.first_mut() {
+                        first.value = new_secret;
+                    }
+                }
+                if let Some(new_receivers) = validated.new_receivers {
+                    record.receivers = new_receivers
+                        .into_iter()
+                        .map(|r| pin_vault_core::model::ReceiverSpec {
+                            target: r.target.clone(),
+                            argv: r.argv.clone(),
+                            tags: r.tags.clone(),
+                            binding: pin_vault_core::meta::SecretBinding::Keys(vec![
+                                pin_vault_core::meta::DEFAULT_SECRET_KEY.to_owned(),
+                            ]),
+                            payload_mode: pin_vault_core::meta::DeliveryPayloadMode::Auto,
+                        })
+                        .collect();
+                }
+                if validated.replace_note {
+                    record.note = validated.note;
+                }
+                let mut meta = EntryMetadata::new_v2(
+                    !record.receivers.is_empty(),
+                    validated.kind,
+                    validated.description,
+                    validated.tags,
+                    validated.expects,
+                    validated.receiver_target,
+                )?;
+                if let Some(existing_meta) = self.entry_meta.get(&validated.entry_name) {
+                    meta.attributes = existing_meta.attributes.clone();
+                    meta.secrets = existing_meta.secrets.clone();
+                }
+                meta.schema = 3;
+                encrypt_and_store_record(
+                    &self.vault_dir,
+                    &validated.entry_name,
+                    &pin,
+                    &record,
+                    &meta,
+                    outer,
+                )?;
+            }
+        }
 
         let entry_name = validated.entry_name;
         self.close_dialog();

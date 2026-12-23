@@ -13,7 +13,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::errors::friendly_error_message;
 
 use super::{
-    ReceiverMode, ReceiverPreset, ReceiverProbeCache, ReceiverProbeResult, MIN_NEW_PIN_CHARS,
+    HomeTab, ReceiverMode, ReceiverPreset, ReceiverProbeCache, ReceiverProbeResult,
+    MIN_NEW_PIN_CHARS,
 };
 
 /// Per-field inline validation errors for entry forms.
@@ -33,33 +34,14 @@ pub struct FieldErrors {
 }
 
 impl FieldErrors {
-    pub fn is_empty(&self) -> bool {
-        self.name.is_none()
-            && self.secret.is_none()
-            && self.receiver.is_none()
-            && self.note.is_none()
-            && self.kind.is_none()
-            && self.description.is_none()
-            && self.tags.is_none()
-            && self.expects.is_none()
-            && self.receiver_target.is_none()
-            && self.pin.is_none()
-            && self.confirm_pin.is_none()
-    }
+    pub fn is_empty(&self) -> bool { self.first_message().is_none() }
 
     pub fn first_message(&self) -> Option<&str> {
-        self.name
-            .as_deref()
-            .or(self.secret.as_deref())
-            .or(self.receiver.as_deref())
-            .or(self.note.as_deref())
-            .or(self.kind.as_deref())
-            .or(self.description.as_deref())
-            .or(self.tags.as_deref())
-            .or(self.expects.as_deref())
-            .or(self.receiver_target.as_deref())
-            .or(self.pin.as_deref())
-            .or(self.confirm_pin.as_deref())
+        [
+            &self.name, &self.secret, &self.receiver, &self.note, &self.kind,
+            &self.description, &self.tags, &self.expects, &self.receiver_target,
+            &self.pin, &self.confirm_pin,
+        ].into_iter().find_map(Option::as_deref)
     }
 }
 
@@ -69,6 +51,20 @@ pub struct ReceiverDraft {
     pub target: String,
     pub command: String,
     pub tags_csv: String,
+}
+
+/// Entry mode selected in the Add modal `[ Secret | Login ]` switch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AddEntryMode { #[default] Secret, Login }
+
+/// Explicit tri-state patch for optional encrypted fields in Edit forms.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FieldPatch<T> { #[default] Keep, Set(T), Clear }
+
+/// Additional named secret draft row for composite entries.
+pub struct SecretDraft { pub key: String, pub value: Zeroizing<String>, pub revealed: bool }
+impl Default for SecretDraft {
+    fn default() -> Self { Self { key: String::new(), value: Zeroizing::new(String::new()), revealed: false } }
 }
 
 /// Step in a two-step modal dialog that separates entry fields from the vault PIN prompt.
@@ -81,8 +77,15 @@ pub enum DialogStep {
 /// Form state for adding a new vault entry.
 pub struct AddEntryForm {
     pub step: DialogStep,
+    pub mode: AddEntryMode,
     pub name: String,
+    pub service: String,
+    pub login: String,
+    pub secret_key: String,
     pub secret: Zeroizing<String>,
+    pub extra_secrets: Vec<SecretDraft>,
+    pub receiver_bindings: Vec<Vec<usize>>,
+    pub customize_bindings: bool,
     pub secret_revealed: bool,
     pub receiver_mode: ReceiverMode,
     pub receiver: String,
@@ -103,11 +106,21 @@ pub struct AddEntryForm {
 }
 
 impl AddEntryForm {
-    pub fn new() -> Self {
+    pub fn new() -> Self { Self::for_tab(HomeTab::Secrets) }
+
+    pub fn for_tab(tab: HomeTab) -> Self {
+        let mode = if tab == HomeTab::Logins { AddEntryMode::Login } else { AddEntryMode::Secret };
         Self {
             step: DialogStep::Form,
+            mode,
             name: String::new(),
+            service: String::new(),
+            login: String::new(),
+            secret_key: String::new(),
             secret: Zeroizing::new(String::new()),
+            extra_secrets: Vec::new(),
+            receiver_bindings: Vec::new(),
+            customize_bindings: false,
             secret_revealed: false,
             receiver_mode: ReceiverMode::None,
             receiver: String::new(),
@@ -166,25 +179,34 @@ impl AddEntryForm {
         self.pin_revealed = false;
     }
 
+    pub fn total_secrets(&self) -> usize { 1 + self.extra_secrets.len() }
+    pub fn is_secret_bound(&self, rx: usize, s: usize) -> bool {
+        self.receiver_bindings.get(rx).filter(|l| !l.is_empty()).map_or(true, |l| l.contains(&s))
+    }
+
+    pub fn toggle_secret_binding(&mut self, rx: usize, s: usize) {
+        let total = self.total_secrets();
+        while self.receiver_bindings.len() <= rx { self.receiver_bindings.push((0..total).collect()); }
+        let list = &mut self.receiver_bindings[rx];
+        if list.is_empty() { *list = (0..total).collect(); }
+        match list.iter().position(|&idx| idx == s) {
+            Some(pos) if list.len() > 1 => { list.remove(pos); }
+            Some(_) => {}
+            None => { list.push(s); list.sort_unstable(); }
+        }
+    }
+
     pub fn zeroize_sensitive(&mut self) {
         self.secret.zeroize();
+        for d in &mut self.extra_secrets { d.value.zeroize(); d.revealed = false; }
         self.note.zeroize();
         self.secret_revealed = false;
         self.clear_pins();
     }
 }
 
-impl Default for AddEntryForm {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Drop for AddEntryForm {
-    fn drop(&mut self) {
-        self.zeroize_sensitive();
-    }
-}
+impl Default for AddEntryForm { fn default() -> Self { Self::new() } }
+impl Drop for AddEntryForm { fn drop(&mut self) { self.zeroize_sensitive(); } }
 
 /// Form state for updating an existing vault entry.
 pub struct UpdateEntryForm {
@@ -198,6 +220,7 @@ pub struct UpdateEntryForm {
     pub receiver: String,
     pub receivers: Vec<ReceiverDraft>,
     pub replace_note: bool,
+    pub note_patch: FieldPatch<Zeroizing<String>>,
     pub note: Zeroizing<String>,
     pub kind: String,
     pub description: String,
@@ -233,6 +256,7 @@ impl UpdateEntryForm {
             receiver: String::new(),
             receivers,
             replace_note: false,
+            note_patch: FieldPatch::Keep,
             note: Zeroizing::new(String::new()),
             kind: info.kind.clone().unwrap_or_default(),
             description: info.description.clone().unwrap_or_default(),
@@ -273,6 +297,13 @@ impl UpdateEntryForm {
         self.replace_receiver = true;
         self.receiver_mode = ReceiverMode::Command;
         self.receiver = preset.template().to_string();
+    }
+
+    pub fn resolved_note_patch(&self) -> FieldPatch<Zeroizing<String>> {
+        match &self.note_patch {
+            FieldPatch::Keep if self.replace_note => FieldPatch::Set(self.note.clone()),
+            other => other.clone(),
+        }
     }
 
     pub fn reset_reveal_flags(&mut self) {
@@ -483,10 +514,8 @@ pub fn validate_update_fields_inline(
             validate_receiver_drafts_inline(&form.receivers, &form.receiver, probe_cache);
     }
 
-    if form.replace_note {
-        if let Err(err) = validate_note(form.note.as_str()) {
-            errors.note = Some(friendly_error_message(&err));
-        }
+    if let FieldPatch::Set(ref note) = form.resolved_note_patch() {
+        if let Err(err) = validate_note(note.as_str()) { errors.note = Some(friendly_error_message(&err)); }
     }
 
     validate_metadata_inline(
