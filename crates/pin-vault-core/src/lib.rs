@@ -11,9 +11,11 @@ pub mod storage;
 pub mod terminal;
 
 pub use delivery::{
-    deliver_secret_with_options, deliver_to_receivers, deliver_to_receivers_with_options,
-    filter_receivers, format_delivery_label, DeliveryEvent, DeliveryOptions, DeliveryOutputChunk,
-    OutputStream, ReceiverDeliveryResult, DEFAULT_MAX_OUTPUT_BYTES,
+    deliver_plan, deliver_secret_with_options, deliver_to_receivers,
+    deliver_to_receivers_with_options, filter_receivers, format_delivery_label,
+    plan_entry_delivery, DeliveryEvent, DeliveryFilter, DeliveryOptions, DeliveryOutputChunk,
+    DeliveryPlan, OutputStream, PlannedTarget, ReceiverDeliveryResult, SkipReason,
+    DEFAULT_MAX_OUTPUT_BYTES,
 };
 pub use error::{CoreError, CoreErrorKind, ExitCode};
 pub use memory::{
