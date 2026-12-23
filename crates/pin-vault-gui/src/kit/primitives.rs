@@ -7,7 +7,6 @@ use eframe::egui::{
     Rect, Response, RichText, Sense, Stroke, Vec2, WidgetInfo, WidgetType,
 };
 use pin_vault_core::delivery::OutputStream;
-use zeroize::Zeroizing;
 
 use crate::kit::icons::{paint_icon, Icon};
 use crate::kit::tokens::{
@@ -17,21 +16,7 @@ use crate::kit::tokens::{
     RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
 };
 
-/// Single captured receiver output line held in RAM only.
-#[derive(Debug, Clone)]
-pub struct OutputLine {
-    pub label: String,
-    pub stream: OutputStream,
-    pub text: Zeroizing<String>,
-}
-
-/// Filter selection for `collapsible_output_box`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OutputFilter {
-    All,
-    Failed,
-    Label(String),
-}
+pub use crate::output_model::{OutputFilter, OutputLine};
 
 /// Button hierarchy variants matching DESIGN.md control hierarchy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

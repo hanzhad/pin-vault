@@ -325,3 +325,51 @@ fn kit_and_screen_sources_are_utf8_no_bom_and_lf_only() {
         );
     }
 }
+
+#[test]
+fn worker_and_screens_respect_layer_boundaries() {
+    let root = crate_dir();
+    let mut violations = Vec::new();
+
+    let worker_path = root.join("src").join("worker.rs");
+    let worker_src = fs::read_to_string(&worker_path).expect("read src/worker.rs");
+    for (idx, raw_line) in worker_src.lines().enumerate() {
+        if raw_line.trim() == "#[cfg(test)]" {
+            break;
+        }
+        let code = strip_line_comment(raw_line);
+        if code.contains("crate::kit::") {
+            violations.push(format!(
+                "src/worker.rs:{}: forbidden `crate::kit::` import",
+                idx + 1
+            ));
+        }
+    }
+
+    let mut screen_files = Vec::new();
+    collect_rs_files(&root.join("src").join("screens"), &mut screen_files);
+    screen_files.sort();
+    for path in screen_files {
+        let rel = path.strip_prefix(&root).unwrap_or(&path);
+        let src = fs::read_to_string(&path).expect("read screen file");
+        for (idx, raw_line) in src.lines().enumerate() {
+            if raw_line.trim() == "#[cfg(test)]" {
+                break;
+            }
+            let code = strip_line_comment(raw_line);
+            if code.contains("crate::app::") {
+                violations.push(format!(
+                    "{}:{}: forbidden `crate::app::` import",
+                    rel.display(),
+                    idx + 1
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "GUI layer boundary violations:\n{}",
+        violations.join("\n")
+    );
+}

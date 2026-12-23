@@ -17,7 +17,7 @@ use crate::kit::tokens::{
 use crate::state::{
     ManagerView, StatusBanner, UpdateCheckStatus, VaultUiState, SECRET_AUTO_CLEAR_DURATION,
 };
-use crate::update_check::{current_app_version, format_display_version, launch_updater};
+use crate::update_check::{current_app_version, format_display_version};
 
 /// Render the Vault Settings screen (S5) inside a full `CentralPanel`.
 pub fn render_vault_settings_panel(
@@ -318,9 +318,7 @@ fn render_preferences_updates_group(
                 if let Some(ref ver) = state.available_update {
                     let update_label = format!("Update to {}", format_display_version(ver));
                     if primary_button(ui, p, &update_label, true).clicked() {
-                        if let Err(err) = launch_updater() {
-                            state.status_banner = Some(StatusBanner::error(err));
-                        }
+                        state.pending_update_launch = Some(false);
                     }
                     ui.add_space(SPACE_SM);
                 }

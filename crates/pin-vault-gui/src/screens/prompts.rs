@@ -6,7 +6,7 @@ use std::time::Duration;
 use eframe::egui::{self, Align, CornerRadius, Id, InnerResponse, Layout, Margin, RichText};
 use pin_vault_core::OuterLayer;
 
-use crate::app::FrameLayoutReport;
+use crate::layout_report::FrameLayoutReport;
 use crate::kit::icons::draw_brand_emblem;
 use crate::kit::primitives::{
     alert_banner, clear_sensitive_memory, collapsible_output_box, field_error, ghost_button,

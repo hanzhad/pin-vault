@@ -1,4 +1,4 @@
-use pin_vault_core::{CoreError, OuterLayer};
+use pin_vault_core::{CoreError, CoreErrorKind, OuterLayer};
 
 /// Readiness status of the machine-bound outer encryption layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,101 +88,62 @@ fn capitalize_sentence(raw: &str) -> String {
 
 /// Translate a `CoreError` into a concise, actionable, non-secret GUI message.
 pub fn friendly_error_message(err: &CoreError) -> String {
-    match err {
-        CoreError::AuthFailed(msg) => {
-            if msg.contains("no PIN") || msg.contains("no current PIN") {
-                "Enter your vault PIN.".to_string()
-            } else {
-                "Incorrect PIN, or the entry file was tampered with or created on another machine."
-                    .to_string()
-            }
+    match err.kind() {
+        CoreErrorKind::AuthFailed => {
+            "Incorrect PIN, or the entry file was tampered with or created on another machine."
+                .to_string()
         }
-        CoreError::OuterLayer(msg) => {
-            if msg.contains("headless-linux") || msg.contains("no outer layer on this Linux system")
-            {
-                "Machine outer layer is unavailable. Set PIN_VAULT_WRAP to a wrapper executable and try again."
-                    .to_string()
-            } else if msg.contains("errSecInteractionNotAllowed") {
-                "macOS Keychain is locked. Run 'security unlock-keychain', allow access in Keychain Access, or set PIN_VAULT_WRAP."
-                    .to_string()
-            } else if msg.contains("powershell.exe not reachable") {
-                "WSL DPAPI cannot reach powershell.exe. Enable WSL interop or set PIN_VAULT_WRAP."
-                    .to_string()
-            } else {
-                let clean = clean_sentence(msg);
-                if clean.is_empty() {
-                    "Machine outer layer failed.".to_string()
-                } else {
-                    format!("Machine outer layer failed: {clean}.")
-                }
+        CoreErrorKind::OuterLayer => match err {
+            CoreError::OuterLayer(msg) if !clean_sentence(msg).is_empty() => {
+                format!("Machine outer layer failed: {}.", clean_sentence(msg))
             }
-        }
-        CoreError::InvalidInput(msg) => {
-            let clean = clean_sentence(msg);
-            if msg.contains("entry name") {
-                "Entry name must be 1 to 128 ASCII characters (letters, digits, '.', '_', '-'), starting with a letter or digit."
-                    .to_string()
-            } else if msg.contains("secret value must not be empty") {
-                "Secret value must not be empty.".to_string()
-            } else if msg.contains("secret value exceeds") {
-                "Secret value exceeds the 65536-byte limit.".to_string()
-            } else if msg.contains("description must be") {
-                "Description must be 1 to 256 UTF-8 bytes.".to_string()
-            } else if msg.contains("note") {
-                "Note must be a single line of UTF-8 text without newline characters.".to_string()
-            } else if msg.contains("kind") {
-                "Kind must use lowercase letters, digits, '.', '_', or '-'.".to_string()
-            } else if msg.contains("tag") {
-                "Tags must use ASCII letters, digits, '.', '_', or '-'.".to_string()
-            } else if msg.contains("unclosed single quote")
-                || msg.contains("unclosed double quote")
-                || msg.contains("trailing escape backslash")
-            {
-                "Receiver command has an unclosed quote or trailing escape backslash.".to_string()
-            } else if msg.contains("not on PATH")
-                || msg.contains("does not exist or is not")
-                || msg.contains("receiver executable")
-            {
-                format!("Receiver command error: {clean}.")
-            } else if msg.contains("PIN confirmation") {
-                "PIN confirmation does not match.".to_string()
-            } else if clean.is_empty() {
-                "Check the entered fields and try again.".to_string()
-            } else {
-                format!("{}.", capitalize_sentence(clean))
-            }
-        }
-        CoreError::NotFound(msg) => {
-            let clean = clean_sentence(msg);
-            if clean.is_empty() {
-                "Requested vault entry or directory was not found.".to_string()
-            } else {
-                format!("{}.", capitalize_sentence(clean))
-            }
-        }
-        CoreError::Io(msg) => {
-            let clean = clean_sentence(msg);
-            if clean.is_empty() {
-                "Vault storage I/O failed. Check file permissions and disk space.".to_string()
-            } else {
-                format!("Vault storage I/O failed: {clean}.")
-            }
-        }
-        CoreError::ReceiverFailed { entry, code } => match code {
-            Some(c) => format!("Receiver for '{entry}' exited with status {c}."),
-            None => format!("Receiver for '{entry}' terminated by signal or failed to start."),
+            _ => "Machine outer layer failed.".to_string(),
         },
-        CoreError::ReferentialIntegrity {
-            secret_key,
-            affected_receivers,
-        } => format!(
-            "Secret '{secret_key}' is still referenced by receivers: {}.",
-            affected_receivers.join(", ")
-        ),
-        CoreError::ReceiverTimedOut {
-            entry,
-            timeout_secs,
-        } => format!("Receiver for '{entry}' timed out after {timeout_secs} seconds."),
+        CoreErrorKind::InvalidInput => match err {
+            CoreError::InvalidInput(msg) if !clean_sentence(msg).is_empty() => {
+                format!("{}.", capitalize_sentence(clean_sentence(msg)))
+            }
+            _ => "Check the entered fields and try again.".to_string(),
+        },
+        CoreErrorKind::NotFound => match err {
+            CoreError::NotFound(msg) if !clean_sentence(msg).is_empty() => {
+                format!("{}.", capitalize_sentence(clean_sentence(msg)))
+            }
+            _ => "Requested vault entry or directory was not found.".to_string(),
+        },
+        CoreErrorKind::Io => match err {
+            CoreError::Io(msg) if !clean_sentence(msg).is_empty() => {
+                format!("Vault storage I/O failed: {}.", clean_sentence(msg))
+            }
+            _ => "Vault storage I/O failed. Check file permissions and disk space.".to_string(),
+        },
+        CoreErrorKind::ReceiverFailed => match err {
+            CoreError::ReceiverFailed {
+                entry,
+                code: Some(c),
+            } => format!("Receiver for '{entry}' exited with status {c}."),
+            CoreError::ReceiverFailed { entry, code: None } => {
+                format!("Receiver for '{entry}' terminated by signal or failed to start.")
+            }
+            _ => "Receiver command failed.".to_string(),
+        },
+        CoreErrorKind::ReferentialIntegrity => match err {
+            CoreError::ReferentialIntegrity {
+                secret_key,
+                affected_receivers,
+            } => format!(
+                "Secret '{secret_key}' is still referenced by receivers: {}.",
+                affected_receivers.join(", ")
+            ),
+            _ => "Secret is still referenced by one or more receivers.".to_string(),
+        },
+        CoreErrorKind::ReceiverTimedOut => match err {
+            CoreError::ReceiverTimedOut {
+                entry,
+                timeout_secs,
+            } => format!("Receiver for '{entry}' timed out after {timeout_secs} seconds."),
+            _ => "Receiver command timed out.".to_string(),
+        },
     }
 }
 
@@ -214,50 +175,23 @@ mod tests {
             "Incorrect PIN, or the entry file was tampered with or created on another machine."
         );
         assert_eq!(
-            friendly_error_message(&CoreError::AuthFailed("no PIN given".into())),
-            "Enter your vault PIN."
-        );
-
-        assert_eq!(
-            friendly_error_message(&CoreError::OuterLayer(
-                "no outer layer on this Linux system: set PIN_VAULT_WRAP".into()
-            )),
-            "Machine outer layer is unavailable. Set PIN_VAULT_WRAP to a wrapper executable and try again."
-        );
-        assert_eq!(
             friendly_error_message(&CoreError::OuterLayer("DPAPI failed".into())),
             "Machine outer layer failed: DPAPI failed."
         );
-
-        assert!(friendly_error_message(&CoreError::InvalidInput(
-            "entry name must be 1 to 128 ASCII characters".into()
-        ))
-        .contains("1 to 128"));
         assert_eq!(
-            friendly_error_message(&CoreError::InvalidInput(
-                "secret value exceeds 65536 bytes".into()
-            )),
-            "Secret value exceeds the 65536-byte limit."
+            friendly_error_message(&CoreError::OuterLayer(String::new())),
+            "Machine outer layer failed."
         );
         assert_eq!(
             friendly_error_message(&CoreError::InvalidInput(
-                "description must be 1 to 256 bytes".into()
+                "entry name must be 1 to 128 ASCII characters".into()
             )),
-            "Description must be 1 to 256 UTF-8 bytes."
+            "Entry name must be 1 to 128 ASCII characters."
         );
         assert_eq!(
-            friendly_error_message(&CoreError::InvalidInput(
-                "note must be a single line".into()
-            )),
-            "Note must be a single line of UTF-8 text without newline characters."
+            friendly_error_message(&CoreError::InvalidInput(String::new())),
+            "Check the entered fields and try again."
         );
-        assert_eq!(
-            friendly_error_message(&CoreError::InvalidInput(
-                "mytool is not on PATH: give the receiver with its full path".into()
-            )),
-            "Receiver command error: mytool is not on PATH: give the receiver with its full path."
-        );
-
         assert_eq!(
             friendly_error_message(&CoreError::NotFound("entry 'demo' not found".into())),
             "Entry 'demo' not found."
@@ -279,6 +213,20 @@ mod tests {
                 code: None,
             }),
             "Receiver for 'runner-pat' terminated by signal or failed to start."
+        );
+        assert_eq!(
+            friendly_error_message(&CoreError::ReferentialIntegrity {
+                secret_key: "token".into(),
+                affected_receivers: vec!["deploy".into()],
+            }),
+            "Secret 'token' is still referenced by receivers: deploy."
+        );
+        assert_eq!(
+            friendly_error_message(&CoreError::ReceiverTimedOut {
+                entry: "runner-pat".into(),
+                timeout_secs: 60,
+            }),
+            "Receiver for 'runner-pat' timed out after 60 seconds."
         );
     }
 
