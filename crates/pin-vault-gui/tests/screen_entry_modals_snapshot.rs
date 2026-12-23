@@ -260,7 +260,7 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
                 form.step = DialogStep::Pin;
                 ActiveDialog::AddEntry(form)
             },
-            expected_title: "Create vault PIN",
+            expected_title: "Confirm with Vault PIN",
             expected_sub: "Step 2 of 2",
             expected_ctas: 1,
         },
@@ -273,7 +273,7 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
                 form.step = DialogStep::Pin;
                 ActiveDialog::AddEntry(form)
             },
-            expected_title: "Authorize with PIN",
+            expected_title: "Confirm with Vault PIN",
             expected_sub: "Step 2 of 2",
             expected_ctas: 1,
         },
@@ -293,7 +293,7 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
                 form.step = DialogStep::Pin;
                 ActiveDialog::UpdateEntry(form)
             },
-            expected_title: "Authorize with PIN",
+            expected_title: "Confirm with Vault PIN",
             expected_sub: "Step 2 of 2",
             expected_ctas: 1,
         },
@@ -400,17 +400,10 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
 
 #[test]
 fn add_and_update_forms_expose_disclosure_cards_quick_kind_chips_and_cached_probe() {
-    // 1. Add Entry with Delivery (receivers) expanded: multi-receiver editor + cached probe.
+    // 1. Add Entry renders Slice 6b progressive disclosure controls.
     let ctx = Context::default();
     let mut state = make_test_state(false);
-    let mut form = AddEntryForm::new();
-    form.delivery_section_open = true;
-    form.receivers.push(ReceiverDraft {
-        target: "local".to_owned(),
-        command: "sh -c cat".to_owned(),
-        tags_csv: "dev".to_owned(),
-    });
-    state.active_dialog = ActiveDialog::AddEntry(form);
+    state.active_dialog = ActiveDialog::AddEntry(AddEntryForm::new());
     let mut focus_armed = true;
 
     let snap = run_modal_frame(
@@ -420,59 +413,24 @@ fn add_and_update_forms_expose_disclosure_cards_quick_kind_chips_and_cached_prob
         &mut state,
         &mut focus_armed,
     );
+    for expected in ["Secret", "Login", "Name", "Receiver (optional)", "+ Add secret", "+ Add receiver"] {
+        assert!(
+            snap.contains_text(expected),
+            "missing Add modal control {expected:?}; texts={:?}",
+            snap.rendered_texts
+        );
+    }
 
-    assert!(snap.contains_text("Delivery (receivers)"));
-    assert!(snap.contains_text("Add receiver"));
-    assert!(snap.contains_text("WSL preset"));
-
-    let probes_after_first = state.receiver_probe_cache.probe_count();
-    assert_eq!(
-        probes_after_first, 1,
-        "expected exactly 1 cached PATH probe for `sh`"
-    );
-
-    // Run additional frames and verify zero extra filesystem PATH probes occur.
-    let _ = run_modal_frame(
-        &ctx,
-        Vec2::new(960.0, 620.0),
-        ThemePreference::Light,
-        &mut state,
-        &mut focus_armed,
-    );
-    assert_eq!(
-        state.receiver_probe_cache.probe_count(),
-        probes_after_first,
-        "ReceiverProbeCache must not re-probe on subsequent frames"
-    );
-
-    // 2. Add Entry with Organization & note expanded: quick kind FilterChips.
-    let ctx_org = Context::default();
-    let mut org_state = make_test_state(false);
-    let mut org_form = AddEntryForm::new();
-    org_form.org_section_open = true;
-    org_state.active_dialog = ActiveDialog::AddEntry(org_form);
-    let mut org_focus = true;
-
-    let org_snap = run_modal_frame(
-        &ctx_org,
-        Vec2::new(960.0, 620.0),
-        ThemePreference::Light,
-        &mut org_state,
-        &mut org_focus,
-    );
-    assert!(org_snap.contains_text("Delivery (receivers)"));
-    assert!(
-        org_snap.contains_text("Organization & note"),
-        "missing Organization & note; texts={:?}",
-        org_snap.rendered_texts
-    );
-    assert!(org_snap.contains_text("Kind (optional)"));
-
-    // 3. Update Entry shows quick kind FilterChips and Delivery (receivers) & rotation disclosure.
+    // 2. Update Entry shows quick kind chips, disclosure card, Note FieldPatch, and cached PATH probe.
     let ctx_upd = Context::default();
     let mut upd_state = make_test_state(true);
     let mut upd_form = UpdateEntryForm::from_entry(&sample_entry());
     upd_form.delivery_section_open = true;
+    upd_form.receivers = vec![ReceiverDraft {
+        target: "local".to_owned(),
+        command: "sh -c cat".to_owned(),
+        tags_csv: "dev".to_owned(),
+    }];
     upd_state.active_dialog = ActiveDialog::UpdateEntry(upd_form);
     let mut upd_focus = true;
 
@@ -483,14 +441,35 @@ fn add_and_update_forms_expose_disclosure_cards_quick_kind_chips_and_cached_prob
         &mut upd_state,
         &mut upd_focus,
     );
-    for chip in ["token", "api-key", "ssh-key", "password"] {
+    for chip in ["token", "api-key", "ssh-key", "password", "Keep", "Replace", "Clear"] {
         assert!(
             upd_snap.contains_text(chip),
-            "missing quick kind chip {chip:?}; texts={:?}",
+            "missing chip {chip:?}; texts={:?}",
             upd_snap.rendered_texts
         );
     }
     assert!(upd_snap.contains_text("Delivery (receivers) & rotation"));
+    assert!(upd_snap.contains_text("Add receiver"));
+    assert!(upd_snap.contains_text("WSL preset"));
+
+    let probes_after_first = upd_state.receiver_probe_cache.probe_count();
+    assert_eq!(
+        probes_after_first, 1,
+        "expected exactly 1 cached PATH probe for `sh`"
+    );
+
+    let _ = run_modal_frame(
+        &ctx_upd,
+        Vec2::new(960.0, 620.0),
+        ThemePreference::Dark,
+        &mut upd_state,
+        &mut upd_focus,
+    );
+    assert_eq!(
+        upd_state.receiver_probe_cache.probe_count(),
+        probes_after_first,
+        "ReceiverProbeCache must not re-probe on subsequent frames"
+    );
 }
 
 #[test]
