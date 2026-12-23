@@ -300,7 +300,7 @@ impl VaultUiState {
                     self.dialog_busy_message = Some(message);
                 }
                 WorkerUpdate::Delivery(ev) => match ev {
-                    DeliveryEvent::Started { entry, target } => {
+                    DeliveryEvent::Started { entry, target, .. } => {
                         let lbl = if target.is_empty() { entry } else { format!("{entry} · {target}") };
                         self.unlock_live.upsert_status(lbl, LogonDeliveryStatus::Delivering);
                     }

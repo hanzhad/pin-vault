@@ -1636,7 +1636,7 @@ impl LogonState {
         for upd in updates {
             match upd {
                 Upd::Progress { message, .. } => self.progress_message = Some(message),
-                Upd::Delivery(Ev::Started { entry, target }) => {
+                Upd::Delivery(Ev::Started { entry, target, .. }) => {
                     let lbl = format_delivery_label(&entry, &target);
                     self.progress_message = Some(format!("Delivering {lbl}..."));
                     self.upsert_delivery_status(lbl, LogonDeliveryStatus::Delivering);

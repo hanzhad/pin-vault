@@ -137,7 +137,7 @@ fn gui_delivery_streams_stdout_and_stderr_and_delivers_secret() {
 
     assert!(matches!(
         events.first(),
-        Some(DeliveryEvent::Started { entry, target })
+        Some(DeliveryEvent::Started { entry, target, .. })
             if entry == "github-pat" && target == "ci-runners"
     ));
     assert!(matches!(
@@ -329,7 +329,7 @@ fn gui_delivery_reports_spawn_failure_in_events() {
         CoreError::ReceiverFailed { ref entry, code: None } if entry == "broken (missing)"
     ));
     assert_eq!(events.len(), 2);
-    assert!(matches!(&events[0], DeliveryEvent::Started { entry, target } if entry == "broken" && target == "missing"));
+    assert!(matches!(&events[0], DeliveryEvent::Started { entry, target, .. } if entry == "broken" && target == "missing"));
     assert!(matches!(&events[1], DeliveryEvent::Finished { result: Err(_), .. }));
 }
 
