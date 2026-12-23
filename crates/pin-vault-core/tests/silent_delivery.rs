@@ -27,7 +27,7 @@ fn write_receiver_script(dir: &Path, name: &str, body: &str) -> Vec<String> {
     let mut perms = fs::metadata(&path).unwrap().permissions();
     perms.set_mode(0o700);
     fs::set_permissions(&path, perms).unwrap();
-    vec![path.to_string_lossy().into_owned()]
+    vec!["/bin/sh".to_string(), path.to_string_lossy().into_owned()]
 }
 
 #[cfg(windows)]
