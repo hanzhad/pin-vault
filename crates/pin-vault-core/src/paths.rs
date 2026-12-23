@@ -49,7 +49,7 @@ pub fn wsl_unc_from_linux_home(distro: &str, linux_home: &str) -> Result<PathBuf
 fn resolve_wsl_distro_vault_dir(distro: &str) -> Result<PathBuf, CoreError> {
     let mut cmd = Command::new("wsl.exe");
     cmd.args(["-d", distro, "--", "sh", "-c", "printf %s \"$HOME\""]);
-    crate::delivery::configure_no_window(&mut cmd);
+    crate::process::configure_no_window(&mut cmd);
     let output = cmd
         .output()
         .map_err(|e| CoreError::Io(format!("failed to execute wsl.exe: {e}")))?;

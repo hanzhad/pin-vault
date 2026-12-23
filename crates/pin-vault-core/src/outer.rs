@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 
 use crate::error::CoreError;
 
-const MAX_OUTER_BLOB_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_OUTER_BLOB_BYTES: usize = 4 * 1024 * 1024;
 
 /// Platform-specific outer encryption layer binding blobs to the local machine and user.
 pub trait OuterLayer: Send + Sync {
@@ -100,7 +100,7 @@ fn run_custom_wrap(exe: &str, op: &str, data: &[u8]) -> Result<Zeroizing<Vec<u8>
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::delivery::configure_no_window(&mut cmd);
+    crate::process::configure_no_window(&mut cmd);
     let mut child = cmd
         .spawn()
         .map_err(|e| CoreError::OuterLayer(format!("failed to start PIN_VAULT_WRAP ({exe}): {e}")))?;
@@ -232,7 +232,7 @@ fn platform_unwrap(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, CoreError> {
 
 #[cfg(target_os = "linux")]
 fn find_wsl_powershell() -> Option<std::path::PathBuf> {
-    if let Ok(resolved) = crate::delivery::resolve_executable("powershell.exe") {
+    if let Ok(resolved) = crate::process::resolve_executable("powershell.exe") {
         return Some(resolved);
     }
     let fallback =
