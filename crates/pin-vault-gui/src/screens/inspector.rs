@@ -353,6 +353,16 @@ fn render_viewed_secret_card(
                             _ => {}
                         }
                     }
+                    if !*item_can_copy {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Binary secret cannot be copied.")
+                                    .font(font_body_sm())
+                                    .color(p.warning),
+                            )
+                            .wrap(),
+                        );
+                    }
                     if !item_note.is_empty() {
                         ui.add(
                             egui::Label::new(
@@ -377,7 +387,7 @@ fn render_viewed_secret_card(
                 );
             }
 
-            if !can_copy {
+            if multi_secrets.is_empty() && !can_copy {
                 ui.add_space(SPACE_XS);
                 ui.add(
                     egui::Label::new(

@@ -6,8 +6,8 @@ use zeroize::Zeroizing;
 use crate::errors::friendly_error_message;
 
 use super::{
-    deliver_v3_receiver, ActiveDialog, CoreErrorExt, DialogWorkerKind, LogonDeliveryStatus,
-    SecretDeliverer, StatusBanner, VaultUiState,
+    deliver_planned_target, secret_tags_for_entry, ActiveDialog, CoreErrorExt, DialogWorkerKind,
+    LogonDeliveryStatus, SecretDeliverer, StatusBanner, VaultUiState,
 };
 
 /// Outcome for one entry during an unlock batch.
@@ -324,39 +324,35 @@ impl VaultUiState {
                         .find(|e| e.name == *name)
                         .map(|e| e.tags.as_slice())
                         .unwrap_or(&[]);
-                    let entry_meta = pin_vault_core::meta::MetaStore::read_entry_meta(&self.vault_dir, name);
-                    let selected: Vec<&pin_vault_core::model::ReceiverSpec> = rec
-                        .receivers
-                        .iter()
-                        .filter(|recv| {
-                            let target_ok =
-                                targets.is_empty() || targets.iter().any(|t| t == &recv.target);
-                            let tag_ok = tags.is_empty()
-                                || tags.iter().any(|tag| {
-                                    entry_tags.iter().any(|et| et == tag)
-                                        || recv.tags.iter().any(|rt| rt == tag)
-                                        || entry_meta.as_ref().is_some_and(|em| {
-                                            em.secrets.iter().any(|sm| {
-                                                let bound = match &recv.binding {
-                                                    pin_vault_core::meta::SecretBinding::All => true,
-                                                    pin_vault_core::meta::SecretBinding::Keys(keys) => {
-                                                        keys.iter().any(|k| k == &sm.key)
-                                                    }
-                                                };
-                                                bound && sm.tags.iter().any(|st| st == tag)
-                                            })
-                                        })
-                                });
-                            target_ok && tag_ok
-                        })
-                        .collect();
-                    if selected.is_empty() {
+                    let secret_tags = secret_tags_for_entry(&self.vault_dir, name);
+                    let filter = pin_vault_core::delivery::DeliveryFilter {
+                        targets: targets.to_vec(),
+                        tags: tags.to_vec(),
+                        secrets: Vec::new(),
+                    };
+                    let plan = match pin_vault_core::delivery::plan_entry_delivery(
+                        name,
+                        entry_tags,
+                        &secret_tags,
+                        &rec,
+                        &filter,
+                    ) {
+                        Ok(plan) => plan,
+                        Err(err) => {
+                            results.push(EntryUnlockStatus {
+                                name: name.clone(),
+                                outcome: EntryUnlockOutcome::Failed(friendly_error_message(&err)),
+                            });
+                            continue;
+                        }
+                    };
+                    if plan.targets.is_empty() {
                         results.push(EntryUnlockStatus {
                             name: name.clone(),
                             outcome: EntryUnlockOutcome::SkippedNoReceiver,
                         });
-                    } else if selected.len() == 1 {
-                        match deliver_v3_receiver(name, selected[0], &rec, deliverer) {
+                    } else if plan.targets.len() == 1 {
+                        match deliver_planned_target(name, &plan.targets[0], deliverer) {
                             Ok(()) => results.push(EntryUnlockStatus {
                                 name: name.clone(),
                                 outcome: EntryUnlockOutcome::Delivered,
@@ -367,13 +363,13 @@ impl VaultUiState {
                             }),
                         }
                     } else {
-                        for recv in selected {
-                            let label = if recv.target.is_empty() {
+                        for target in &plan.targets {
+                            let label = if target.target.is_empty() {
                                 name.clone()
                             } else {
-                                format!("{name} ({})", recv.target)
+                                format!("{name} ({})", target.target)
                             };
-                            match deliver_v3_receiver(name, recv, &rec, deliverer) {
+                            match deliver_planned_target(name, target, deliverer) {
                                 Ok(()) => results.push(EntryUnlockStatus {
                                     name: label,
                                     outcome: EntryUnlockOutcome::Delivered,
