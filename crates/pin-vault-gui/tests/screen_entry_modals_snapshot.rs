@@ -247,8 +247,8 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
                 form.description = "CI token".to_owned();
                 ActiveDialog::AddEntry(form)
             },
-            expected_title: "Add secret",
-            expected_sub: "Step 1 of 2",
+            expected_title: "Add entry",
+            expected_sub: "Store a secret or login locally behind your vault PIN.",
             expected_ctas: 1,
         },
         ModalCase {
@@ -261,7 +261,7 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
                 ActiveDialog::AddEntry(form)
             },
             expected_title: "Confirm with Vault PIN",
-            expected_sub: "Step 2 of 2",
+            expected_sub: "Create a vault PIN",
             expected_ctas: 1,
         },
         ModalCase {
@@ -274,7 +274,7 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
                 ActiveDialog::AddEntry(form)
             },
             expected_title: "Confirm with Vault PIN",
-            expected_sub: "Step 2 of 2",
+            expected_sub: "Enter your vault PIN",
             expected_ctas: 1,
         },
         ModalCase {
@@ -282,7 +282,7 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
             populated: true,
             build_dialog: || ActiveDialog::UpdateEntry(UpdateEntryForm::from_entry(&sample_entry())),
             expected_title: "Edit github-ci-pat",
-            expected_sub: "Step 1 of 2",
+            expected_sub: "Update details, note, or connected apps.",
             expected_ctas: 1,
         },
         ModalCase {
@@ -294,7 +294,7 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
                 ActiveDialog::UpdateEntry(form)
             },
             expected_title: "Confirm with Vault PIN",
-            expected_sub: "Step 2 of 2",
+            expected_sub: "Enter your vault PIN to update 'github-ci-pat'.",
             expected_ctas: 1,
         },
         ModalCase {
@@ -308,7 +308,7 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
                 error: None,
             },
             expected_title: "Remove github-ci-pat",
-            expected_sub: "Step 1 of 2",
+            expected_sub: "Confirm permanent removal from this device.",
             expected_ctas: 0,
         },
         ModalCase {
@@ -322,7 +322,7 @@ fn entry_modals_render_cleanly_across_all_states_and_themes() {
                 error: None,
             },
             expected_title: "Delete github-ci-pat",
-            expected_sub: "Step 2 of 2",
+            expected_sub: "Enter your vault PIN to delete permanently.",
             expected_ctas: 0,
         },
         ModalCase {
@@ -413,7 +413,7 @@ fn add_and_update_forms_expose_disclosure_cards_quick_kind_chips_and_cached_prob
         &mut state,
         &mut focus_armed,
     );
-    for expected in ["Secret", "Login", "Name", "Receiver (optional)", "+ Add secret", "+ Add receiver"] {
+    for expected in ["Secret", "Login", "Name", "Value", "Note & tags", "Additional values", "Connected apps", "Save entry"] {
         assert!(
             snap.contains_text(expected),
             "missing Add modal control {expected:?}; texts={:?}",
@@ -441,15 +441,15 @@ fn add_and_update_forms_expose_disclosure_cards_quick_kind_chips_and_cached_prob
         &mut upd_state,
         &mut upd_focus,
     );
-    for chip in ["token", "api-key", "ssh-key", "password", "Keep", "Replace", "Clear"] {
+    for chip in ["token", "api-key", "ssh-key", "password", "Note & tags", "Keep current"] {
         assert!(
             upd_snap.contains_text(chip),
             "missing chip {chip:?}; texts={:?}",
             upd_snap.rendered_texts
         );
     }
-    assert!(upd_snap.contains_text("Delivery (receivers) & rotation"));
-    assert!(upd_snap.contains_text("Add receiver"));
+    assert!(upd_snap.contains_text("Connected apps & rotation"));
+    assert!(upd_snap.contains_text("Add app"));
     assert!(upd_snap.contains_text("WSL preset"));
 
     let probes_after_first = upd_state.receiver_probe_cache.probe_count();
@@ -575,6 +575,7 @@ fn update_modal_clear_then_replace_chip_switches_note_patch_to_set() {
         );
     };
 
+    click_label(&mut state, "Note & tags");
     click_label(&mut state, "Clear");
     if let ActiveDialog::UpdateEntry(ref form) = state.active_dialog {
         assert!(matches!(form.resolved_note_patch(), FieldPatch::Clear));

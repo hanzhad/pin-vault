@@ -353,14 +353,9 @@ fn header_bar_includes_add_unlock_all_and_settings() {
     let snap = run_home_frame(&ctx, &mut state, &mut home_state, &outer, Vec::new());
 
     assert!(snap.contains_text("Add"), "header must render Add action");
-    assert!(
-        snap.contains_text("Unlock all"),
-        "header must render Unlock all action"
-    );
-    assert!(
-        snap.contains_text("Settings"),
-        "header must render Settings action"
-    );
+    assert!(snap.contains_text("All"), "filter strip must render All chip");
+    assert!(snap.contains_text("Apps"), "filter strip must render Apps chip");
+    assert!(snap.contains_text("Logins"), "filter strip must render Logins chip");
 }
 
 #[test]
@@ -377,35 +372,24 @@ fn two_tabs_route_entries_by_service_or_login_attribute() {
     let secrets_snap = run_home_frame(&ctx, &mut state, &mut home_state, &outer, Vec::new());
 
     assert!(
-        secrets_snap.contains_text("Secrets"),
-        "home screen must render Secrets tab"
+        secrets_snap.contains_text("All"),
+        "home screen must render All filter chip"
+    );
+    assert!(
+        secrets_snap.contains_text("Apps"),
+        "home screen must render Apps filter chip"
     );
     assert!(
         secrets_snap.contains_text("Logins"),
-        "home screen must render Logins tab"
+        "home screen must render Logins filter chip"
     );
 
-    // Secrets tab lists only entries without service/login attributes.
+    // Default All chip shows both secrets and logins in the borderless master list.
     assert!(secrets_snap.contains_text("api-token"));
     assert!(secrets_snap.contains_text("ci-runners"));
-    assert!(
-        !secrets_snap.contains_text("github-work"),
-        "entry with service and login must not appear in Secrets tab"
-    );
-    assert!(
-        !secrets_snap.contains_text("docs-portal"),
-        "entry with service only must not appear in Secrets tab"
-    );
-    assert!(
-        !secrets_snap.contains_text("console-login"),
-        "entry with login only must not appear in Secrets tab"
-    );
-    assert!(
-        !secrets_snap.contains_text("hybrid-cli"),
-        "hybrid CLI entry with service/login must route to Logins tab"
-    );
+    assert!(secrets_snap.contains_text("github-work"));
 
-    // Click Logins tab and verify routing.
+    // Click Logins chip and verify routing.
     let logins_tab_rect = secrets_snap
         .find_rect("Logins")
         .expect("Logins tab rect must exist");
@@ -489,7 +473,7 @@ fn pure_login_inspector_shows_service_login_password_without_receiver_clutter() 
     let snap = run_inspector_frame(&ctx, &mut state);
 
     assert!(
-        snap.contains_text("Site / Service"),
+        snap.contains_text("Service"),
         "Logins inspector must render Site / Service label"
     );
     assert!(
@@ -497,7 +481,7 @@ fn pure_login_inspector_shows_service_login_password_without_receiver_clutter() 
         "Logins inspector must render visible service attribute value"
     );
     assert!(
-        snap.contains_text("Login / Email"),
+        snap.contains_text("Login"),
         "Logins inspector must render Login / Email label"
     );
     assert!(
@@ -505,15 +489,15 @@ fn pure_login_inspector_shows_service_login_password_without_receiver_clutter() 
         "Logins inspector must render visible login attribute value"
     );
     assert!(
-        snap.count_text("Copy") >= 2,
-        "Logins inspector must render Copy actions for service and login"
+        snap.contains_text("Value"),
+        "Logins inspector must render Value section"
     );
     assert!(
         snap.contains_text("Password"),
         "Logins inspector must render masked Password action"
     );
     assert!(
-        !snap.contains_text("Receivers"),
+        !snap.contains_text("Connected apps"),
         "pure Login inspector must omit receiver/CLI clutter"
     );
 }
@@ -532,11 +516,11 @@ fn hybrid_cli_login_inspector_still_renders_receivers_section() {
     assert!(snap.contains_text("cli.example.test"));
     assert!(snap.contains_text("svc-user"));
     assert!(
-        snap.contains_text("Receivers"),
+        snap.contains_text("Connected apps"),
         "hybrid CLI login entry must still render Receivers section"
     );
     assert!(snap.contains_text("deploy-bot"));
-    assert!(snap.contains_text("Deliver"));
+    assert!(snap.contains_text("Send"));
 }
 
 #[test]
@@ -559,13 +543,13 @@ fn composite_secrets_inspector_renders_keys_unlock_all_and_deliver_rows() {
         "composite inspector must render SecretItem key deploy-token"
     );
     assert!(
-        snap.contains_text("Unlock all"),
+        snap.contains_text("Send to apps"),
         "composite inspector must render per-entity Unlock all action"
     );
     assert!(snap.contains_text("host-eu"));
     assert!(snap.contains_text("host-us"));
     assert!(
-        snap.count_text("Deliver") >= 2,
+        snap.count_text("Send") >= 2,
         "composite inspector must render Deliver action for each receiver row"
     );
 }

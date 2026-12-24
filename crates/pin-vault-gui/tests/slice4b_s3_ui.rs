@@ -126,10 +126,10 @@ fn s3_add_sheet_progressive_disclosure_and_multi_receiver_layout() {
     // Step 1 starts at Slice 6b Level 1 (quiet defaults, no Send: chips or Receiver 1 header).
     let (rep_collapsed, texts_collapsed) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     assert_eq!(rep_collapsed.modal_rects.len(), 1);
-    assert!(texts_collapsed.iter().any(|t| t.contains("Receiver")));
-    assert!(texts_collapsed.iter().any(|t| t.contains("+ Add secret")));
-    assert!(texts_collapsed.iter().any(|t| t.contains("+ Add receiver")));
-    assert!(!texts_collapsed.iter().any(|t| t == "Receiver 1"));
+    assert!(texts_collapsed.iter().any(|t| t.contains("Connected apps")));
+    assert!(texts_collapsed.iter().any(|t| t.contains("Additional values")));
+    assert!(texts_collapsed.iter().any(|t| t.contains("Note & tags")));
+    assert!(!texts_collapsed.iter().any(|t| t == "App 1"));
 
     // Add 2 receivers and verify no clipped controls across themes and viewports.
     if let ActiveDialog::AddEntry(ref mut f) = app.state.active_dialog {
@@ -148,9 +148,10 @@ fn s3_add_sheet_progressive_disclosure_and_multi_receiver_layout() {
                 "S3 Add layout clipped at {theme:?} {w}x{h}: {:?}",
                 rep.clipped_or_empty_controls
             );
+            let expected_section = if h >= 600.0 { "Connected apps" } else { "Additional values" };
             assert!(
-                texts.iter().any(|t| t == "Remove"),
-                "missing Remove button for multi-receiver row at {theme:?} {w}x{h}: {texts:?}"
+                texts.iter().any(|t| t == expected_section),
+                "missing {expected_section} disclosure at {theme:?} {w}x{h}: {texts:?}"
             );
         }
     }
@@ -202,7 +203,7 @@ fn s3_edit_sheet_collapses_rotation_keeps_note_blank_and_renders_step2() {
 
     let (rep1, texts1) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     assert_eq!(rep1.modal_rects.len(), 1);
-    assert!(texts1.iter().any(|t| t.contains("Delivery")));
+    assert!(texts1.iter().any(|t| t.contains("Connected apps")));
     assert!(rep1.clipped_or_empty_controls.is_empty());
 
     app.state.advance_update_entry().unwrap();
@@ -241,7 +242,7 @@ fn s3_section_collapse_persists_after_user_toggle() {
     }
     let (_, texts_open) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     assert!(
-        texts_open.iter().any(|t| t == "Receiver 1"),
+        texts_open.iter().any(|t| t == "App 1"),
         "expected Receiver 1 when expanded: {texts_open:?}"
     );
 
@@ -253,5 +254,5 @@ fn s3_section_collapse_persists_after_user_toggle() {
     if let ActiveDialog::UpdateEntry(ref f) = app.state.active_dialog {
         assert!(!f.delivery_section_open);
     }
-    assert!(!texts_closed.iter().any(|t| t == "Receiver 1"));
+    assert!(!texts_closed.iter().any(|t| t == "App 1"));
 }

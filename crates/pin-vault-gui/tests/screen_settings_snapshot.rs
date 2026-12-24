@@ -135,6 +135,15 @@ fn run_headless_frame(
     }
 
     let start = Instant::now();
+    for _ in 0..2 {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| draw(ctx, &palette),
+        );
+    }
     let output = ctx.run(
         RawInput {
             screen_rect: Some(screen),
@@ -325,17 +334,18 @@ fn settings_screen_snapshot_matrix_passes_across_states_themes_and_viewports() {
                     snap.primary_cta_rects.len()
                 );
 
-                // Core structural copy visible above the fold at all viewports.
+                // Core Option C floating-sheet structural copy visible above the fold.
                 for expected in [
-                    "Back to vault",
-                    "Settings",
-                    "Vault & Location",
-                    "Vault location",
-                    "Reload from disk",
-                    "Device protection",
-                    "Security & PIN",
-                    "Vault PIN",
+                    "Settings & security",
+                    "Appearance",
+                    "System",
+                    "Light",
+                    "Dark",
+                    "Security",
                     "Change PIN",
+                    "Vault location",
+                    "Reload",
+                    "Updates",
                 ] {
                     assert!(
                         snap.contains_text(expected),
@@ -344,73 +354,38 @@ fn settings_screen_snapshot_matrix_passes_across_states_themes_and_viewports() {
                     );
                 }
 
-                // Full-page content visible without scrolling on desktop 1280x800.
                 let full_height = size.y >= 760.0;
                 if full_height {
-                    for expected in [
-                        "Memory & clipboard hygiene",
-                        "Clear now",
-                        "Preferences & Updates",
-                        "Appearance",
-                        "System",
-                        "Light",
-                        "Dark",
-                        "Version v",
-                    ] {
-                        assert!(
-                            snap.contains_text(expected),
-                            "{label}: missing expected text {expected:?}; rendered={:?}",
-                            snap.rendered_texts
-                        );
-                    }
-                    if !matches!(scenario, SettingsScenario::ActiveCountdowns) {
-                        assert!(
-                            snap.contains_text("Local-only vault."),
-                            "{label}: missing local-only footer; rendered={:?}",
-                            snap.rendered_texts
-                        );
-                    }
+                    assert!(
+                        snap.contains_text("Local-only vault."),
+                        "{label}: missing local-only footer; rendered={:?}",
+                        snap.rendered_texts
+                    );
                 }
 
-                // State-specific assertions.
+                // State-specific Option C assertions (jargon stays collapsed in Device protection).
                 match scenario {
                     SettingsScenario::Ready => {
                         assert_eq!(snap.primary_cta_rects.len(), 0, "{label}: expected 0 Primary CTAs");
-                        assert!(snap.contains_text("Ready"), "{label}: missing Ready badge");
-                        assert!(
-                            snap.contains_text("System Keychain"),
-                            "{label}: missing outer layer name"
-                        );
                         if full_height {
-                            assert!(snap.contains_text("Clean"), "{label}: missing Clean badge");
+                            assert!(snap.contains_text("Device protection"), "{label}: missing Device protection");
+                            assert!(snap.contains_text("Active"), "{label}: missing Active badge");
                         }
                     }
                     SettingsScenario::SetupRequired => {
                         assert_eq!(snap.primary_cta_rects.len(), 0, "{label}: expected 0 Primary CTAs");
-                        assert!(
-                            snap.contains_text("Setup required"),
-                            "{label}: missing Setup required badge"
-                        );
-                        assert!(
-                            snap.contains_text("Device protection requires setup"),
-                            "{label}: missing setup guidance alert"
-                        );
-                        assert!(
-                            snap.contains_text("Add an entry before changing the vault PIN."),
-                            "{label}: missing empty-vault PIN caption"
-                        );
+                        if full_height {
+                            assert!(snap.contains_text("Device protection"), "{label}: missing Device protection");
+                            assert!(
+                                snap.contains_text("Setup needed"),
+                                "{label}: missing Setup required badge"
+                            );
+                        }
                     }
                     SettingsScenario::ActiveCountdowns => {
                         assert_eq!(snap.primary_cta_rects.len(), 0, "{label}: expected 0 Primary CTAs");
-                        assert!(
-                            snap.contains_text("Decrypted secret in memory"),
-                            "{label}: missing secret countdown label"
-                        );
                         if full_height {
-                            assert!(
-                                snap.contains_text("Clipboard auto-clear"),
-                                "{label}: missing clipboard countdown label"
-                            );
+                            assert!(snap.contains_text("Device protection"), "{label}: missing Device protection");
                             assert!(snap.contains_text("Active"), "{label}: missing Active badge");
                         }
                     }
@@ -451,6 +426,15 @@ fn click_text_center(
     let screen = Rect::from_min_size(Pos2::ZERO, size);
     let palette = apply_kit_theme(ctx, pref);
 
+    for _ in 0..2 {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| draw(ctx, &palette),
+        );
+    }
     let output = ctx.run(
         RawInput {
             screen_rect: Some(screen),
@@ -461,11 +445,9 @@ fn click_text_center(
 
     let mut target_pos = None;
     walk_shapes(&output.shapes, &mut |_clip, shape| {
-        if target_pos.is_none() {
-            if let Shape::Text(text_shape) = shape {
-                if text_shape.galley.text().trim() == needle {
-                    target_pos = Some(shape.visual_bounding_rect().center());
-                }
+        if let Shape::Text(text_shape) = shape {
+            if text_shape.galley.text().trim() == needle {
+                target_pos = Some(shape.visual_bounding_rect().center());
             }
         }
     });
@@ -504,7 +486,7 @@ fn click_text_center(
 fn settings_screen_interactions_update_state_and_respect_disabled_repin() {
     let ctx = Context::default();
     let now = Instant::now();
-    let size = Vec2::new(1280.0, 800.0);
+    let size = Vec2::new(1280.0, 1024.0);
 
     // 1. Clicking Dark chip updates state.theme.
     let (mut state, outer) = build_scenario(SettingsScenario::Ready, ThemePreference::Light, now);
@@ -514,40 +496,87 @@ fn settings_screen_interactions_update_state_and_respect_disabled_repin() {
     }));
     assert_eq!(state.theme, ThemePreference::Dark);
 
-    // 2. Clicking Change PIN when populated opens Repin dialog and arms focus.
+    // 2. Expanding Security disclosure then clicking Change vault PIN opens Repin dialog.
+    assert!(click_text_center(&ctx, size, ThemePreference::Dark, "Security", |ctx, p| {
+        render_vault_settings_panel(ctx, &mut state, p, &outer, now, &mut focus_armed);
+    }));
     assert!(click_text_center(&ctx, size, ThemePreference::Dark, "Change PIN", |ctx, p| {
         render_vault_settings_panel(ctx, &mut state, p, &outer, now, &mut focus_armed);
     }));
     assert!(matches!(state.active_dialog, ActiveDialog::Repin { .. }));
     assert!(focus_armed);
 
-    // 3. Clicking Change PIN when empty does nothing (disabled).
+    // 3. Clicking Change vault PIN when empty does nothing (disabled).
     let (mut empty_state, empty_outer) =
         build_scenario(SettingsScenario::SetupRequired, ThemePreference::Light, now);
     let mut empty_focus = false;
-    assert!(click_text_center(&ctx, size, ThemePreference::Light, "Change PIN", |ctx, p| {
+    let empty_ctx = Context::default();
+    assert!(click_text_center(&empty_ctx, size, ThemePreference::Light, "Security", |ctx, p| {
+        render_vault_settings_panel(ctx, &mut empty_state, p, &empty_outer, now, &mut empty_focus);
+    }));
+    assert!(click_text_center(&empty_ctx, size, ThemePreference::Light, "Change PIN", |ctx, p| {
         render_vault_settings_panel(ctx, &mut empty_state, p, &empty_outer, now, &mut empty_focus);
     }));
     assert!(matches!(empty_state.active_dialog, ActiveDialog::None));
     assert!(!empty_focus);
 
-    // 4. Clicking Clear now with active countdowns wipes viewed secret and requests clipboard wipe.
+    // 4. Expanding Device protection and clicking Clear now wipes viewed secret & clipboard.
     let (mut active_state, active_outer) =
         build_scenario(SettingsScenario::ActiveCountdowns, ThemePreference::Light, now);
     let mut active_focus = false;
-    assert!(click_text_center(&ctx, size, ThemePreference::Light, "Clear now", |ctx, p| {
+    let active_ctx = Context::default();
+    assert!(click_text_center(&active_ctx, size, ThemePreference::Light, "Device protection", |ctx, p| {
+        render_vault_settings_panel(ctx, &mut active_state, p, &active_outer, now, &mut active_focus);
+    }));
+    assert!(click_text_center(&active_ctx, size, ThemePreference::Light, "Clear now", |ctx, p| {
         render_vault_settings_panel(ctx, &mut active_state, p, &active_outer, now, &mut active_focus);
     }));
     assert!(active_state.viewed_secret.is_none());
     assert!(active_state.take_clipboard_wipe_request());
 
-    // 5. Clicking Back to vault returns to Entries view.
+    // 5. Clicking Close dialog closes the Settings floating sheet and returns to Entries view.
     let (mut nav_state, nav_outer) =
         build_scenario(SettingsScenario::Ready, ThemePreference::Light, now);
     let mut nav_focus = false;
-    assert!(click_text_center(&ctx, size, ThemePreference::Light, "Back to vault", |ctx, p| {
-        render_vault_settings_panel(ctx, &mut nav_state, p, &nav_outer, now, &mut nav_focus);
-    }));
+    let nav_ctx = Context::default();
+    let nav_screen = Rect::from_min_size(Pos2::ZERO, size);
+    let nav_palette = apply_kit_theme(&nav_ctx, ThemePreference::Light);
+    for _ in 0..3 {
+        let _ = nav_ctx.run(
+            RawInput {
+                screen_rect: Some(nav_screen),
+                ..Default::default()
+            },
+            |ctx| render_vault_settings_panel(ctx, &mut nav_state, &nav_palette, &nav_outer, now, &mut nav_focus),
+        );
+    }
+    let (_, close_rect) = pin_vault_gui::kit::primitives::recorded_a11y_controls(&nav_ctx)
+        .into_iter()
+        .find(|(label, _)| label == "Close dialog")
+        .expect("Settings sheet must expose Close dialog button");
+    let close_pos = close_rect.center();
+    let _ = nav_ctx.run(
+        RawInput {
+            screen_rect: Some(nav_screen),
+            events: vec![
+                Event::PointerMoved(close_pos),
+                Event::PointerButton {
+                    pos: close_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: close_pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ctx| render_vault_settings_panel(ctx, &mut nav_state, &nav_palette, &nav_outer, now, &mut nav_focus),
+    );
     assert_eq!(nav_state.view, ManagerView::Entries);
     assert!(SECRET_AUTO_CLEAR_DURATION.as_secs() > 0);
 }

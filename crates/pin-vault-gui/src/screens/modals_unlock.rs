@@ -1,18 +1,22 @@
-//! Zone B: Unlock and View Secret PIN prompt modals using Tactile Vault primitives.
+//! Zone B: Option C Unlock & Send to Apps and View Secret floating sheets.
 
 use std::time::Instant;
 
-use eframe::egui::{self, Align, Id, Layout, RichText};
+use eframe::egui::{self, Align, Id, Layout, Margin, RichText};
 use pin_vault_core::OuterLayer;
 
+use crate::kit::icons::Icon;
 use crate::kit::primitives::{
-    alert_banner, clear_sensitive_memory, collapsible_output_box, field_error, filter_chip,
-    ghost_button, indeterminate_bar, live_delivery_list, modal_sheet, primary_button, status_badge,
-    tactile_pin_field, text_field, AlertTone, BadgeTone, DeliveryRow, DeliveryRowState,
+    alert_banner, clear_sensitive_memory, delivery_status_row, disclosure_card, field_error,
+    filter_chip, floating_sheet, ghost_button, indeterminate_bar, primary_button,
+    primary_button_with_icon, segmented_control, status_badge, surface_panel, tactile_pin_field,
+    text_field, tonal_button, AlertTone, BadgeTone, DeliveryRowState,
 };
 use crate::kit::tokens::{
-    font_body_sm, font_label_md, Palette, MODAL_DEFAULT_WIDTH, SPACE_SM, SPACE_XS,
+    font_body_sm, font_label_md, font_mono_sm, Palette, RADIUS_DEFAULT, SHEET_MAX_WIDTH,
+    SPACE_COMPACT, SPACE_MD, SPACE_SM, SPACE_XS,
 };
+use crate::output_model::OutputLine;
 use crate::state::{
     ActiveDialog, LogonDeliveryStatus, SecretDeliverer, UnlockScope, VaultUiState,
 };
@@ -20,32 +24,13 @@ use crate::worker::UnlockEntryStatus;
 
 const MAX_QUICK_TAG_CHIPS: usize = 5;
 
-fn map_delivery_rows<'a>(statuses: &'a [(String, LogonDeliveryStatus)]) -> Vec<DeliveryRow<'a>> {
-    statuses
-        .iter()
-        .map(|(label, status)| match status {
-            LogonDeliveryStatus::Delivering => DeliveryRow {
-                label: label.as_str(),
-                detail: None,
-                state: DeliveryRowState::Delivering,
-            },
-            LogonDeliveryStatus::Delivered => DeliveryRow {
-                label: label.as_str(),
-                detail: None,
-                state: DeliveryRowState::Delivered,
-            },
-            LogonDeliveryStatus::Skipped => DeliveryRow {
-                label: label.as_str(),
-                detail: None,
-                state: DeliveryRowState::Skipped,
-            },
-            LogonDeliveryStatus::Failed(reason) => DeliveryRow {
-                label: label.as_str(),
-                detail: Some(reason.as_str()),
-                state: DeliveryRowState::Failed,
-            },
-        })
-        .collect()
+fn map_delivery_state(status: &LogonDeliveryStatus) -> (Option<&str>, DeliveryRowState) {
+    match status {
+        LogonDeliveryStatus::Delivering => (None, DeliveryRowState::Delivering),
+        LogonDeliveryStatus::Delivered => (None, DeliveryRowState::Delivered),
+        LogonDeliveryStatus::Skipped => (None, DeliveryRowState::Skipped),
+        LogonDeliveryStatus::Failed(reason) => (Some(reason.as_str()), DeliveryRowState::Failed),
+    }
 }
 
 fn unlock_header_and_cta(
@@ -55,7 +40,7 @@ fn unlock_header_and_cta(
     if state.unlock_live.summary.is_some() {
         return (
             "Unlock summary".to_owned(),
-            "Review delivery outcomes and captured receiver output.".to_owned(),
+            "Review delivery outcomes for each connected app.".to_owned(),
             "Done",
             "Done",
         );
@@ -67,66 +52,65 @@ fn unlock_header_and_cta(
             ..
         } => {
             let subtitle = if entry_count == 1 {
-                "Decrypt and deliver 1 vault entry.".to_owned()
+                "Pipe 1 unlocked value directly to connected apps without using the clipboard."
+                    .to_owned()
             } else {
-                format!("Decrypt and deliver all {entry_count} vault entries.")
+                "Pipe unlocked values directly to connected apps without using the clipboard."
+                    .to_owned()
             };
-            ("Unlock vault".to_owned(), subtitle, "Unlock", "Unlocking...")
+            (
+                "Unlock & send to apps".to_owned(),
+                subtitle,
+                "Unlock & send",
+                "Sending...",
+            )
         }
         ActiveDialog::Unlock {
             scope: UnlockScope::ByTag,
             ..
         } => (
-            "Unlock by tag".to_owned(),
-            "Decrypt and deliver entries that match a tag.".to_owned(),
-            "Unlock",
-            "Unlocking...",
+            "Unlock & send to apps".to_owned(),
+            "Send unlocked values for entries that match a tag.".to_owned(),
+            "Unlock & send",
+            "Sending...",
         ),
         ActiveDialog::Unlock {
             scope: UnlockScope::ByTarget,
             ..
         } => (
-            "Unlock by target".to_owned(),
-            "Decrypt and deliver entries configured for a receiver target.".to_owned(),
-            "Unlock",
-            "Unlocking...",
+            "Unlock & send to apps".to_owned(),
+            "Send unlocked values to a specific connected app.".to_owned(),
+            "Unlock & send",
+            "Sending...",
         ),
         ActiveDialog::Unlock {
             scope: UnlockScope::Selected(name),
             ..
         } => {
-            let has_receiver = state
-                .entries
-                .iter()
-                .find(|entry| entry.name == *name)
-                .is_some_and(|entry| entry.receiver_present != Some(false));
-            let subtitle = if has_receiver {
-                "Enter your vault PIN to decrypt and deliver to configured receivers.".to_owned()
-            } else {
-                "Enter your vault PIN to verify the encrypted payload and run any receiver."
-                    .to_owned()
-            };
+            let subtitle =
+                "Pipe this unlocked value directly to its connected apps without using the clipboard."
+                    .to_owned();
             (
                 format!("Unlock \"{name}\""),
                 subtitle,
-                "Unlock & deliver",
-                "Unlocking...",
+                "Unlock & send",
+                "Sending...",
             )
         }
         ActiveDialog::Unlock {
             scope: UnlockScope::EntryTarget { entry, target },
             ..
         } => (
-            format!("Deliver \"{entry}\" to {target}"),
-            format!("Decrypt \"{entry}\" and deliver only to receiver target \"{target}\"."),
-            "Deliver",
-            "Delivering...",
+            format!("Send \"{entry}\" to {target}"),
+            format!("Pipe \"{entry}\" directly to \"{target}\" without using the clipboard."),
+            "Unlock & send",
+            "Sending...",
         ),
         _ => (
-            "Unlock vault".to_owned(),
-            "Enter your vault PIN to decrypt entries.".to_owned(),
-            "Unlock",
-            "Unlocking...",
+            "Unlock & send to apps".to_owned(),
+            "Enter your vault PIN to unlock and send values.".to_owned(),
+            "Unlock & send",
+            "Sending...",
         ),
     }
 }
@@ -164,7 +148,91 @@ fn render_quick_tag_chips(
     });
 }
 
-/// Render the Unlock modal (`Input` -> `Busy` -> `Summary`) when active.
+fn render_output_disclosure(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    lines: &[OutputLine],
+    expanded: &mut bool,
+) {
+    let line_count = lines.len();
+    let summary = if line_count == 0 {
+        "No output".to_owned()
+    } else if line_count == 1 {
+        "1 line".to_owned()
+    } else {
+        format!("{line_count} lines")
+    };
+    disclosure_card(
+        ui,
+        p,
+        Id::new("unlock_show_output_card"),
+        Icon::Terminal,
+        "Show output",
+        &summary,
+        expanded,
+        |ui| {
+            if lines.is_empty() {
+                ui.label(
+                    RichText::new("No output was returned.")
+                        .font(font_body_sm())
+                        .color(p.on_surface_variant),
+                );
+                return;
+            }
+            surface_panel(
+                ui,
+                p.elevated_surface_fill(),
+                RADIUS_DEFAULT,
+                Margin::same(SPACE_COMPACT as i8),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("unlock_output_lines")
+                        .max_height(120.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for line in lines {
+                                let text = if line.label.is_empty() {
+                                    line.text.as_str().to_owned()
+                                } else {
+                                    format!("[{}] {}", line.label, line.text.as_str())
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(text)
+                                            .font(font_mono_sm())
+                                            .color(p.on_surface_variant),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                },
+            );
+            ui.add_space(SPACE_XS);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if tonal_button(ui, p, "Copy output", true).clicked() {
+                        let copied = lines
+                            .iter()
+                            .map(|line| {
+                                if line.label.is_empty() {
+                                    line.text.as_str().to_owned()
+                                } else {
+                                    format!("[{}] {}", line.label, line.text.as_str())
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ctx.copy_text(copied);
+                    }
+                });
+            });
+        },
+    );
+}
+
+/// Render the Unlock & Send to Apps floating sheet (`Input` -> `Busy` -> `Summary`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_unlock_modal(
     ctx: &egui::Context,
@@ -190,13 +258,13 @@ pub fn render_unlock_modal(
     let mut close = false;
     let esc_pressed = !busy && ctx.input(|i| i.key_pressed(egui::Key::Escape));
 
-    let outcome = modal_sheet(
+    let outcome = floating_sheet(
         ctx,
         p,
         Id::new("modal_unlock"),
         &title,
         &subtitle,
-        MODAL_DEFAULT_WIDTH,
+        SHEET_MAX_WIDTH,
         !busy,
         |ui| {
             if has_summary {
@@ -205,7 +273,7 @@ pub fn render_unlock_modal(
                         status_badge(
                             ui,
                             p,
-                            &format!("Delivered {}", summary.delivered_count()),
+                            &format!("Sent {}", summary.delivered_count()),
                             BadgeTone::Success,
                         );
                         if summary.skipped_count() > 0 {
@@ -225,67 +293,68 @@ pub fn render_unlock_modal(
                             );
                         }
                     });
-                    ui.add_space(SPACE_XS);
+                    ui.add_space(SPACE_SM);
 
+                    render_field_label(ui, p, "Delivery status");
+                    ui.add_space(SPACE_XS);
                     let rows_max_h = if state.unlock_live.output_expanded {
-                        52.0
+                        96.0
                     } else {
-                        148.0
+                        180.0
                     };
                     if !state.unlock_live.statuses.is_empty() {
-                        let rows = map_delivery_rows(&state.unlock_live.statuses);
                         egui::ScrollArea::vertical()
                             .id_salt("unlock_summary_rows")
                             .max_height(rows_max_h)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                live_delivery_list(ui, p, &rows);
+                                for (label, status) in &state.unlock_live.statuses {
+                                    let (detail, row_state) = map_delivery_state(status);
+                                    delivery_status_row(ui, p, label, detail, row_state);
+                                    ui.add_space(SPACE_XS);
+                                }
                             });
                     } else if !summary.outcomes.is_empty() {
-                        let fallback_rows: Vec<DeliveryRow<'_>> = summary
-                            .outcomes
-                            .iter()
-                            .map(|item| match &item.status {
-                                UnlockEntryStatus::Delivered => DeliveryRow {
-                                    label: item.entry.as_str(),
-                                    detail: None,
-                                    state: DeliveryRowState::Delivered,
-                                },
-                                UnlockEntryStatus::Skipped => DeliveryRow {
-                                    label: item.entry.as_str(),
-                                    detail: None,
-                                    state: DeliveryRowState::Skipped,
-                                },
-                                UnlockEntryStatus::Failed(reason) => DeliveryRow {
-                                    label: item.entry.as_str(),
-                                    detail: Some(reason.as_str()),
-                                    state: DeliveryRowState::Failed,
-                                },
-                            })
-                            .collect();
                         egui::ScrollArea::vertical()
                             .id_salt("unlock_summary_fallback_rows")
                             .max_height(rows_max_h)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                live_delivery_list(ui, p, &fallback_rows);
+                                for item in &summary.outcomes {
+                                    let (detail, row_state) = match &item.status {
+                                        UnlockEntryStatus::Delivered => {
+                                            (None, DeliveryRowState::Delivered)
+                                        }
+                                        UnlockEntryStatus::Skipped => {
+                                            (None, DeliveryRowState::Skipped)
+                                        }
+                                        UnlockEntryStatus::Failed(reason) => {
+                                            (Some(reason.as_str()), DeliveryRowState::Failed)
+                                        }
+                                    };
+                                    delivery_status_row(
+                                        ui,
+                                        p,
+                                        item.entry.as_str(),
+                                        detail,
+                                        row_state,
+                                    );
+                                    ui.add_space(SPACE_XS);
+                                }
                             });
                     }
                 }
 
-                if let Some(copied) = collapsible_output_box(
+                ui.add_space(SPACE_SM);
+                render_output_disclosure(
+                    ctx,
                     ui,
                     p,
-                    Id::new("unlock_modal_output"),
-                    "Delivery output",
                     state.unlock_live.output.lines(),
-                    &mut state.unlock_live.output_filter,
                     &mut state.unlock_live.output_expanded,
-                ) {
-                    ctx.copy_text(copied);
-                }
+                );
 
-                ui.add_space(SPACE_XS);
+                ui.add_space(SPACE_MD);
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary_button(ui, p, "Done", true).clicked() {
@@ -312,36 +381,28 @@ pub fn render_unlock_modal(
                     UnlockScope::All | UnlockScope::ByTag | UnlockScope::ByTarget
                 );
                 if is_batch {
+                    render_field_label(ui, p, "Entries to send");
+                    let scope_idx = match scope {
+                        UnlockScope::All => 0,
+                        UnlockScope::ByTag => 1,
+                        UnlockScope::ByTarget => 2,
+                        _ => 0,
+                    };
                     ui.add_enabled_ui(!busy, |ui| {
-                        ui.horizontal(|ui| {
-                            if filter_chip(
-                                ui,
-                                p,
-                                &format!("All ({entry_count})"),
-                                matches!(scope, UnlockScope::All),
-                            )
-                            .clicked()
-                            {
-                                *scope = UnlockScope::All;
-                            }
-                            if filter_chip(ui, p, "By tag", matches!(scope, UnlockScope::ByTag))
-                                .clicked()
-                            {
-                                *scope = UnlockScope::ByTag;
-                            }
-                            if filter_chip(
-                                ui,
-                                p,
-                                "By target",
-                                matches!(scope, UnlockScope::ByTarget),
-                            )
-                            .clicked()
-                            {
-                                *scope = UnlockScope::ByTarget;
-                            }
-                        });
+                        if let Some(next_idx) = segmented_control(
+                            ui,
+                            p,
+                            &["All with apps", "By tag", "By app"],
+                            scope_idx,
+                        ) {
+                            *scope = match next_idx {
+                                1 => UnlockScope::ByTag,
+                                2 => UnlockScope::ByTarget,
+                                _ => UnlockScope::All,
+                            };
+                        }
                     });
-                    ui.add_space(SPACE_XS);
+                    ui.add_space(SPACE_COMPACT);
                 }
 
                 match scope {
@@ -358,9 +419,11 @@ pub fn render_unlock_modal(
                                 false,
                             );
                             if !available_tags.is_empty() {
+                                ui.add_space(SPACE_XS);
                                 render_quick_tag_chips(ui, p, &available_tags, tag_input);
                             }
                         });
+                        ui.add_space(SPACE_XS);
                         let trimmed = tag_input.trim();
                         let matched = entries
                             .iter()
@@ -373,21 +436,22 @@ pub fn render_unlock_modal(
                             BadgeTone::Neutral
                         };
                         status_badge(ui, p, &format!("Matches: {matched} {unit}"), tone);
-                        ui.add_space(SPACE_XS);
+                        ui.add_space(SPACE_COMPACT);
                     }
                     UnlockScope::ByTarget => {
-                        render_field_label(ui, p, "Receiver target");
+                        render_field_label(ui, p, "App name");
                         ui.add_enabled_ui(!busy, |ui| {
                             let _ = text_field(
                                 ui,
                                 p,
                                 Id::new("unlock_modal_target"),
                                 target_input,
-                                "Enter receiver target name",
-                                true,
+                                "Enter connected app name",
+                                false,
                                 false,
                             );
                         });
+                        ui.add_space(SPACE_XS);
                         let trimmed = target_input.trim();
                         let matched = entries
                             .iter()
@@ -403,7 +467,7 @@ pub fn render_unlock_modal(
                             BadgeTone::Neutral
                         };
                         status_badge(ui, p, &format!("Matches: {matched} {unit}"), tone);
-                        ui.add_space(SPACE_XS);
+                        ui.add_space(SPACE_COMPACT);
                     }
                     UnlockScope::All
                     | UnlockScope::Selected(_)
@@ -434,34 +498,55 @@ pub fn render_unlock_modal(
             }
 
             if busy {
-                ui.add_space(SPACE_XS);
+                ui.add_space(SPACE_SM);
                 indeterminate_bar(ui, p, true);
+                ui.add_space(SPACE_XS);
                 ui.label(
-                    RichText::new(busy_msg.as_deref().unwrap_or("Unlocking..."))
+                    RichText::new(busy_msg.as_deref().unwrap_or("Sending..."))
                         .font(font_body_sm())
                         .color(p.on_surface_variant),
                 );
-                if !state.unlock_live.statuses.is_empty() {
-                    let rows = map_delivery_rows(&state.unlock_live.statuses);
-                    egui::ScrollArea::vertical()
-                        .id_salt("unlock_busy_rows")
-                        .max_height(104.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            live_delivery_list(ui, p, &rows);
-                        });
-                }
             }
 
-            ui.add_space(SPACE_XS);
+            if !state.unlock_live.statuses.is_empty() {
+                ui.add_space(SPACE_SM);
+                render_field_label(ui, p, "Delivery status");
+                ui.add_space(SPACE_XS);
+                egui::ScrollArea::vertical()
+                    .id_salt("unlock_live_rows")
+                    .max_height(132.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (label, status) in &state.unlock_live.statuses {
+                            let (detail, row_state) = map_delivery_state(status);
+                            delivery_status_row(ui, p, label, detail, row_state);
+                            ui.add_space(SPACE_XS);
+                        }
+                    });
+            }
+
+            if !state.unlock_live.output.lines().is_empty() {
+                ui.add_space(SPACE_XS);
+                render_output_disclosure(
+                    ctx,
+                    ui,
+                    p,
+                    state.unlock_live.output.lines(),
+                    &mut state.unlock_live.output_expanded,
+                );
+            }
+
+            ui.add_space(SPACE_MD);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let cta_label = if busy { busy_label } else { submit_label };
-                    if primary_button(ui, p, cta_label, !busy).clicked() && !busy {
+                    if primary_button_with_icon(ui, p, Icon::Send, cta_label, !busy).clicked()
+                        && !busy
+                    {
                         submit = true;
                     }
-                    ui.add_space(SPACE_SM);
-                    if ghost_button(ui, p, "Cancel", !busy).clicked() && !busy {
+                    ui.add_space(SPACE_XS);
+                    if ghost_button(ui, p, "Close", !busy).clicked() && !busy {
                         close = true;
                     }
                 });
@@ -488,7 +573,7 @@ pub fn render_unlock_modal(
     }
 }
 
-/// Render the View Secret PIN prompt modal (`Input` -> `Busy`) when active.
+/// Render the View Secret PIN prompt floating sheet (`Input` -> `Busy`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_view_secret_modal(
     ctx: &egui::Context,
@@ -507,28 +592,28 @@ pub fn render_view_secret_modal(
     let busy = state.is_dialog_busy();
     let busy_msg = state.dialog_busy_message().map(str::to_owned);
     let title = format!("View \"{entry_name}\"");
-    let subtitle = "Enter your vault PIN to decrypt this secret.";
+    let subtitle = "Enter your vault PIN to reveal this value.";
 
     let mut submit = false;
     let mut close = false;
     let esc_pressed = !busy && ctx.input(|i| i.key_pressed(egui::Key::Escape));
 
-    let outcome = modal_sheet(
+    let outcome = floating_sheet(
         ctx,
         p,
         Id::new("modal_view_secret"),
         &title,
         subtitle,
-        MODAL_DEFAULT_WIDTH,
+        SHEET_MAX_WIDTH,
         !busy,
         |ui| {
             alert_banner(
                 ui,
                 p,
                 AlertTone::Info,
-                "Decrypted secrets clear automatically after 30 seconds.",
+                "Revealed values clear automatically after 30 seconds.",
             );
-            ui.add_space(SPACE_XS);
+            ui.add_space(SPACE_SM);
 
             let pin_revealed = &mut state.dialog_pin_revealed;
             if let ActiveDialog::ViewSecretPrompt {
@@ -561,8 +646,9 @@ pub fn render_view_secret_modal(
             }
 
             if busy {
-                ui.add_space(SPACE_XS);
+                ui.add_space(SPACE_SM);
                 indeterminate_bar(ui, p, true);
+                ui.add_space(SPACE_XS);
                 ui.label(
                     RichText::new(busy_msg.as_deref().unwrap_or("Decrypting..."))
                         .font(font_body_sm())
@@ -570,14 +656,14 @@ pub fn render_view_secret_modal(
                 );
             }
 
-            ui.add_space(SPACE_XS);
+            ui.add_space(SPACE_MD);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let cta_label = if busy { "Decrypting..." } else { "Decrypt" };
                     if primary_button(ui, p, cta_label, !busy).clicked() && !busy {
                         submit = true;
                     }
-                    ui.add_space(SPACE_SM);
+                    ui.add_space(SPACE_XS);
                     if ghost_button(ui, p, "Cancel", !busy).clicked() && !busy {
                         close = true;
                     }

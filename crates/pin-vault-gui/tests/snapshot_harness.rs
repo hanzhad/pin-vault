@@ -270,8 +270,6 @@ fn kit_primitives_render_across_themes_and_viewports_under_5ms() {
                                 let _ = tonal_button(ui, p, "Add", true);
                                 let _ = secondary_button(ui, p, "Reload", true);
                                 let _ = ghost_button(ui, p, "Settings", true);
-                                let _ = danger_tonal_button(ui, p, "Delete", true);
-                                let _ = danger_button(ui, p, "Confirm delete", true);
                                 let _ = icon_button(ui, p, Icon::MoreVert, "More actions", true);
                             });
                         });
@@ -349,6 +347,10 @@ fn kit_primitives_render_across_themes_and_viewports_under_5ms() {
                                     &mut log_filter,
                                     &mut log_open,
                                 );
+                                ui.horizontal(|ui| {
+                                    let _ = danger_tonal_button(ui, p, "Delete", true);
+                                    let _ = danger_button(ui, p, "Confirm delete", true);
+                                });
                             });
                         });
                     });
