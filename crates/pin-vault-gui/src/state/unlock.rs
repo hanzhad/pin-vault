@@ -1,13 +1,13 @@
 use pin_vault_core::meta::validate_tag;
-use pin_vault_core::{decrypt_entry, CoreError, OuterLayer, PinBuffer};
+use pin_vault_core::storage::decrypt_entry_record;
+use pin_vault_core::{CoreError, OuterLayer, PinBuffer};
 use zeroize::Zeroizing;
 
 use crate::errors::friendly_error_message;
 
 use super::{
-    ActiveDialog, CoreErrorExt, DialogWorkerKind, LogonDeliveryStatus, SecretDeliverer,
-    StatusBanner,
-    VaultUiState,
+    deliver_v3_receiver, ActiveDialog, CoreErrorExt, DialogWorkerKind, LogonDeliveryStatus,
+    SecretDeliverer, StatusBanner, VaultUiState,
 };
 
 /// Outcome for one entry during an unlock batch.
@@ -315,7 +315,7 @@ impl VaultUiState {
         let mut any_decrypted = false;
 
         for name in target_names {
-            match decrypt_entry(&self.vault_dir, name, pin, outer) {
+            match decrypt_entry_record(&self.vault_dir, name, pin, outer) {
                 Ok(rec) => {
                     any_decrypted = true;
                     let entry_tags = self
@@ -324,19 +324,39 @@ impl VaultUiState {
                         .find(|e| e.name == *name)
                         .map(|e| e.tags.as_slice())
                         .unwrap_or(&[]);
-                    let selected = pin_vault_core::delivery::filter_receivers(
-                        &rec.receivers,
-                        entry_tags,
-                        targets,
-                        tags,
-                    );
+                    let entry_meta = pin_vault_core::meta::MetaStore::read_entry_meta(&self.vault_dir, name);
+                    let selected: Vec<&pin_vault_core::model::ReceiverSpec> = rec
+                        .receivers
+                        .iter()
+                        .filter(|recv| {
+                            let target_ok =
+                                targets.is_empty() || targets.iter().any(|t| t == &recv.target);
+                            let tag_ok = tags.is_empty()
+                                || tags.iter().any(|tag| {
+                                    entry_tags.iter().any(|et| et == tag)
+                                        || recv.tags.iter().any(|rt| rt == tag)
+                                        || entry_meta.as_ref().is_some_and(|em| {
+                                            em.secrets.iter().any(|sm| {
+                                                let bound = match &recv.binding {
+                                                    pin_vault_core::meta::SecretBinding::All => true,
+                                                    pin_vault_core::meta::SecretBinding::Keys(keys) => {
+                                                        keys.iter().any(|k| k == &sm.key)
+                                                    }
+                                                };
+                                                bound && sm.tags.iter().any(|st| st == tag)
+                                            })
+                                        })
+                                });
+                            target_ok && tag_ok
+                        })
+                        .collect();
                     if selected.is_empty() {
                         results.push(EntryUnlockStatus {
                             name: name.clone(),
                             outcome: EntryUnlockOutcome::SkippedNoReceiver,
                         });
                     } else if selected.len() == 1 {
-                        match deliverer.deliver(name, &selected[0].argv, &rec.secret) {
+                        match deliver_v3_receiver(name, selected[0], &rec, deliverer) {
                             Ok(()) => results.push(EntryUnlockStatus {
                                 name: name.clone(),
                                 outcome: EntryUnlockOutcome::Delivered,
@@ -353,7 +373,7 @@ impl VaultUiState {
                             } else {
                                 format!("{name} ({})", recv.target)
                             };
-                            match deliverer.deliver(name, &recv.argv, &rec.secret) {
+                            match deliver_v3_receiver(name, recv, &rec, deliverer) {
                                 Ok(()) => results.push(EntryUnlockStatus {
                                     name: label,
                                     outcome: EntryUnlockOutcome::Delivered,

@@ -269,7 +269,7 @@ fn worker_runs_vault_lifecycle_and_streams_delivery_events() {
     let (_, reveal_res) = collect_updates(&mut reveal_handle);
     match reveal_res {
         WorkerResult::Reveal(Ok(rec)) => {
-            assert_eq!(rec.secret.as_bytes(), b"secret-payload\n");
+            assert_eq!(rec.secrets[0].value.as_bytes(), b"secret-payload\n");
             assert_eq!(rec.note.as_str(), "internal note");
         }
         other => panic!("expected Reveal(Ok), got {other:?}"),

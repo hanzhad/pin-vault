@@ -13,9 +13,9 @@ use pin_vault_core::meta::{
     validate_description, validate_kind, validate_non_empty_label, validate_tag,
     EntryMetadata, MetaStore, SecretMetadata, VaultEntryInfo, ATTR_LOGIN, ATTR_SERVICE,
 };
-use pin_vault_core::storage::encrypt_and_store_record;
+use pin_vault_core::storage::{decrypt_entry_record, encrypt_and_store_record};
 use pin_vault_core::{
-    decrypt_entry, encrypt_and_store_entry_receivers, remove_entry, repin_all, resolve_vault_dir,
+    encrypt_and_store_entry_receivers, remove_entry, repin_all, resolve_vault_dir,
     validate_entry_name, validate_receivers, verify_pin_any, CoreError, ExitCode,
     OuterLayer, PinBuffer, ReceiverSpec, SecretBytes,
 };
@@ -66,6 +66,104 @@ pub trait SecretDeliverer {
         argv: &[String],
         secret: &SecretBytes,
     ) -> Result<(), CoreError>;
+}
+
+pub(super) fn deliver_v3_receiver(
+    entry_name: &str,
+    recv: &pin_vault_core::model::ReceiverSpec,
+    rec: &pin_vault_core::model::DecryptedRecord,
+    deliverer: &dyn SecretDeliverer,
+) -> Result<(), CoreError> {
+    use pin_vault_core::meta::{DeliveryPayloadMode, SecretBinding};
+    let bound: Vec<&pin_vault_core::model::SecretItem> = rec
+        .secrets
+        .iter()
+        .filter(|item| match &recv.binding {
+            SecretBinding::All => true,
+            SecretBinding::Keys(keys) => keys.iter().any(|k| k == &item.key),
+        })
+        .collect();
+    let payload_mode = match recv.payload_mode {
+        DeliveryPayloadMode::Auto if bound.len() <= 1 => DeliveryPayloadMode::Raw,
+        DeliveryPayloadMode::Auto => DeliveryPayloadMode::JsonBundleV1,
+        DeliveryPayloadMode::Raw if bound.len() > 1 => {
+            return Err(CoreError::InvalidInput(format!(
+                "raw payload mode supports at most 1 secret for {entry_name}"
+            )));
+        }
+        explicit => explicit,
+    };
+    match payload_mode {
+        DeliveryPayloadMode::JsonBundleV1 => {
+            let mut out = Zeroizing::new(Vec::with_capacity(128));
+            out.extend_from_slice(br#"{"schema":1,"entry":"#);
+            push_json_str(&mut out, entry_name);
+            out.extend_from_slice(br#","target":"#);
+            push_json_str(&mut out, &recv.target);
+            out.extend_from_slice(br#","secrets":{"#);
+            for (idx, item) in bound.iter().enumerate() {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                push_json_str(&mut out, &item.key);
+                out.extend_from_slice(br#":{"encoding":"#);
+                if let Ok(text) = std::str::from_utf8(item.value.as_bytes()) {
+                    out.extend_from_slice(br#""utf8","value":"#);
+                    push_json_str(&mut out, text);
+                } else {
+                    const B64: &[u8; 64] =
+                        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                    out.extend_from_slice(br#""base64","value":""#);
+                    for chunk in item.value.as_bytes().chunks(3) {
+                        let b0 = u32::from(chunk[0]);
+                        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+                        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+                        let n = (b0 << 16) | (b1 << 8) | b2;
+                        out.push(B64[((n >> 18) & 0x3f) as usize]);
+                        out.push(B64[((n >> 12) & 0x3f) as usize]);
+                        out.push(if chunk.len() > 1 { B64[((n >> 6) & 0x3f) as usize] } else { b'=' });
+                        out.push(if chunk.len() > 2 { B64[(n & 0x3f) as usize] } else { b'=' });
+                    }
+                    out.push(b'"');
+                }
+                out.push(b'}');
+            }
+            out.extend_from_slice(b"}}");
+            let bundle = SecretBytes::from_zeroizing(out)?;
+            deliverer.deliver(entry_name, &recv.argv, &bundle)
+        }
+        DeliveryPayloadMode::Raw | DeliveryPayloadMode::Auto => {
+            if let Some(item) = bound.first() {
+                deliverer.deliver(entry_name, &recv.argv, &item.value)
+            } else {
+                Err(CoreError::InvalidInput(format!(
+                    "receiver has no bound secrets for {entry_name}"
+                )))
+            }
+        }
+    }
+}
+
+fn push_json_str(out: &mut Vec<u8>, value: &str) {
+    out.push(b'"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.extend_from_slice(br#"\""#),
+            '\\' => out.extend_from_slice(br#"\\"#),
+            '\n' => out.extend_from_slice(br#"\n"#),
+            '\r' => out.extend_from_slice(br#"\r"#),
+            '\t' => out.extend_from_slice(br#"\t"#),
+            c if (c as u32) < 0x20 => {
+                let esc = format!("\\u{:04x}", c as u32);
+                out.extend_from_slice(esc.as_bytes());
+            }
+            c => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+    }
+    out.push(b'"');
 }
 
 /// Production secret deliverer backed by `pin_vault_core::delivery::deliver_secret`.
@@ -1016,14 +1114,14 @@ impl VaultUiState {
         let pin = PinBuffer::from_string((*pin_text).clone());
         drop(pin_text);
 
-        let rec_res = decrypt_entry(&self.vault_dir, &entry_name, &pin, outer);
+        let rec_res = decrypt_entry_record(&self.vault_dir, &entry_name, &pin, outer);
         drop(pin);
 
         self.dialog_pin_revealed = false;
         match rec_res {
             Ok(rec) => {
                 self.clear_viewed_secret();
-                self.viewed_secret = Some(ViewedSecretState::from_record(
+                self.viewed_secret = Some(ViewedSecretState::from_v3_record(
                     entry_name.clone(),
                     rec,
                     now,
@@ -1890,11 +1988,11 @@ impl LogonState {
         let mut failures: Vec<String> = Vec::new();
 
         for entry in &self.entries {
-            match decrypt_entry(vault_dir, &entry.name, &pin, outer) {
+            match decrypt_entry_record(vault_dir, &entry.name, &pin, outer) {
                 Ok(rec) => {
                     any_decrypted = true;
                     for recv in &rec.receivers {
-                        if let Err(err) = deliverer.deliver(&entry.name, &recv.argv, &rec.secret) {
+                        if let Err(err) = deliver_v3_receiver(&entry.name, recv, &rec, deliverer) {
                             let label = if recv.target.is_empty() {
                                 entry.name.clone()
                             } else {
@@ -2467,7 +2565,7 @@ mod tests {
         }
         state.submit_repin(&XorMockOuter).unwrap();
 
-        let verified = decrypt_entry(
+        let verified = pin_vault_core::decrypt_entry(
             &dir,
             "first",
             &PinBuffer::from_string("new-pin-5678".into()),

@@ -490,6 +490,7 @@ fn wave3_parity_gate_all_8_checks_under_1s() {
                     format: EntryFormat::PinVault4,
                     secret_utf8: Some(Zeroizing::new("ghp_sample_value".to_owned())),
                     secret_len: 16,
+                    secrets: Vec::new(),
                     note: Zeroizing::new("Rotate quarterly".to_owned()),
                     receiver_count: 1,
                     receiver_command: Zeroizing::new("/usr/local/bin/receiver-0".to_owned()),

@@ -530,8 +530,34 @@ pub fn verify_pin_any(
     }
     let mut last_outer_err: Option<CoreError> = None;
     for name in names {
-        match decrypt_entry(vault_dir, name, pin, outer) {
-            Ok(rec) => return Ok((name.clone(), rec)),
+        match decrypt_entry_record(vault_dir, name, pin, outer) {
+            Ok(rec) => {
+                let Some(secret) = rec.secrets.into_iter().next().map(|item| item.value) else {
+                    last_outer_err = None;
+                    continue;
+                };
+                let receivers: Vec<ReceiverSpec> = rec
+                    .receivers
+                    .into_iter()
+                    .map(|r| ReceiverSpec {
+                        target: r.target.clone(),
+                        argv: r.argv.clone(),
+                        tags: r.tags.clone(),
+                    })
+                    .collect();
+                let receiver_argv = receivers
+                    .first()
+                    .map(|r| r.argv.clone())
+                    .unwrap_or_default();
+                let legacy = DecryptedRecord {
+                    format: rec.format,
+                    receiver_argv,
+                    receivers,
+                    secret,
+                    note: rec.note,
+                };
+                return Ok((name.clone(), legacy));
+            }
             Err(err @ CoreError::OuterLayer(_)) => last_outer_err = Some(err),
             Err(_) => continue,
         }
@@ -551,7 +577,7 @@ pub fn remove_entry(
     pin: &PinBuffer,
     outer: &dyn OuterLayer,
 ) -> Result<(), CoreError> {
-    let _ = decrypt_entry(vault_dir, name, pin, outer)?;
+    let _ = decrypt_entry_record(vault_dir, name, pin, outer)?;
     let bin_path = vault_dir.join(format!("{name}.bin"));
     let meta_path = vault_dir.join(format!("{name}.meta"));
     fs::remove_file(&bin_path)?;

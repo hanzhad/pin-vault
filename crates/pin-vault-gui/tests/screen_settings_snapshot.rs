@@ -261,6 +261,7 @@ fn build_scenario(
                 format: EntryFormat::PinVault4,
                 secret_utf8: Some(Zeroizing::new("fixture-secret-value".to_owned())),
                 secret_len: 20,
+                secrets: Vec::new(),
                 note: Zeroizing::new(String::new()),
                 receiver_count: 1,
                 receiver_command: Zeroizing::new("gh auth login --with-token".to_owned()),
