@@ -10,7 +10,8 @@ use pin_vault_core::delivery::{
 };
 use pin_vault_core::meta::{EntryMetadata, MetaStore};
 use pin_vault_core::storage::{
-    decrypt_entry, encrypt_and_store_entry_receivers, remove_entry, repin_all, verify_pin_any,
+    decrypt_entry, decrypt_entry_record, encrypt_and_store_entry_receivers,
+    encrypt_and_store_record, remove_entry, repin_all, verify_pin_any,
 };
 use pin_vault_core::{CoreError, DecryptedRecord, OuterLayer, PinBuffer, ReceiverSpec, SecretBytes};
 use zeroize::Zeroizing;
@@ -199,6 +200,7 @@ pub struct AddEntryRequest {
     pub secret: SecretBytes,
     pub note: Zeroizing<String>,
     pub meta: EntryMetadata,
+    pub v3_record: Option<pin_vault_core::model::DecryptedRecord>,
 }
 
 pub struct UpdateEntryRequest {
@@ -214,6 +216,7 @@ pub struct UpdateEntryRequest {
     pub tags: Vec<String>,
     pub expects: Option<String>,
     pub receiver_target: Option<String>,
+    pub existing_meta: Option<EntryMetadata>,
 }
 
 fn emit(tx: &Sender<WorkerUpdate>, ctx: &Option<egui::Context>, update: WorkerUpdate) {
@@ -347,10 +350,57 @@ pub fn spawn_add_entry(
             }
         }
         emit(tx, ctx, WorkerUpdate::Progress { completed: 1, total: 2, message: format!("Encrypting {}...", req.name) });
-        WorkerResult::Save(encrypt_and_store_entry_receivers(
-            &req.vault_dir, &req.name, &req.pin, &req.receivers, &req.secret, req.note.as_str(), &req.meta, outer.as_ref(),
-        ))
+        let res = match req.v3_record {
+            Some(ref rec) => encrypt_and_store_record(&req.vault_dir, &req.name, &req.pin, rec, &req.meta, outer.as_ref()),
+            None => encrypt_and_store_entry_receivers(
+                &req.vault_dir, &req.name, &req.pin, &req.receivers, &req.secret, req.note.as_str(), &req.meta, outer.as_ref(),
+            ),
+        };
+        WorkerResult::Save(res)
     })
+}
+
+pub fn update_entry_single_decrypt(
+    req: &UpdateEntryRequest,
+    outer: &dyn OuterLayer,
+) -> Result<(), CoreError> {
+    let mut record = decrypt_entry_record(&req.vault_dir, &req.entry_name, &req.pin, outer)?;
+    if let Some(ref s) = req.new_secret {
+        if let Some(first) = record.secrets.first_mut() { first.value = s.clone(); }
+    }
+    if let Some(ref rxs) = req.new_receivers {
+        use pin_vault_core::meta::{DeliveryPayloadMode, SecretBinding, DEFAULT_SECRET_KEY};
+        let prev = std::mem::take(&mut record.receivers);
+        record.receivers = rxs.iter().map(|r| {
+            let old = prev.iter().find(|p| !r.target.is_empty() && p.target == r.target);
+            let binding = old.map(|p| p.binding.clone()).unwrap_or_else(|| SecretBinding::Keys(vec![DEFAULT_SECRET_KEY.to_owned()]));
+            let payload_mode = old.map_or(DeliveryPayloadMode::Auto, |p| p.payload_mode);
+            pin_vault_core::model::ReceiverSpec { target: r.target.clone(), argv: r.argv.clone(), tags: r.tags.clone(), binding, payload_mode }
+        }).collect();
+    }
+    if req.replace_note { record.note = req.note.clone(); }
+    let mut meta = EntryMetadata::new_v2(
+        !record.receivers.is_empty(), req.kind.clone(), req.description.clone(),
+        req.tags.clone(), req.expects.clone(), req.receiver_target.clone(),
+    )?;
+    let needs_v3 = record.secrets.len() > 1
+        || record.receivers.iter().any(|r| {
+            r.payload_mode != pin_vault_core::meta::DeliveryPayloadMode::Auto
+                || r.binding != pin_vault_core::meta::SecretBinding::Keys(vec![pin_vault_core::meta::DEFAULT_SECRET_KEY.to_owned()])
+        })
+        || req.existing_meta.as_ref().is_some_and(|m| m.schema >= 3 || !m.attributes.is_empty());
+    if let Some(em) = req.existing_meta.as_ref().filter(|_| needs_v3) {
+        meta.schema = em.schema.max(3); meta.format = em.format.clone();
+        meta.attributes = em.attributes.clone(); meta.secrets = em.secrets.clone(); meta.receivers = em.receivers.clone();
+    }
+    if needs_v3 {
+        return encrypt_and_store_record(&req.vault_dir, &req.entry_name, &req.pin, &record, &meta, outer);
+    }
+    let secret = record.secrets.first().map(|s| s.value.clone())
+        .ok_or_else(|| CoreError::AuthFailed("entry has no secrets".into()))?;
+    let rxs: Vec<ReceiverSpec> = record.receivers.iter()
+        .map(|r| ReceiverSpec { target: r.target.clone(), argv: r.argv.clone(), tags: r.tags.clone() }).collect();
+    encrypt_and_store_entry_receivers(&req.vault_dir, &req.entry_name, &req.pin, &rxs, &secret, record.note.as_str(), &meta, outer)
 }
 
 pub fn spawn_update_entry(
@@ -359,33 +409,8 @@ pub fn spawn_update_entry(
     ctx: Option<egui::Context>,
 ) -> WorkerHandle {
     spawn_job(ctx, move |tx, ctx| {
-        emit(tx, ctx, WorkerUpdate::Progress { completed: 0, total: 2, message: format!("Decrypting {}...", req.entry_name) });
-        let existing = match decrypt_entry(&req.vault_dir, &req.entry_name, &req.pin, outer.as_ref()) {
-            Ok(rec) => rec,
-            Err(err) => return WorkerResult::Save(Err(err)),
-        };
-        let final_secret = req.new_secret.unwrap_or_else(|| existing.secret.clone());
-        let final_receivers = req.new_receivers.unwrap_or_else(|| existing.receivers.clone());
-        let final_note = if req.replace_note {
-            req.note
-        } else {
-            Zeroizing::new(existing.note.as_str().to_string())
-        };
-        let meta = match EntryMetadata::new_v2(
-            !final_receivers.is_empty(),
-            req.kind,
-            req.description,
-            req.tags,
-            req.expects,
-            req.receiver_target,
-        ) {
-            Ok(m) => m,
-            Err(err) => return WorkerResult::Save(Err(err)),
-        };
-        emit(tx, ctx, WorkerUpdate::Progress { completed: 1, total: 2, message: format!("Encrypting {}...", req.entry_name) });
-        WorkerResult::Save(encrypt_and_store_entry_receivers(
-            &req.vault_dir, &req.entry_name, &req.pin, &final_receivers, &final_secret, final_note.as_str(), &meta, outer.as_ref(),
-        ))
+        emit(tx, ctx, WorkerUpdate::Progress { completed: 0, total: 1, message: format!("Updating {}...", req.entry_name) });
+        WorkerResult::Save(update_entry_single_decrypt(&req, outer.as_ref()))
     })
 }
 

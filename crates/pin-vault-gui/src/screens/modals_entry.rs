@@ -15,8 +15,8 @@ use crate::kit::tokens::{
     MODAL_MIN_WIDTH, RADIUS_DEFAULT, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
 };
 use crate::state::{
-    tokenize_receiver_preview, ActiveDialog, DialogStep, ReceiverDraft, ReceiverProbeCache,
-    ReceiverProbeResult, VaultUiState, MIN_NEW_PIN_CHARS,
+    tokenize_receiver_preview, ActiveDialog, AddEntryMode, DialogStep, FieldPatch, ReceiverDraft,
+    ReceiverProbeCache, ReceiverProbeResult, SecretDraft, VaultUiState, MIN_NEW_PIN_CHARS,
 };
 
 const QUICK_KINDS: &[&str] = &["token", "api-key", "ssh-key", "password"];
@@ -271,45 +271,10 @@ fn render_multi_receiver_editor(
     field_error(ui, p, expects_err);
 }
 
-fn format_delivery_summary(receiver_count: usize, expects: &str) -> String {
-    match (receiver_count, expects.trim().is_empty()) {
-        (0, true) => "Vault only".to_owned(),
-        (0, false) => "Vault only · expects set".to_owned(),
-        (1, _) => "1 receiver".to_owned(),
-        (n, _) => format!("{n} receivers"),
-    }
-}
-
-fn format_org_summary(kind: &str, tags_csv: &str, has_note: bool) -> String {
-    let mut parts = Vec::new();
-    let k = kind.trim();
-    if !k.is_empty() {
-        parts.push(k.to_owned());
-    }
-    let tag_count = tags_csv
-        .split(',')
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .count();
-    if tag_count == 1 {
-        parts.push("1 tag".to_owned());
-    } else if tag_count > 1 {
-        parts.push(format!("{tag_count} tags"));
-    }
-    if has_note {
-        parts.push("note".to_owned());
-    }
-    if parts.is_empty() {
-        "Optional".to_owned()
-    } else {
-        parts.join(" · ")
-    }
-}
-
 fn format_update_delivery_summary(
     receiver_count: usize,
     replace_secret: bool,
-    replace_note: bool,
+    note_patch: &FieldPatch<zeroize::Zeroizing<String>>,
 ) -> String {
     let mut parts = Vec::new();
     if receiver_count == 1 {
@@ -320,8 +285,10 @@ fn format_update_delivery_summary(
     if replace_secret {
         parts.push("rotate secret".to_owned());
     }
-    if replace_note {
-        parts.push("replace note".to_owned());
+    match note_patch {
+        FieldPatch::Set(_) => parts.push("replace note".to_owned()),
+        FieldPatch::Clear => parts.push("clear note".to_owned()),
+        FieldPatch::Keep => {}
     }
     if parts.is_empty() {
         "Unchanged".to_owned()
@@ -366,25 +333,26 @@ pub fn render_add_entry_modal(
 
     let (step, title, subtitle, max_width) = match &state.active_dialog {
         ActiveDialog::AddEntry(form) => match form.step {
-            DialogStep::Form => (
-                DialogStep::Form,
-                "Add secret".to_owned(),
-                "Step 1 of 2 · Enter secret details and optional delivery receivers".to_owned(),
-                MODAL_DEFAULT_WIDTH,
-            ),
+            DialogStep::Form => {
+                let (title, sub) = match form.mode {
+                    AddEntryMode::Secret => ("Add secret", "Step 1 of 2 · Enter details"),
+                    AddEntryMode::Login => ("Add login", "Step 1 of 2 · Enter login details"),
+                };
+                (DialogStep::Form, title.to_owned(), sub.to_owned(), MODAL_DEFAULT_WIDTH)
+            }
             DialogStep::Pin => {
                 let entry_label = form.name.trim();
-                let title = if is_empty_vault {
-                    "Create vault PIN".to_owned()
-                } else {
-                    "Authorize with PIN".to_owned()
-                };
                 let subtitle = if is_empty_vault {
                     format!("Step 2 of 2 · Protect '{entry_label}' with a new vault PIN")
                 } else {
-                    format!("Step 2 of 2 · Encrypt and save '{entry_label}'")
+                    format!("Step 2 of 2 · Save '{entry_label}'")
                 };
-                (DialogStep::Pin, title, subtitle, MODAL_MIN_WIDTH)
+                (
+                    DialogStep::Pin,
+                    "Confirm with Vault PIN".to_owned(),
+                    subtitle,
+                    MODAL_MIN_WIDTH,
+                )
             }
         },
         _ => return,
@@ -412,56 +380,30 @@ pub fn render_add_entry_modal(
                     if let Some(err) = form.error.as_deref() {
                         if form.field_errors.is_empty() {
                             alert_banner(ui, p, AlertTone::Error, err);
-                            ui.add_space(SPACE_MD);
+                            ui.add_space(SPACE_SM);
                         }
                     }
 
-                    let two_col = ui.available_width() >= 400.0;
-                    if two_col {
-                        let col_w = (ui.available_width() - SPACE_MD) * 0.5;
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(col_w);
-                                field_label(ui, p, "Entry name");
-                                let name_resp = text_field(
-                                    ui,
-                                    p,
-                                    Id::new("add_entry_name"),
-                                    &mut form.name,
-                                    "e.g. github-ci-pat",
-                                    true,
-                                    form.field_errors.name.is_some(),
-                                );
-                                if *dialog_focus_armed {
-                                    name_resp.request_focus();
-                                    *dialog_focus_armed = false;
-                                }
-                                field_error(ui, p, form.field_errors.name.as_deref());
-                            });
-                            ui.add_space(SPACE_MD);
-                            ui.vertical(|ui| {
-                                ui.set_width(col_w);
-                                field_label(ui, p, "Description (optional)");
-                                let _ = text_field(
-                                    ui,
-                                    p,
-                                    Id::new("add_entry_description"),
-                                    &mut form.description,
-                                    "Short purpose summary",
-                                    false,
-                                    form.field_errors.description.is_some(),
-                                );
-                                field_error(ui, p, form.field_errors.description.as_deref());
-                            });
-                        });
-                    } else {
-                        field_label(ui, p, "Entry name");
+                    ui.horizontal(|ui| {
+                        if filter_chip(ui, p, "Secret", form.mode == AddEntryMode::Secret).clicked()
+                        {
+                            form.mode = AddEntryMode::Secret;
+                        }
+                        ui.add_space(SPACE_XS);
+                        if filter_chip(ui, p, "Login", form.mode == AddEntryMode::Login).clicked() {
+                            form.mode = AddEntryMode::Login;
+                        }
+                    });
+                    ui.add_space(SPACE_SM);
+
+                    if form.mode == AddEntryMode::Login {
+                        field_label(ui, p, "Name");
                         let name_resp = text_field(
                             ui,
                             p,
                             Id::new("add_entry_name"),
                             &mut form.name,
-                            "e.g. github-ci-pat",
+                            "e.g. github-work",
                             true,
                             form.field_errors.name.is_some(),
                         );
@@ -472,112 +414,258 @@ pub fn render_add_entry_modal(
                         field_error(ui, p, form.field_errors.name.as_deref());
                         ui.add_space(SPACE_XS);
 
-                        field_label(ui, p, "Description (optional)");
+                        field_label(ui, p, "Site / Service");
                         let _ = text_field(
                             ui,
                             p,
-                            Id::new("add_entry_description"),
-                            &mut form.description,
-                            "Short purpose summary",
+                            Id::new("add_login_service"),
+                            &mut form.service,
+                            "e.g. github.com",
                             false,
-                            form.field_errors.description.is_some(),
+                            false,
                         );
-                        field_error(ui, p, form.field_errors.description.as_deref());
-                    }
-                    ui.add_space(SPACE_XS);
+                        ui.add_space(SPACE_XS);
 
-                    field_label(ui, p, "Secret value");
-                    let _ = sensitive_text_field(
-                        ui,
-                        p,
-                        Id::new("add_entry_secret"),
-                        &mut form.secret,
-                        &mut form.secret_revealed,
-                        "Paste or enter secret value",
-                        false,
-                        form.field_errors.secret.is_some(),
-                    );
-                    field_error(ui, p, form.field_errors.secret.as_deref());
+                        field_label(ui, p, "Login / Email");
+                        let _ = text_field(
+                            ui,
+                            p,
+                            Id::new("add_login_email"),
+                            &mut form.login,
+                            "e.g. user@example.com",
+                            false,
+                            false,
+                        );
+                        ui.add_space(SPACE_XS);
 
-                    let delivery_summary =
-                        format_delivery_summary(form.receivers.len(), &form.expects);
-                    let mut receivers_changed = false;
-                    disclosure_card(
-                        ui,
-                        p,
-                        Id::new("add_entry_delivery_card"),
-                        Icon::Receiver,
-                        "Delivery (receivers)",
-                        &delivery_summary,
-                        &mut form.delivery_section_open,
-                        |ui| {
-                            render_multi_receiver_editor(
-                                ui,
-                                p,
-                                "add_entry",
-                                &mut form.receivers,
-                                &mut form.expects,
-                                &mut state.receiver_probe_cache,
-                                form.field_errors.receiver.as_deref(),
-                                form.field_errors.expects.as_deref(),
-                                &mut receivers_changed,
-                            );
-                        },
-                    );
-                    if receivers_changed {
-                        form.sync_receiver_mode();
-                    }
+                        field_label(ui, p, "Password");
+                        let _ = sensitive_text_field(
+                            ui,
+                            p,
+                            Id::new("add_entry_secret"),
+                            &mut form.secret,
+                            &mut form.secret_revealed,
+                            "Enter password",
+                            false,
+                            form.field_errors.secret.is_some(),
+                        );
+                        field_error(ui, p, form.field_errors.secret.as_deref());
+                        ui.add_space(SPACE_XS);
 
-                    let org_summary = format_org_summary(
-                        &form.kind,
-                        &form.tags_csv,
-                        !form.note.trim().is_empty(),
-                    );
-                    disclosure_card(
-                        ui,
-                        p,
-                        Id::new("add_entry_org_card"),
-                        Icon::Tag,
-                        "Organization & note",
-                        &org_summary,
-                        &mut form.org_section_open,
-                        |ui| {
-                            render_kind_selector(
-                                ui,
-                                p,
-                                "add_entry",
-                                &mut form.kind,
-                                form.field_errors.kind.as_deref(),
-                            );
-                            ui.add_space(SPACE_MD);
+                        field_label(ui, p, "Note (optional)");
+                        let _ = sensitive_text_field(
+                            ui,
+                            p,
+                            Id::new("add_entry_note"),
+                            &mut form.note,
+                            &mut show_note,
+                            "Optional encrypted note",
+                            false,
+                            form.field_errors.note.is_some(),
+                        );
+                        field_error(ui, p, form.field_errors.note.as_deref());
+                    } else {
+                        let secret_count = form.total_secrets();
+                        let receiver_count = form.receivers.len();
+                        let is_multi_secret = secret_count >= 2;
+                        let is_m_to_n = is_multi_secret && receiver_count >= 2;
 
-                            field_label(ui, p, "Tags (optional)");
-                            let _ = text_field(
-                                ui,
-                                p,
-                                Id::new("add_entry_tags"),
-                                &mut form.tags_csv,
-                                "Comma-separated tags (e.g. prod, ci)",
-                                false,
-                                form.field_errors.tags.is_some(),
-                            );
-                            field_error(ui, p, form.field_errors.tags.as_deref());
-                            ui.add_space(SPACE_MD);
+                        field_label(ui, p, "Name");
+                        let name_resp = text_field(
+                            ui,
+                            p,
+                            Id::new("add_entry_name"),
+                            &mut form.name,
+                            "e.g. ci-runners",
+                            true,
+                            form.field_errors.name.is_some(),
+                        );
+                        if *dialog_focus_armed {
+                            name_resp.request_focus();
+                            *dialog_focus_armed = false;
+                        }
+                        field_error(ui, p, form.field_errors.name.as_deref());
+                        ui.add_space(SPACE_XS);
 
-                            field_label(ui, p, "Encrypted note (optional)");
+                        if !is_multi_secret {
+                            field_label(ui, p, "Secret");
                             let _ = sensitive_text_field(
                                 ui,
                                 p,
-                                Id::new("add_entry_note"),
-                                &mut form.note,
-                                &mut show_note,
-                                "Stored inside the encrypted entry",
+                                Id::new("add_entry_secret"),
+                                &mut form.secret,
+                                &mut form.secret_revealed,
+                                "Paste or enter value",
                                 false,
-                                form.field_errors.note.is_some(),
+                                form.field_errors.secret.is_some(),
                             );
-                            field_error(ui, p, form.field_errors.note.as_deref());
-                        },
-                    );
+                            field_error(ui, p, form.field_errors.secret.as_deref());
+                        } else {
+                            let mut remove_secret_idx = None;
+                            field_label(ui, p, "Secrets");
+                            ui.horizontal(|ui| {
+                                ui.set_max_width(ui.available_width());
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(130.0, 32.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        let _ = text_field(
+                                            ui,
+                                            p,
+                                            Id::new("add_secret_key_0"),
+                                            &mut form.secret_key,
+                                            "default",
+                                            false,
+                                            false,
+                                        );
+                                    },
+                                );
+                                let _ = sensitive_text_field(
+                                    ui,
+                                    p,
+                                    Id::new("add_entry_secret"),
+                                    &mut form.secret,
+                                    &mut form.secret_revealed,
+                                    "Enter value",
+                                    false,
+                                    form.field_errors.secret.is_some(),
+                                );
+                            });
+                            if is_m_to_n {
+                                render_send_chips(ui, p, form, 0);
+                            }
+                            for idx in 0..form.extra_secrets.len() {
+                                ui.add_space(SPACE_XS);
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(130.0, 32.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            let _ = text_field(
+                                                ui,
+                                                p,
+                                                Id::new(("add_secret_key", idx + 1)),
+                                                &mut form.extra_secrets[idx].key,
+                                                &format!("item-{}", idx + 2),
+                                                false,
+                                                false,
+                                            );
+                                        },
+                                    );
+                                    let draft = &mut form.extra_secrets[idx];
+                                    let _ = sensitive_text_field(
+                                        ui,
+                                        p,
+                                        Id::new(("add_secret_val", idx + 1)),
+                                        &mut draft.value,
+                                        &mut draft.revealed,
+                                        "Enter value",
+                                        false,
+                                        false,
+                                    );
+                                    if ghost_button(ui, p, "Remove", !busy).clicked() {
+                                        remove_secret_idx = Some(idx);
+                                    }
+                                });
+                                if is_m_to_n {
+                                    render_send_chips(ui, p, form, idx + 1);
+                                }
+                            }
+                            if let Some(rm) = remove_secret_idx {
+                                form.remove_extra_secret(rm);
+                            }
+                        }
+
+                        ui.add_space(SPACE_XS);
+                        field_label(ui, p, "Receiver (optional)");
+                        if receiver_count == 0 {
+                            let _ = text_field(
+                                ui,
+                                p,
+                                Id::new("add_entry_receiver_single"),
+                                &mut form.receiver,
+                                "e.g. ssh prod-host deploy",
+                                false,
+                                form.field_errors.receiver.is_some(),
+                            );
+                        } else if receiver_count == 1 {
+                            let _ = text_field(
+                                ui,
+                                p,
+                                Id::new(("add_receiver_cmd", 0)),
+                                &mut form.receivers[0].command,
+                                "e.g. ssh prod-host deploy",
+                                false,
+                                form.field_errors.receiver.is_some(),
+                            );
+                            if is_multi_secret {
+                                ui.label(
+                                    RichText::new(format!("Receives all {secret_count} secrets"))
+                                        .font(font_body_sm())
+                                        .color(p.on_surface_variant),
+                                );
+                            }
+                        } else {
+                            let mut remove_rx = None;
+                            for idx in 0..form.receivers.len() {
+                                ui.horizontal(|ui| {
+                                    let _ = text_field(
+                                        ui,
+                                        p,
+                                        Id::new(("add_receiver_cmd", idx)),
+                                        &mut form.receivers[idx].command,
+                                        "e.g. ssh host deploy",
+                                        false,
+                                        false,
+                                    );
+                                    if ghost_button(ui, p, "Remove", !busy).clicked() {
+                                        remove_rx = Some(idx);
+                                    }
+                                });
+                            }
+                            if let Some(rm) = remove_rx {
+                                form.receivers.remove(rm);
+                                if rm < form.receiver_bindings.len() {
+                                    form.receiver_bindings.remove(rm);
+                                }
+                            }
+                        }
+                        field_error(ui, p, form.field_errors.receiver.as_deref());
+
+                        ui.add_space(SPACE_XS);
+                        field_label(ui, p, "Note (optional)");
+                        let _ = sensitive_text_field(
+                            ui,
+                            p,
+                            Id::new("add_entry_note"),
+                            &mut form.note,
+                            &mut show_note,
+                            "Stored inside the encrypted entry",
+                            false,
+                            form.field_errors.note.is_some(),
+                        );
+                        field_error(ui, p, form.field_errors.note.as_deref());
+
+                        ui.add_space(SPACE_XS);
+                        ui.horizontal(|ui| {
+                            if ghost_button(ui, p, "+ Add secret", !busy).clicked() {
+                                form.extra_secrets.push(SecretDraft::default());
+                            }
+                            ui.add_space(SPACE_XS);
+                            if ghost_button(ui, p, "+ Add receiver", !busy).clicked() {
+                                if form.receivers.is_empty() && !form.receiver.trim().is_empty() {
+                                    let cmd = std::mem::take(&mut form.receiver);
+                                    form.receivers.push(ReceiverDraft {
+                                        target: String::new(),
+                                        command: cmd,
+                                        tags_csv: String::new(),
+                                    });
+                                }
+                                form.receivers.push(ReceiverDraft::default());
+                                form.sync_receiver_mode();
+                            }
+                        });
+                    }
 
                     ui.add_space(SPACE_XS);
                     ui.horizontal(|ui| {
@@ -751,7 +839,7 @@ pub fn render_update_entry_modal(
             ),
             DialogStep::Pin => (
                 DialogStep::Pin,
-                "Authorize with PIN".to_owned(),
+                "Confirm with Vault PIN".to_owned(),
                 format!("Step 2 of 2 · Re-encrypt '{}'", form.entry_name),
                 MODAL_MIN_WIDTH,
             ),
@@ -864,10 +952,61 @@ pub fn render_update_entry_modal(
                     );
                     ui.add_space(SPACE_SM);
 
+                    field_label(ui, p, "Encrypted note");
+                    let current_patch = form.resolved_note_patch();
+                    ui.horizontal(|ui| {
+                        if filter_chip(ui, p, "Keep", matches!(current_patch, FieldPatch::Keep))
+                            .clicked()
+                        {
+                            form.note_patch = FieldPatch::Keep;
+                            form.replace_note = false;
+                        }
+                        ui.add_space(SPACE_XS);
+                        if filter_chip(
+                            ui,
+                            p,
+                            "Replace",
+                            matches!(current_patch, FieldPatch::Set(_)),
+                        )
+                        .clicked()
+                        {
+                            form.note_patch = FieldPatch::Set(form.note.clone());
+                            form.replace_note = true;
+                        }
+                        ui.add_space(SPACE_XS);
+                        if filter_chip(ui, p, "Clear", matches!(current_patch, FieldPatch::Clear))
+                            .clicked()
+                        {
+                            form.note_patch = FieldPatch::Clear;
+                            form.replace_note = false;
+                        }
+                    });
+                    if matches!(form.resolved_note_patch(), FieldPatch::Set(_)) {
+                        ui.add_space(SPACE_XS);
+                        let _ = sensitive_text_field(
+                            ui,
+                            p,
+                            Id::new("update_entry_note"),
+                            &mut form.note,
+                            &mut show_note,
+                            "Enter replacement encrypted note",
+                            false,
+                            form.field_errors.note.is_some(),
+                        );
+                        field_error(ui, p, form.field_errors.note.as_deref());
+                    } else if matches!(form.resolved_note_patch(), FieldPatch::Clear) {
+                        ui.label(
+                            RichText::new("Existing encrypted note will be cleared on save.")
+                                .font(font_body_sm())
+                                .color(p.on_surface_variant),
+                        );
+                    }
+                    ui.add_space(SPACE_SM);
+
                     let summary = format_update_delivery_summary(
                         form.receivers.len(),
                         form.replace_secret,
-                        form.replace_note,
+                        &form.resolved_note_patch(),
                     );
                     let mut receivers_changed = false;
                     disclosure_card(
@@ -913,27 +1052,7 @@ pub fn render_update_entry_modal(
                                 field_error(ui, p, form.field_errors.secret.as_deref());
                             }
 
-                            ui.add_space(SPACE_SM);
-                            ui.checkbox(
-                                &mut form.replace_note,
-                                RichText::new("Replace encrypted note")
-                                    .font(font_body_md())
-                                    .color(p.on_surface),
-                            );
-                            if form.replace_note {
-                                ui.add_space(SPACE_XS);
-                                let _ = sensitive_text_field(
-                                    ui,
-                                    p,
-                                    Id::new("update_entry_note"),
-                                    &mut form.note,
-                                    &mut show_note,
-                                    "Enter replacement encrypted note",
-                                    false,
-                                    form.field_errors.note.is_some(),
-                                );
-                                field_error(ui, p, form.field_errors.note.as_deref());
-                            }
+
                         },
                     );
                     if receivers_changed {
@@ -1368,4 +1487,34 @@ pub fn render_repin_modal(
             }
         }
     }
+}
+
+fn render_send_chips(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    form: &mut crate::state::AddEntryForm,
+    secret_idx: usize,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Send:")
+                .font(font_label_md())
+                .color(p.on_surface_variant),
+        );
+        let mut toggle_idx = None;
+        for (rx_idx, rx) in form.receivers.iter().enumerate() {
+            let label = if rx.target.trim().is_empty() {
+                format!("receiver-{}", rx_idx + 1)
+            } else {
+                rx.target.trim().to_owned()
+            };
+            let selected = form.is_secret_bound(rx_idx, secret_idx);
+            if filter_chip(ui, p, &label, selected).clicked() {
+                toggle_idx = Some(rx_idx);
+            }
+        }
+        if let Some(rx_idx) = toggle_idx {
+            form.toggle_secret_binding(rx_idx, secret_idx);
+        }
+    });
 }
