@@ -430,7 +430,8 @@ fn wait_for_pipe_or_sleep(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn deliver_payload_with_options<F: FnMut(DeliveryEvent) + Send>(
+/// Deliver pre-encoded payload bytes to `argv[0]` over `stdin` with explicit options.
+pub fn deliver_payload_with_options<F: FnMut(DeliveryEvent) + Send>(
     entry_name: &str,
     target: &str,
     argv: &[String],

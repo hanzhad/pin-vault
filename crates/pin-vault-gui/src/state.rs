@@ -66,6 +66,21 @@ pub trait SecretDeliverer {
         argv: &[String],
         secret: &SecretBytes,
     ) -> Result<(), CoreError>;
+
+    /// Deliver an already-encoded receiver payload directly without `SecretBytes` size limits.
+    fn deliver_payload(
+        &self,
+        entry_name: &str,
+        target: &str,
+        argv: &[String],
+        payload: Zeroizing<Vec<u8>>,
+        secret_count: usize,
+        payload_mode: pin_vault_core::meta::DeliveryPayloadMode,
+    ) -> Result<(), CoreError> {
+        let _ = (target, secret_count, payload_mode);
+        let secret = SecretBytes::from_zeroizing(payload)?;
+        self.deliver(entry_name, argv, &secret)
+    }
 }
 
 pub(super) fn secret_tags_for_entry(
@@ -83,11 +98,14 @@ pub(super) fn deliver_planned_target(
     deliverer: &dyn SecretDeliverer,
 ) -> Result<(), CoreError> {
     let payload = target.encode_payload(entry_name);
-    if payload.is_empty() {
-        return Ok(());
-    }
-    let secret = SecretBytes::from_zeroizing(payload)?;
-    deliverer.deliver(entry_name, &target.argv, &secret)
+    deliverer.deliver_payload(
+        entry_name,
+        &target.target,
+        &target.argv,
+        payload,
+        target.secret_keys.len(),
+        target.payload_mode,
+    )
 }
 
 /// Production secret deliverer backed by `pin_vault_core::delivery::deliver_secret`.
@@ -102,6 +120,27 @@ impl SecretDeliverer for CoreSecretDeliverer {
         secret: &SecretBytes,
     ) -> Result<(), CoreError> {
         deliver_secret(entry_name, argv, secret)
+    }
+
+    fn deliver_payload(
+        &self,
+        entry_name: &str,
+        target: &str,
+        argv: &[String],
+        payload: Zeroizing<Vec<u8>>,
+        secret_count: usize,
+        payload_mode: pin_vault_core::meta::DeliveryPayloadMode,
+    ) -> Result<(), CoreError> {
+        pin_vault_core::delivery::deliver_payload_with_options(
+            entry_name,
+            target,
+            argv,
+            payload,
+            secret_count,
+            payload_mode,
+            pin_vault_core::delivery::DeliveryOptions::cli(),
+            &mut |_| {},
+        )
     }
 }
 
