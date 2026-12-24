@@ -970,7 +970,8 @@ pub fn render_update_entry_modal(
                         )
                         .clicked()
                         {
-                                form.replace_note = true;
+                            form.note_patch = FieldPatch::Set(form.note.clone());
+                            form.replace_note = true;
                         }
                         ui.add_space(SPACE_XS);
                         if filter_chip(ui, p, "Clear", matches!(current_patch, FieldPatch::Clear))
@@ -992,7 +993,6 @@ pub fn render_update_entry_modal(
                             false,
                             form.field_errors.note.is_some(),
                         );
-                        form.note_patch = FieldPatch::Set(form.note.clone());
                         field_error(ui, p, form.field_errors.note.as_deref());
                     } else if matches!(form.resolved_note_patch(), FieldPatch::Clear) {
                         ui.label(

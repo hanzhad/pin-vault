@@ -522,3 +522,73 @@ fn escape_steps_back_from_pin_and_closes_from_form() {
         "expected Esc on Form step to close dialog"
     );
 }
+
+#[test]
+fn update_modal_clear_then_replace_chip_switches_note_patch_to_set() {
+    use pin_vault_gui::state::FieldPatch;
+    let ctx = Context::default();
+    let mut state = make_test_state(true);
+    state.active_dialog = ActiveDialog::UpdateEntry(UpdateEntryForm::from_entry(&sample_entry()));
+    let mut focus_armed = false;
+
+    let _ = run_modal_frame(&ctx, Vec2::new(960.0, 620.0), ThemePreference::Light, &mut state, &mut focus_armed);
+    let click_label = |state: &mut VaultUiState, label: &str| {
+        let mut focus = false;
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 620.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                let palette = apply_kit_theme(ctx, ThemePreference::Light);
+                render_entry_modals(ctx, state, &palette, &NoopOuterLayer, &mut focus);
+            },
+        );
+        let mut pos = None;
+        fn find(shape: &egui::Shape, label: &str, out: &mut Option<Pos2>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.job.text.trim() == label => {
+                    *out = Some(t.visual_bounding_rect().center());
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|c| find(c, label, out)),
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            find(&cs.shape, label, &mut pos);
+        }
+        let target = pos.unwrap_or_else(|| panic!("chip {label:?} not found"));
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 620.0))),
+                events: vec![
+                    Event::PointerMoved(target),
+                    Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                    Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                let palette = apply_kit_theme(ctx, ThemePreference::Light);
+                render_entry_modals(ctx, state, &palette, &NoopOuterLayer, &mut focus);
+            },
+        );
+    };
+
+    click_label(&mut state, "Clear");
+    if let ActiveDialog::UpdateEntry(ref form) = state.active_dialog {
+        assert!(matches!(form.resolved_note_patch(), FieldPatch::Clear));
+    } else {
+        panic!("expected UpdateEntry");
+    }
+
+    click_label(&mut state, "Replace");
+    if let ActiveDialog::UpdateEntry(ref form) = state.active_dialog {
+        assert!(matches!(form.resolved_note_patch(), FieldPatch::Set(_)));
+        assert!(form.replace_note);
+    } else {
+        panic!("expected UpdateEntry");
+    }
+    let after = run_modal_frame(&ctx, Vec2::new(960.0, 620.0), ThemePreference::Light, &mut state, &mut focus_armed);
+    assert!(after.contains_text("Enter replacement encrypted note"));
+}
