@@ -273,6 +273,7 @@ fn sample_viewed_secret(now: Instant, revealed: bool) -> ViewedSecretState {
         format: EntryFormat::PinVault4,
         secret_utf8: Some(Zeroizing::new("ghp_test_token_1234".to_owned())),
         secret_len: 19,
+        secrets: Vec::new(),
         note: Zeroizing::new("Rotate every 90 days.".to_owned()),
         receiver_count: 1,
         receiver_command: Zeroizing::new("gh auth login --with-token".to_owned()),

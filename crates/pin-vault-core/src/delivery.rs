@@ -88,6 +88,22 @@ pub struct PlannedTarget {
     secrets: Vec<(String, Zeroizing<Vec<u8>>)>,
 }
 
+impl PlannedTarget {
+    /// Encode the bound secret payload using the resolved delivery payload mode.
+    pub fn encode_payload(&self, entry: &str) -> Zeroizing<Vec<u8>> {
+        match self.payload_mode {
+            DeliveryPayloadMode::JsonBundleV1 => {
+                encode_json_bundle_v1(entry, &self.target, &self.secrets)
+            }
+            DeliveryPayloadMode::Raw | DeliveryPayloadMode::Auto => self
+                .secrets
+                .first()
+                .map(|(_, b)| Zeroizing::new(b.to_vec()))
+                .unwrap_or_else(|| Zeroizing::new(Vec::new())),
+        }
+    }
+}
+
 impl fmt::Debug for PlannedTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PlannedTarget")
@@ -414,7 +430,8 @@ fn wait_for_pipe_or_sleep(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn deliver_payload_with_options<F: FnMut(DeliveryEvent) + Send>(
+/// Deliver pre-encoded payload bytes to `argv[0]` over `stdin` with explicit options.
+pub fn deliver_payload_with_options<F: FnMut(DeliveryEvent) + Send>(
     entry_name: &str,
     target: &str,
     argv: &[String],
@@ -525,10 +542,7 @@ pub fn deliver_plan<F: FnMut(DeliveryEvent) + Send>(
     on_event: &mut F,
 ) -> Vec<ReceiverDeliveryResult> {
     plan.targets.iter().map(|target| {
-        let payload = match target.payload_mode {
-            DeliveryPayloadMode::JsonBundleV1 => encode_json_bundle_v1(&plan.entry, &target.target, &target.secrets),
-            DeliveryPayloadMode::Raw | DeliveryPayloadMode::Auto => target.secrets.first().map(|(_, b)| Zeroizing::new(b.to_vec())).unwrap_or_else(|| Zeroizing::new(Vec::new())),
-        };
+        let payload = target.encode_payload(&plan.entry);
         let result = deliver_payload_with_options(&plan.entry, &target.target, &target.argv, payload, target.secret_keys.len(), target.payload_mode, options, on_event);
         ReceiverDeliveryResult { target: target.target.clone(), result }
     }).collect()

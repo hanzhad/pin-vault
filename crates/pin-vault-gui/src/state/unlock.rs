@@ -1,13 +1,13 @@
 use pin_vault_core::meta::validate_tag;
-use pin_vault_core::{decrypt_entry, CoreError, OuterLayer, PinBuffer};
+use pin_vault_core::storage::decrypt_entry_record;
+use pin_vault_core::{CoreError, OuterLayer, PinBuffer};
 use zeroize::Zeroizing;
 
 use crate::errors::friendly_error_message;
 
 use super::{
-    ActiveDialog, CoreErrorExt, DialogWorkerKind, LogonDeliveryStatus, SecretDeliverer,
-    StatusBanner,
-    VaultUiState,
+    deliver_planned_target, secret_tags_for_entry, ActiveDialog, CoreErrorExt, DialogWorkerKind,
+    LogonDeliveryStatus, SecretDeliverer, StatusBanner, VaultUiState,
 };
 
 /// Outcome for one entry during an unlock batch.
@@ -315,7 +315,7 @@ impl VaultUiState {
         let mut any_decrypted = false;
 
         for name in target_names {
-            match decrypt_entry(&self.vault_dir, name, pin, outer) {
+            match decrypt_entry_record(&self.vault_dir, name, pin, outer) {
                 Ok(rec) => {
                     any_decrypted = true;
                     let entry_tags = self
@@ -324,19 +324,35 @@ impl VaultUiState {
                         .find(|e| e.name == *name)
                         .map(|e| e.tags.as_slice())
                         .unwrap_or(&[]);
-                    let selected = pin_vault_core::delivery::filter_receivers(
-                        &rec.receivers,
+                    let secret_tags = secret_tags_for_entry(&self.vault_dir, name);
+                    let filter = pin_vault_core::delivery::DeliveryFilter {
+                        targets: targets.to_vec(),
+                        tags: tags.to_vec(),
+                        secrets: Vec::new(),
+                    };
+                    let plan = match pin_vault_core::delivery::plan_entry_delivery(
+                        name,
                         entry_tags,
-                        targets,
-                        tags,
-                    );
-                    if selected.is_empty() {
+                        &secret_tags,
+                        &rec,
+                        &filter,
+                    ) {
+                        Ok(plan) => plan,
+                        Err(err) => {
+                            results.push(EntryUnlockStatus {
+                                name: name.clone(),
+                                outcome: EntryUnlockOutcome::Failed(friendly_error_message(&err)),
+                            });
+                            continue;
+                        }
+                    };
+                    if plan.targets.is_empty() {
                         results.push(EntryUnlockStatus {
                             name: name.clone(),
                             outcome: EntryUnlockOutcome::SkippedNoReceiver,
                         });
-                    } else if selected.len() == 1 {
-                        match deliverer.deliver(name, &selected[0].argv, &rec.secret) {
+                    } else if plan.targets.len() == 1 {
+                        match deliver_planned_target(name, &plan.targets[0], deliverer) {
                             Ok(()) => results.push(EntryUnlockStatus {
                                 name: name.clone(),
                                 outcome: EntryUnlockOutcome::Delivered,
@@ -347,13 +363,13 @@ impl VaultUiState {
                             }),
                         }
                     } else {
-                        for recv in selected {
-                            let label = if recv.target.is_empty() {
+                        for target in &plan.targets {
+                            let label = if target.target.is_empty() {
                                 name.clone()
                             } else {
-                                format!("{name} ({})", recv.target)
+                                format!("{name} ({})", target.target)
                             };
-                            match deliverer.deliver(name, &recv.argv, &rec.secret) {
+                            match deliver_planned_target(name, target, deliverer) {
                                 Ok(()) => results.push(EntryUnlockStatus {
                                     name: label,
                                     outcome: EntryUnlockOutcome::Delivered,

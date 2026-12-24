@@ -79,6 +79,7 @@ fn sample_viewed_secret(now: Instant, secret_utf8: Option<&str>) -> ViewedSecret
         format: EntryFormat::PinVault4,
         secret_utf8: secret_utf8.map(|s| Zeroizing::new(s.to_string())),
         secret_len,
+        secrets: Vec::new(),
         note: Zeroizing::new("rotation note".to_string()),
         receiver_count: 2,
         receiver_command: Zeroizing::new("/usr/bin/cat --flag".to_string()),

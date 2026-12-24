@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
@@ -5,15 +6,15 @@ use std::thread::{self, JoinHandle};
 
 use eframe::egui;
 use pin_vault_core::delivery::{
-    deliver_to_receivers_with_options, filter_receivers, DeliveryEvent, DeliveryOptions,
+    deliver_plan, plan_entry_delivery, DeliveryEvent, DeliveryFilter, DeliveryOptions,
     DeliveryOutputChunk, OutputStream, ReceiverDeliveryResult,
 };
 use pin_vault_core::meta::{EntryMetadata, MetaStore};
 use pin_vault_core::storage::{
-    decrypt_entry, decrypt_entry_record, encrypt_and_store_entry_receivers,
+    decrypt_entry_record, encrypt_and_store_entry_receivers,
     encrypt_and_store_record, remove_entry, repin_all, verify_pin_any,
 };
-use pin_vault_core::{CoreError, DecryptedRecord, OuterLayer, PinBuffer, ReceiverSpec, SecretBytes};
+use pin_vault_core::{CoreError, OuterLayer, PinBuffer, ReceiverSpec, SecretBytes};
 use zeroize::Zeroizing;
 
 use crate::output_model::OutputLine;
@@ -119,7 +120,7 @@ impl UnlockBatchResult {
 #[derive(Debug)]
 pub enum WorkerResult {
     Unlock(Result<UnlockBatchResult, CoreError>),
-    Reveal(Result<DecryptedRecord, CoreError>),
+    Reveal(Result<pin_vault_core::model::DecryptedRecord, CoreError>),
     Save(Result<(), CoreError>),
     Delete(Result<(), CoreError>),
     Repin(Result<usize, CoreError>),
@@ -255,7 +256,7 @@ pub fn spawn_unlock_entries(
                 total,
                 message: format!("Decrypting {name}..."),
             });
-            let record = match decrypt_entry(&req.vault_dir, name, &req.pin, outer.as_ref()) {
+            let record = match decrypt_entry_record(&req.vault_dir, name, &req.pin, outer.as_ref()) {
                 Ok(rec) => {
                     any_decrypted = true;
                     rec
@@ -276,18 +277,35 @@ pub fn spawn_unlock_entries(
                 }
             };
 
-            let entry_tags = meta_entries
-                .iter()
-                .find(|e| &e.name == name)
-                .map(|e| e.tags.as_slice())
-                .unwrap_or(&[]);
-            let selected: Vec<ReceiverSpec> =
-                filter_receivers(&record.receivers, entry_tags, &req.targets, &req.tags)
-                    .into_iter()
-                    .cloned()
-                    .collect();
+            let meta_entry = meta_entries.iter().find(|e| &e.name == name);
+            let entry_tags = meta_entry.map(|e| e.tags.as_slice()).unwrap_or(&[]);
+            let secret_tags_by_key: BTreeMap<String, Vec<String>> =
+                MetaStore::read_entry_meta(&req.vault_dir, name)
+                    .map(|m| {
+                        m.secrets
+                            .into_iter()
+                            .map(|s| (s.key, s.tags))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            let filter = DeliveryFilter {
+                targets: req.targets.clone(),
+                tags: req.tags.clone(),
+                secrets: Vec::new(),
+            };
+            let plan = match plan_entry_delivery(name, entry_tags, &secret_tags_by_key, &record, &filter) {
+                Ok(plan) => plan,
+                Err(err) => {
+                    outcomes.push(UnlockEntryOutcome {
+                        entry: name.clone(),
+                        status: UnlockEntryStatus::Failed(err.to_string()),
+                        receivers: Vec::new(),
+                    });
+                    continue;
+                }
+            };
 
-            if selected.is_empty() {
+            if plan.targets.is_empty() {
                 outcomes.push(UnlockEntryOutcome {
                     entry: name.clone(),
                     status: UnlockEntryStatus::Skipped,
@@ -297,9 +315,7 @@ pub fn spawn_unlock_entries(
             }
 
             let mut on_event = |ev: DeliveryEvent| emit(tx, ctx, WorkerUpdate::Delivery(ev));
-            let results = deliver_to_receivers_with_options(
-                name, &selected, &record.secret, req.options, &mut on_event,
-            );
+            let results = deliver_plan(&plan, req.options, &mut on_event);
             let status = match results.iter().find_map(|r| r.result.as_ref().err()) {
                 Some(err) => UnlockEntryStatus::Failed(err.to_string()),
                 None => UnlockEntryStatus::Delivered,
@@ -320,7 +336,7 @@ pub fn spawn_reveal_entry(
 ) -> WorkerHandle {
     spawn_job(ctx, move |tx, ctx| {
         emit(tx, ctx, WorkerUpdate::Progress { completed: 0, total: 1, message: format!("Decrypting {name}...") });
-        WorkerResult::Reveal(decrypt_entry(&vault_dir, &name, &pin, outer.as_ref()))
+        WorkerResult::Reveal(decrypt_entry_record(&vault_dir, &name, &pin, outer.as_ref()))
     })
 }
 

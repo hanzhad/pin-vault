@@ -356,7 +356,7 @@ impl VaultUiState {
             }
             (Some(DialogWorkerKind::Reveal { name }), Some(WorkerResult::Reveal(Ok(rec)))) => {
                 self.clear_viewed_secret();
-                self.viewed_secret = Some(ViewedSecretState::from_record(name.clone(), rec, now));
+                self.viewed_secret = Some(ViewedSecretState::from_v3_record(name.clone(), rec, now));
                 self.close_dialog();
                 self.status_banner = Some(StatusBanner::info(format!("Decrypted '{name}' (masked). Auto-clears in 30 seconds.")));
             }

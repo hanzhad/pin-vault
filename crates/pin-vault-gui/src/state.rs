@@ -13,9 +13,9 @@ use pin_vault_core::meta::{
     validate_description, validate_kind, validate_non_empty_label, validate_tag,
     EntryMetadata, MetaStore, SecretMetadata, VaultEntryInfo, ATTR_LOGIN, ATTR_SERVICE,
 };
-use pin_vault_core::storage::encrypt_and_store_record;
+use pin_vault_core::storage::{decrypt_entry_record, encrypt_and_store_record};
 use pin_vault_core::{
-    decrypt_entry, encrypt_and_store_entry_receivers, remove_entry, repin_all, resolve_vault_dir,
+    encrypt_and_store_entry_receivers, remove_entry, repin_all, resolve_vault_dir,
     validate_entry_name, validate_receivers, verify_pin_any, CoreError, ExitCode,
     OuterLayer, PinBuffer, ReceiverSpec, SecretBytes,
 };
@@ -66,6 +66,46 @@ pub trait SecretDeliverer {
         argv: &[String],
         secret: &SecretBytes,
     ) -> Result<(), CoreError>;
+
+    /// Deliver an already-encoded receiver payload directly without `SecretBytes` size limits.
+    fn deliver_payload(
+        &self,
+        entry_name: &str,
+        target: &str,
+        argv: &[String],
+        payload: Zeroizing<Vec<u8>>,
+        secret_count: usize,
+        payload_mode: pin_vault_core::meta::DeliveryPayloadMode,
+    ) -> Result<(), CoreError> {
+        let _ = (target, secret_count, payload_mode);
+        let secret = SecretBytes::from_zeroizing(payload)?;
+        self.deliver(entry_name, argv, &secret)
+    }
+}
+
+pub(super) fn secret_tags_for_entry(
+    vault_dir: &Path,
+    name: &str,
+) -> BTreeMap<String, Vec<String>> {
+    MetaStore::read_entry_meta(vault_dir, name)
+        .map(|m| m.secrets.into_iter().map(|s| (s.key, s.tags)).collect())
+        .unwrap_or_default()
+}
+
+pub(super) fn deliver_planned_target(
+    entry_name: &str,
+    target: &pin_vault_core::delivery::PlannedTarget,
+    deliverer: &dyn SecretDeliverer,
+) -> Result<(), CoreError> {
+    let payload = target.encode_payload(entry_name);
+    deliverer.deliver_payload(
+        entry_name,
+        &target.target,
+        &target.argv,
+        payload,
+        target.secret_keys.len(),
+        target.payload_mode,
+    )
 }
 
 /// Production secret deliverer backed by `pin_vault_core::delivery::deliver_secret`.
@@ -80,6 +120,27 @@ impl SecretDeliverer for CoreSecretDeliverer {
         secret: &SecretBytes,
     ) -> Result<(), CoreError> {
         deliver_secret(entry_name, argv, secret)
+    }
+
+    fn deliver_payload(
+        &self,
+        entry_name: &str,
+        target: &str,
+        argv: &[String],
+        payload: Zeroizing<Vec<u8>>,
+        secret_count: usize,
+        payload_mode: pin_vault_core::meta::DeliveryPayloadMode,
+    ) -> Result<(), CoreError> {
+        pin_vault_core::delivery::deliver_payload_with_options(
+            entry_name,
+            target,
+            argv,
+            payload,
+            secret_count,
+            payload_mode,
+            pin_vault_core::delivery::DeliveryOptions::cli(),
+            &mut |_| {},
+        )
     }
 }
 
@@ -1016,14 +1077,14 @@ impl VaultUiState {
         let pin = PinBuffer::from_string((*pin_text).clone());
         drop(pin_text);
 
-        let rec_res = decrypt_entry(&self.vault_dir, &entry_name, &pin, outer);
+        let rec_res = decrypt_entry_record(&self.vault_dir, &entry_name, &pin, outer);
         drop(pin);
 
         self.dialog_pin_revealed = false;
         match rec_res {
             Ok(rec) => {
                 self.clear_viewed_secret();
-                self.viewed_secret = Some(ViewedSecretState::from_record(
+                self.viewed_secret = Some(ViewedSecretState::from_v3_record(
                     entry_name.clone(),
                     rec,
                     now,
@@ -1890,17 +1951,39 @@ impl LogonState {
         let mut failures: Vec<String> = Vec::new();
 
         for entry in &self.entries {
-            match decrypt_entry(vault_dir, &entry.name, &pin, outer) {
+            match decrypt_entry_record(vault_dir, &entry.name, &pin, outer) {
                 Ok(rec) => {
                     any_decrypted = true;
-                    for recv in &rec.receivers {
-                        if let Err(err) = deliverer.deliver(&entry.name, &recv.argv, &rec.secret) {
-                            let label = if recv.target.is_empty() {
-                                entry.name.clone()
-                            } else {
-                                format!("{} [{}]", entry.name, recv.target)
-                            };
-                            failures.push(format!("{label}: {}", friendly_error_message(&err)));
+                    let secret_tags = secret_tags_for_entry(vault_dir, &entry.name);
+                    let filter = pin_vault_core::delivery::DeliveryFilter::default();
+                    match pin_vault_core::delivery::plan_entry_delivery(
+                        &entry.name,
+                        &entry.tags,
+                        &secret_tags,
+                        &rec,
+                        &filter,
+                    ) {
+                        Ok(plan) => {
+                            for target in &plan.targets {
+                                if let Err(err) =
+                                    deliver_planned_target(&entry.name, target, deliverer)
+                                {
+                                    let label = if target.target.is_empty() {
+                                        entry.name.clone()
+                                    } else {
+                                        format!("{} [{}]", entry.name, target.target)
+                                    };
+                                    failures
+                                        .push(format!("{label}: {}", friendly_error_message(&err)));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            failures.push(format!(
+                                "{}: {}",
+                                entry.name,
+                                friendly_error_message(&err)
+                            ));
                         }
                     }
                 }
@@ -2467,7 +2550,7 @@ mod tests {
         }
         state.submit_repin(&XorMockOuter).unwrap();
 
-        let verified = decrypt_entry(
+        let verified = pin_vault_core::decrypt_entry(
             &dir,
             "first",
             &PinBuffer::from_string("new-pin-5678".into()),

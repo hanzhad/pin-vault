@@ -238,6 +238,29 @@ fn render_viewed_secret_card(
         .iter()
         .map(|r| (r.target.clone(), r.tags.clone(), r.command.as_str().to_owned()))
         .collect();
+    let multi_secrets: Vec<(String, String, bool, String)> = if view.secrets.len() > 1 {
+        view.secrets
+            .iter()
+            .map(|item| {
+                let display = if revealed {
+                    item.secret_utf8
+                        .as_ref()
+                        .map(|s| s.as_str().to_owned())
+                        .unwrap_or_else(|| format!("<binary secret: {} bytes>", item.secret_len))
+                } else {
+                    format!("•••••••••••• ({} bytes)", item.secret_len)
+                };
+                (
+                    item.key.clone(),
+                    display,
+                    item.secret_utf8.is_some(),
+                    item.note.as_str().to_owned(),
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let display_secret = if revealed {
         view.secret_utf8
             .as_ref()
@@ -251,6 +274,7 @@ fn render_viewed_secret_card(
     let mut clear_now = false;
     let mut toggle_reveal = false;
     let mut copy_secret = false;
+    let mut copy_secret_key: Option<String> = None;
 
     surface_panel(
         ui,
@@ -295,17 +319,61 @@ fn render_viewed_secret_card(
                     enabled: true,
                 }
             };
-            let copy_action = ValueBoxAction {
-                icon: Icon::Copy,
-                label: "Copy secret",
-                enabled: can_copy,
-            };
-            let actions = [reveal_action, copy_action];
-            if let Some(clicked_idx) = value_box(ui, p, &display_secret, true, &actions) {
-                match clicked_idx {
-                    0 => toggle_reveal = true,
-                    1 => copy_secret = true,
-                    _ => {}
+            if multi_secrets.is_empty() {
+                let copy_action = ValueBoxAction {
+                    icon: Icon::Copy,
+                    label: "Copy secret",
+                    enabled: can_copy,
+                };
+                let actions = [reveal_action, copy_action];
+                if let Some(clicked_idx) = value_box(ui, p, &display_secret, true, &actions) {
+                    match clicked_idx {
+                        0 => toggle_reveal = true,
+                        1 => copy_secret = true,
+                        _ => {}
+                    }
+                }
+            } else {
+                for (key, display, item_can_copy, item_note) in &multi_secrets {
+                    ui.label(
+                        RichText::new(key)
+                            .font(font_label_md())
+                            .color(p.on_surface_variant),
+                    );
+                    let item_copy_action = ValueBoxAction {
+                        icon: Icon::Copy,
+                        label: "Copy secret",
+                        enabled: *item_can_copy,
+                    };
+                    let actions = [reveal_action, item_copy_action];
+                    if let Some(clicked_idx) = value_box(ui, p, display, true, &actions) {
+                        match clicked_idx {
+                            0 => toggle_reveal = true,
+                            1 => copy_secret_key = Some(key.clone()),
+                            _ => {}
+                        }
+                    }
+                    if !*item_can_copy {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Binary secret cannot be copied.")
+                                    .font(font_body_sm())
+                                    .color(p.warning),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    if !item_note.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(item_note)
+                                    .font(font_body_sm())
+                                    .color(p.on_surface_variant),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    ui.add_space(SPACE_XS);
                 }
             }
 
@@ -319,7 +387,7 @@ fn render_viewed_secret_card(
                 );
             }
 
-            if !can_copy {
+            if multi_secrets.is_empty() && !can_copy {
                 ui.add_space(SPACE_XS);
                 ui.add(
                     egui::Label::new(
@@ -407,7 +475,11 @@ fn render_viewed_secret_card(
         if toggle_reveal {
             state.toggle_reveal_secret(now);
         }
-        if copy_secret {
+        if let Some(key) = copy_secret_key {
+            if let Some(text) = state.copy_viewed_secret_key(&key, now) {
+                ctx.copy_text(text);
+            }
+        } else if copy_secret {
             if let Some(text) = state.copy_viewed_secret(now) {
                 ctx.copy_text(text);
             }
