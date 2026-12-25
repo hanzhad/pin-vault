@@ -992,3 +992,146 @@ fn add_entry_expanding_disclosure_transition_frame_stays_in_viewport_bounds() {
         }
     }
 }
+
+#[test]
+fn update_entry_form_renders_wider_editor_sheet_and_two_column_fields() {
+    use pin_vault_gui::kit::tokens::EDITOR_SHEET_MAX_WIDTH;
+
+    // Wide 1280x800: sheet is wider than 640.0 (<= EDITOR_SHEET_MAX_WIDTH + 2.0)
+    // and Description + Tags render side by side on the same top Y row.
+    {
+        let ctx = Context::default();
+        let size = Vec2::new(1280.0, 800.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let palette = apply_kit_theme(&ctx, ThemePreference::Light);
+        let mut state = make_test_state(true);
+        state.active_dialog =
+            ActiveDialog::UpdateEntry(UpdateEntryForm::from_entry(&sample_entry()));
+        let mut focus_armed = false;
+
+        let mut out = egui::FullOutput::default();
+        for _ in 0..3 {
+            out = run_raw_modal_frame(
+                &ctx,
+                size,
+                ThemePreference::Light,
+                &mut state,
+                &mut focus_armed,
+                vec![],
+            );
+        }
+
+        assert_no_clipped_shapes(&out.shapes, screen, 2.0);
+        let sheet_rect = find_modal_sheet_rect(&out.shapes, &palette);
+        assert!(
+            sheet_rect.width() > 640.0 && sheet_rect.width() <= EDITOR_SHEET_MAX_WIDTH + 2.0,
+            "1280x800 Edit Form sheet width {:.1} must be in (640.0, {:.1}]",
+            sheet_rect.width(),
+            EDITOR_SHEET_MAX_WIDTH + 2.0
+        );
+
+        let mut desc_rect = None;
+        let mut tags_rect = None;
+        walk_shapes(&out.shapes, &mut |_clip, shape| {
+            if let Shape::Text(t) = shape {
+                match t.galley.text().trim() {
+                    "Description (optional)" => desc_rect = Some(t.visual_bounding_rect()),
+                    "Tags (optional)" => tags_rect = Some(t.visual_bounding_rect()),
+                    _ => {}
+                }
+            }
+        });
+        let desc = desc_rect.expect("Description (optional) label must be rendered");
+        let tags = tags_rect.expect("Tags (optional) label must be rendered");
+        assert!(
+            (desc.min.y - tags.min.y).abs() <= 2.0,
+            "Description ({desc:?}) and Tags ({tags:?}) must sit on the same top Y row at 1280x800"
+        );
+        assert!(
+            tags.min.x > desc.max.x,
+            "Tags ({tags:?}) must sit to the right of Description ({desc:?}) at 1280x800"
+        );
+    }
+
+    // Compact 720x540: sheet fits inside viewport with zero clipping.
+    {
+        let ctx = Context::default();
+        let size = Vec2::new(720.0, 540.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let palette = apply_kit_theme(&ctx, ThemePreference::Light);
+        let mut state = make_test_state(true);
+        state.active_dialog =
+            ActiveDialog::UpdateEntry(UpdateEntryForm::from_entry(&sample_entry()));
+        let mut focus_armed = false;
+
+        let mut out = egui::FullOutput::default();
+        for _ in 0..3 {
+            out = run_raw_modal_frame(
+                &ctx,
+                size,
+                ThemePreference::Light,
+                &mut state,
+                &mut focus_armed,
+                vec![],
+            );
+        }
+
+        assert_no_clipped_shapes(&out.shapes, screen, 2.0);
+        let sheet_rect = find_modal_sheet_rect(&out.shapes, &palette);
+        assert!(
+            sheet_rect.min.x >= screen.min.x - 2.0
+                && sheet_rect.max.x <= screen.max.x + 2.0
+                && sheet_rect.min.y >= screen.min.y - 2.0
+                && sheet_rect.max.y <= screen.max.y + 2.0,
+            "720x540 Edit Form sheet {sheet_rect:?} overflows screen {screen:?}"
+        );
+    }
+}
+
+#[test]
+fn add_entry_note_tags_renders_description_and_tags_side_by_side_on_wide() {
+    let ctx = Context::default();
+    let size = Vec2::new(1280.0, 800.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let mut state = make_test_state(false);
+    let mut form = AddEntryForm::new();
+    form.org_section_open = true;
+    state.active_dialog = ActiveDialog::AddEntry(form);
+    let mut focus_armed = false;
+
+    let mut out = egui::FullOutput::default();
+    for _ in 0..3 {
+        out = run_raw_modal_frame(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut focus_armed,
+            vec![],
+        );
+    }
+
+    assert_no_clipped_shapes(&out.shapes, screen, 2.0);
+
+    let mut desc_rect = None;
+    let mut tags_rect = None;
+    walk_shapes(&out.shapes, &mut |_clip, shape| {
+        if let Shape::Text(t) = shape {
+            match t.galley.text().trim() {
+                "Description (optional)" => desc_rect = Some(t.visual_bounding_rect()),
+                "Tags (optional)" => tags_rect = Some(t.visual_bounding_rect()),
+                _ => {}
+            }
+        }
+    });
+    let desc = desc_rect.expect("Description (optional) label must be rendered");
+    let tags = tags_rect.expect("Tags (optional) label must be rendered");
+    assert!(
+        (desc.min.y - tags.min.y).abs() <= 2.0,
+        "AddEntry Description ({desc:?}) and Tags ({tags:?}) must sit on the same top Y row at 1280x800"
+    );
+    assert!(
+        tags.min.x > desc.max.x,
+        "AddEntry Tags ({tags:?}) must sit to the right of Description ({desc:?}) at 1280x800"
+    );
+}

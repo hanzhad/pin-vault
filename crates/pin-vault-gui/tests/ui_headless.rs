@@ -772,12 +772,8 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
 
     let (_, out0) = run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 initial", false, 0);
 
-    // Expand "Edit & more" and click rendered "Unlock & deliver" even though .meta falsely says receiver_present=false.
-    let edit_more_btn = find_ui_center(&ctx, &out0, "Edit & more");
-    let _ = click_manager(&ctx, &mut app, 960.0, 620.0, edit_more_btn, t0);
-    let (_, expanded_out) =
-        run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 edit-more open", false, 0);
-    let unlock_btn = find_ui_center(&ctx, &expanded_out, "Unlock & deliver");
+    // Click top-header "Unlock" directly even though .meta falsely says receiver_present=false.
+    let unlock_btn = find_ui_center(&ctx, &out0, "Unlock");
     let _ = click_manager(&ctx, &mut app, 960.0, 620.0, unlock_btn, t0);
     assert!(matches!(
         app.state.active_dialog,
@@ -804,6 +800,16 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
     assert_eq!(delivered[0].2, b"super-secret-token-42");
 
     // View Secret flow: click inline Reveal value -> enter PIN -> masked -> reveal -> copy -> 30s tick auto-clear -> clipboard wipe.
+    let _ = run_manager_settled(
+        &ctx,
+        &mut app,
+        700.0,
+        440.0,
+        t0,
+        "s3 unlock report warm",
+        false,
+        1,
+    );
     let (_, rep_with_report_out) = run_manager_settled(
         &ctx,
         &mut app,

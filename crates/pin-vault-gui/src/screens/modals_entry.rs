@@ -1,6 +1,6 @@
 //! Zone B: Option C Entry CRUD and Vault PIN floating sheets.
 
-use eframe::egui::{self, Align, Id, Key, Layout, Margin, RichText};
+use eframe::egui::{self, Align, Id, Key, Layout, Margin, RichText, Vec2};
 use pin_vault_core::OuterLayer;
 
 use crate::kit::icons::Icon;
@@ -12,8 +12,8 @@ use crate::kit::primitives::{
     BadgeTone,
 };
 use crate::kit::tokens::{
-    font_body_md, font_body_sm, font_label_md, font_title_sm, Palette, RADIUS_DEFAULT,
-    SHEET_MAX_WIDTH, SPACE_COMPACT, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
+    font_body_md, font_body_sm, font_label_md, font_title_sm, Palette, EDITOR_SHEET_MAX_WIDTH,
+    RADIUS_DEFAULT, SHEET_MAX_WIDTH, SPACE_COMPACT, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
 };
 use crate::state::{
     tokenize_receiver_preview, ActiveDialog, AddEntryMode, DialogStep, FieldPatch, ReceiverDraft,
@@ -63,6 +63,67 @@ fn field_label(ui: &mut egui::Ui, p: &Palette, text: &str) {
             .font(font_label_md())
             .color(p.on_surface_variant),
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_description_and_tags(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    desc_id: Id,
+    description: &mut String,
+    desc_placeholder: &str,
+    desc_err: Option<&str>,
+    tags_id: Id,
+    tags_csv: &mut String,
+    tags_placeholder: &str,
+    tags_err: Option<&str>,
+    focus_description: Option<&mut bool>,
+    spacing_after: f32,
+) {
+    let avail = ui.available_width();
+    if avail >= 560.0 {
+        let gap = SPACE_MD;
+        let col_w = ((avail - gap) * 0.5).max(160.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_min_width(col_w);
+                ui.set_max_width(col_w);
+                field_label(ui, p, "Description (optional)");
+                let resp = text_field(ui, p, desc_id, description, desc_placeholder, false, desc_err.is_some());
+                if let Some(armed) = focus_description {
+                    if *armed {
+                        resp.request_focus();
+                        *armed = false;
+                    }
+                }
+                field_error(ui, p, desc_err);
+            });
+            ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_min_width(col_w);
+                ui.set_max_width(col_w);
+                field_label(ui, p, "Tags (optional)");
+                let _ = text_field(ui, p, tags_id, tags_csv, tags_placeholder, false, tags_err.is_some());
+                field_error(ui, p, tags_err);
+            });
+        });
+        ui.add_space(spacing_after);
+    } else {
+        field_label(ui, p, "Description (optional)");
+        let resp = text_field(ui, p, desc_id, description, desc_placeholder, false, desc_err.is_some());
+        if let Some(armed) = focus_description {
+            if *armed {
+                resp.request_focus();
+                *armed = false;
+            }
+        }
+        field_error(ui, p, desc_err);
+        ui.add_space(spacing_after);
+        field_label(ui, p, "Tags (optional)");
+        let _ = text_field(ui, p, tags_id, tags_csv, tags_placeholder, false, tags_err.is_some());
+        field_error(ui, p, tags_err);
+        ui.add_space(spacing_after);
+    }
 }
 
 fn render_busy_progress(ui: &mut egui::Ui, p: &Palette, message: &str) {
@@ -212,35 +273,90 @@ fn render_multi_receiver_editor(
                     });
                     ui.add_space(SPACE_XS);
 
-                    field_label(ui, p, "App label");
-                    if text_field(
-                        ui,
-                        p,
-                        Id::new((id_prefix, "recv_target", idx)),
-                        &mut draft.target,
-                        "e.g. gh-cli, wsl",
-                        false,
-                        false,
-                    )
-                    .changed()
-                    {
-                        *changed = true;
-                    }
-                    ui.add_space(SPACE_XS);
+                    let card_avail = ui.available_width();
+                    if card_avail >= 560.0 {
+                        let gap = SPACE_SM;
+                        let inner_w = (card_avail - gap).max(200.0);
+                        let label_w = (inner_w * 0.30).max(120.0);
+                        let cmd_w = (inner_w - label_w).max(160.0);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(label_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_min_width(label_w);
+                                    ui.set_max_width(label_w);
+                                    field_label(ui, p, "App label");
+                                    if text_field(
+                                        ui,
+                                        p,
+                                        Id::new((id_prefix, "recv_target", idx)),
+                                        &mut draft.target,
+                                        "e.g. gh-cli, wsl",
+                                        false,
+                                        false,
+                                    )
+                                    .changed()
+                                    {
+                                        *changed = true;
+                                    }
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(cmd_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_min_width(cmd_w);
+                                    ui.set_max_width(cmd_w);
+                                    field_label(ui, p, "Command");
+                                    if text_field(
+                                        ui,
+                                        p,
+                                        Id::new((id_prefix, "recv_cmd", idx)),
+                                        &mut draft.command,
+                                        "Executable and arguments",
+                                        true,
+                                        false,
+                                    )
+                                    .changed()
+                                    {
+                                        *changed = true;
+                                    }
+                                },
+                            );
+                        });
+                    } else {
+                        field_label(ui, p, "App label");
+                        if text_field(
+                            ui,
+                            p,
+                            Id::new((id_prefix, "recv_target", idx)),
+                            &mut draft.target,
+                            "e.g. gh-cli, wsl",
+                            false,
+                            false,
+                        )
+                        .changed()
+                        {
+                            *changed = true;
+                        }
+                        ui.add_space(SPACE_XS);
 
-                    field_label(ui, p, "Command");
-                    if text_field(
-                        ui,
-                        p,
-                        Id::new((id_prefix, "recv_cmd", idx)),
-                        &mut draft.command,
-                        "Executable and arguments",
-                        true,
-                        false,
-                    )
-                    .changed()
-                    {
-                        *changed = true;
+                        field_label(ui, p, "Command");
+                        if text_field(
+                            ui,
+                            p,
+                            Id::new((id_prefix, "recv_cmd", idx)),
+                            &mut draft.command,
+                            "Executable and arguments",
+                            true,
+                            false,
+                        )
+                        .changed()
+                        {
+                            *changed = true;
+                        }
                     }
 
                     if *advanced_open {
@@ -403,13 +519,19 @@ pub fn render_add_entry_modal(
     let mut adv_open = read_temp_bool(ctx, adv_open_id, false);
     let mut action = ModalAction::None;
 
+    let sheet_w = if step == DialogStep::Form {
+        EDITOR_SHEET_MAX_WIDTH
+    } else {
+        SHEET_MAX_WIDTH
+    };
+
     let outcome = floating_sheet(
         ctx,
         p,
         Id::new("modal_add_entry"),
         &title,
         &subtitle,
-        SHEET_MAX_WIDTH,
+        sheet_w,
         !busy,
         |ui| {
             let ActiveDialog::AddEntry(ref mut form) = state.active_dialog else {
@@ -537,31 +659,20 @@ pub fn render_add_entry_modal(
                             field_error(ui, p, form.field_errors.note.as_deref());
                             ui.add_space(SPACE_SM);
 
-                            field_label(ui, p, "Tags (optional)");
-                            let _ = text_field(
-                                ui,
-                                p,
-                                Id::new("add_entry_tags"),
-                                &mut form.tags_csv,
-                                "Comma-separated (e.g. work, ci)",
-                                false,
-                                form.field_errors.tags.is_some(),
-                            );
-                            field_error(ui, p, form.field_errors.tags.as_deref());
-                            ui.add_space(SPACE_SM);
-
-                            field_label(ui, p, "Description (optional)");
-                            let _ = text_field(
+                            render_description_and_tags(
                                 ui,
                                 p,
                                 Id::new("add_entry_description"),
                                 &mut form.description,
                                 "Short summary",
-                                false,
-                                form.field_errors.description.is_some(),
+                                form.field_errors.description.as_deref(),
+                                Id::new("add_entry_tags"),
+                                &mut form.tags_csv,
+                                "Comma-separated (e.g. work, ci)",
+                                form.field_errors.tags.as_deref(),
+                                None,
+                                SPACE_SM,
                             );
-                            field_error(ui, p, form.field_errors.description.as_deref());
-                            ui.add_space(SPACE_SM);
 
                             render_kind_selector(
                                 ui,
@@ -1010,13 +1121,19 @@ pub fn render_update_entry_modal(
     let mut adv_open = read_temp_bool(ctx, adv_open_id, false);
     let mut action = ModalAction::None;
 
+    let sheet_w = if step == DialogStep::Form {
+        EDITOR_SHEET_MAX_WIDTH
+    } else {
+        SHEET_MAX_WIDTH
+    };
+
     let outcome = floating_sheet(
         ctx,
         p,
         Id::new("modal_update_entry"),
         &title,
         &subtitle,
-        SHEET_MAX_WIDTH,
+        sheet_w,
         !busy,
         |ui| {
             let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog else {
@@ -1032,35 +1149,20 @@ pub fn render_update_entry_modal(
                         }
                     }
 
-                    field_label(ui, p, "Description (optional)");
-                    let desc_resp = text_field(
+                    render_description_and_tags(
                         ui,
                         p,
                         Id::new("update_entry_description"),
                         &mut form.description,
                         "Short purpose summary",
-                        false,
-                        form.field_errors.description.is_some(),
-                    );
-                    if *dialog_focus_armed {
-                        desc_resp.request_focus();
-                        *dialog_focus_armed = false;
-                    }
-                    field_error(ui, p, form.field_errors.description.as_deref());
-                    ui.add_space(SPACE_COMPACT);
-
-                    field_label(ui, p, "Tags (optional)");
-                    let _ = text_field(
-                        ui,
-                        p,
+                        form.field_errors.description.as_deref(),
                         Id::new("update_entry_tags"),
                         &mut form.tags_csv,
                         "Comma-separated tags (e.g. prod, ci)",
-                        false,
-                        form.field_errors.tags.is_some(),
+                        form.field_errors.tags.as_deref(),
+                        Some(dialog_focus_armed),
+                        SPACE_COMPACT,
                     );
-                    field_error(ui, p, form.field_errors.tags.as_deref());
-                    ui.add_space(SPACE_COMPACT);
 
                     render_kind_selector(
                         ui,

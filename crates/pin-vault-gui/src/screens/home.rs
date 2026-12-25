@@ -9,7 +9,7 @@ use crate::errors::OuterLayerStatus;
 use crate::kit::icons::{draw_brand_emblem, paint_icon, Icon};
 use crate::kit::primitives::{
     alert_banner, detail_focus_card, elevated_button, filter_chip_strip, header_bar, icon_button,
-    master_list_row, master_list_surface, primary_button_with_icon, search_pill,
+    master_list_row, master_list_surface, primary_button, primary_button_with_icon, search_pill,
     secondary_button, snackbar, surface_panel, tonal_button, AlertTone, SnackbarTone,
 };
 use crate::kit::tokens::{
@@ -199,9 +199,14 @@ pub fn render_header(
                         state.tag_overflow_open = false;
                     }
                     if !state.entries.is_empty() {
-                        ui.add_space(SPACE_SM);
-                        if primary_button_with_icon(ui, p, Icon::Plus, "Add", true).clicked() {
+                        ui.add_space(SPACE_XS);
+                        if icon_button(ui, p, Icon::Plus, "Add", true).clicked() {
                             state.open_add_dialog();
+                            *dialog_focus_armed = true;
+                        }
+                        ui.add_space(SPACE_XS);
+                        if primary_button(ui, p, "Unlock all", true).clicked() {
+                            state.open_unlock_dialog(UnlockScope::All);
                             *dialog_focus_armed = true;
                         }
                     }
@@ -359,21 +364,26 @@ fn render_master_sidebar(
             );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, p, Icon::Settings, "Settings", true).clicked() {
+                    state.view = ManagerView::VaultSettings;
+                    state.tag_overflow_open = false;
+                }
                 if !state.entries.is_empty() {
-                    let add_clicked = if selected_has_primary_cta {
-                        elevated_button(ui, p, Some(Icon::Plus), "Add", true).clicked()
-                    } else {
-                        primary_button_with_icon(ui, p, Icon::Plus, "Add", true).clicked()
-                    };
-                    if add_clicked {
+                    ui.add_space(SPACE_XS);
+                    if icon_button(ui, p, Icon::Plus, "Add", true).clicked() {
                         state.open_add_dialog();
                         *dialog_focus_armed = true;
                     }
                     ui.add_space(SPACE_XS);
-                }
-                if icon_button(ui, p, Icon::Settings, "Settings", true).clicked() {
-                    state.view = ManagerView::VaultSettings;
-                    state.tag_overflow_open = false;
+                    let unlock_clicked = if selected_has_primary_cta {
+                        elevated_button(ui, p, None, "Unlock all", true).clicked()
+                    } else {
+                        primary_button(ui, p, "Unlock all", true).clicked()
+                    };
+                    if unlock_clicked {
+                        state.open_unlock_dialog(UnlockScope::All);
+                        *dialog_focus_armed = true;
+                    }
                 }
             });
         });

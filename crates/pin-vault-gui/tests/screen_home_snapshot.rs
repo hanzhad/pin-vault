@@ -3,14 +3,20 @@
 use std::time::{Duration, Instant};
 
 use egui::epaint::ClippedShape;
-use egui::{Context, Event, FontFamily, FontId, Key, Modifiers, Pos2, RawInput, Rect, Shape, Vec2};
+use egui::{
+    Context, Event, FontFamily, FontId, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
+    Shape, Vec2,
+};
 use pin_vault_core::meta::{EntryFormat, ReceiverMetadata, VaultEntryInfo};
 use pin_vault_gui::errors::OuterLayerStatus;
 use pin_vault_gui::kit::tokens::{
     apply_kit_theme, font_family_medium, Palette, ThemePreference, CHIP_HEIGHT, CONTROL_HEIGHT,
 };
 use pin_vault_gui::screens::home::{render_home_screen, HomeListState};
-use pin_vault_gui::state::{StatusBanner, VaultUiState, ViewedSecretState};
+use pin_vault_gui::kit::primitives::recorded_a11y_controls;
+use pin_vault_gui::state::{
+    ActiveDialog, StatusBanner, UnlockScope, VaultUiState, ViewedSecretState,
+};
 use zeroize::Zeroizing;
 
 struct FrameCapture {
@@ -353,7 +359,7 @@ fn home_matrix_onboarding_populated_filtered_themes_and_viewports() {
                 1,
                 "populated {theme_name}/{vp_name} must render exactly 1 Primary CTA"
             );
-            assert!(snap.contains_text("Add"));
+            assert!(snap.contains_text("Unlock all"));
             assert!(snap.contains_text("All"));
             assert!(snap.contains_text("Apps"));
             assert!(snap.contains_text("Logins"));
@@ -535,4 +541,378 @@ fn escape_closes_inspector_clears_viewed_secret_and_preserves_search_text() {
         state.search_text, "keep",
         "Escape closing inspector must not fall through to clear search_text"
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_home_with_events(
+    ctx: &Context,
+    size: Vec2,
+    pref: ThemePreference,
+    state: &mut VaultUiState,
+    home_state: &mut HomeListState,
+    outer_status: &OuterLayerStatus,
+    dialog_focus_armed: &mut bool,
+    events: Vec<Event>,
+) -> egui::FullOutput {
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let p: Palette = apply_kit_theme(ctx, pref);
+    ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            render_home_screen(ctx, state, home_state, &p, outer_status, dialog_focus_armed);
+        },
+    )
+}
+
+fn find_unclipped_text_rects(
+    shapes: &[ClippedShape],
+    needle: &str,
+    screen: Rect,
+    eps: f32,
+) -> Vec<Rect> {
+    let mut rects = Vec::new();
+    walk_shapes(shapes, &mut |clip, shape| {
+        if let Shape::Text(text_shape) = shape {
+            if text_shape.galley.text().trim() == needle {
+                let v = shape.visual_bounding_rect();
+                if v.is_finite()
+                    && v.width() > 0.0
+                    && v.height() > 0.0
+                    && clip.is_finite()
+                    && v.min.x >= screen.min.x - eps
+                    && v.max.x <= screen.max.x + eps
+                    && v.min.y >= screen.min.y - eps
+                    && v.max.y <= screen.max.y + eps
+                    && v.min.x >= clip.min.x - eps
+                    && v.max.x <= clip.max.x + eps
+                    && v.min.y >= clip.min.y - eps
+                    && v.max.y <= clip.max.y + eps
+                {
+                    rects.push(v);
+                }
+            }
+        }
+    });
+    rects
+}
+
+fn find_a11y_rect(ctx: &Context, label: &str) -> Option<Rect> {
+    recorded_a11y_controls(ctx)
+        .into_iter()
+        .find(|(name, _)| name == label)
+        .map(|(_, rect)| rect)
+}
+
+fn assert_rect_inside_screen(rect: Rect, screen: Rect, eps: f32, label: &str) {
+    assert!(
+        rect.is_finite()
+            && rect.width() > 0.0
+            && rect.height() > 0.0
+            && rect.min.x >= screen.min.x - eps
+            && rect.max.x <= screen.max.x + eps
+            && rect.min.y >= screen.min.y - eps
+            && rect.max.y <= screen.max.y + eps,
+        "{label} rect {rect:?} overflows screen {screen:?}"
+    );
+}
+
+#[test]
+fn home_populated_header_order_unlock_all_and_icon_only_add() {
+    let outer = ready_outer();
+    for size in [Vec2::new(1280.0, 800.0), Vec2::new(720.0, 540.0)] {
+        let ctx = Context::default();
+        let mut state = populated_state();
+        let mut home_state = HomeListState::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+
+        let snap = run_home_frame(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+        );
+        assert_eq!(
+            snap.primary_cta_rects.len(),
+            1,
+            "expected strictly 1 Primary CTA on populated Home at {size:?}, got {}",
+            snap.primary_cta_rects.len()
+        );
+
+        let mut dialog_focus_armed = false;
+        let output = run_home_with_events(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+            &mut dialog_focus_armed,
+            Vec::new(),
+        );
+        assert_no_clipped_shapes(&output.shapes, screen, 2.0);
+
+        let pin_vault_rect = *find_unclipped_text_rects(&output.shapes, "pin-vault", screen, 2.0)
+            .first()
+            .unwrap_or_else(|| panic!("missing visible \"pin-vault\" label at {size:?}"));
+
+        let unlock_all_rect = *find_unclipped_text_rects(&output.shapes, "Unlock all", screen, 2.0)
+            .first()
+            .unwrap_or_else(|| {
+                panic!("missing visible unclipped \"Unlock all\" control at {size:?}")
+            });
+
+        assert!(
+            find_unclipped_text_rects(&output.shapes, "Add", screen, 2.0).is_empty(),
+            "header Add button at {size:?} must be icon-only with no visible \"Add\" text label"
+        );
+
+        let add_btn_rect = find_a11y_rect(&ctx, "Add").unwrap_or_else(|| {
+            panic!("missing icon-only accessible \"Add\" button at {size:?}")
+        });
+        assert_rect_inside_screen(add_btn_rect, screen, 2.0, "Add icon button");
+
+        let settings_btn_rect = find_a11y_rect(&ctx, "Settings").unwrap_or_else(|| {
+            panic!("missing icon-only accessible \"Settings\" button at {size:?}")
+        });
+        assert_rect_inside_screen(settings_btn_rect, screen, 2.0, "Settings icon button");
+
+        // All header controls sit on the same top header row.
+        let header_y = pin_vault_rect.center().y;
+        for (name, rect) in [
+            ("Unlock all", unlock_all_rect),
+            ("Add", add_btn_rect),
+            ("Settings", settings_btn_rect),
+        ] {
+            assert!(
+                (rect.center().y - header_y).abs() <= 8.0,
+                "{name} ({rect:?}) is not aligned on the top header row with pin-vault ({pin_vault_rect:?}) at {size:?}"
+            );
+        }
+
+        // Strict horizontal left-to-right order: pin-vault < Unlock all < Add < Settings.
+        assert!(
+            pin_vault_rect.max.x <= unlock_all_rect.min.x,
+            "expected pin-vault ({pin_vault_rect:?}) < Unlock all ({unlock_all_rect:?}) at {size:?}"
+        );
+        assert!(
+            unlock_all_rect.max.x <= add_btn_rect.min.x,
+            "expected Unlock all ({unlock_all_rect:?}) < Add ({add_btn_rect:?}) at {size:?}"
+        );
+        assert!(
+            add_btn_rect.max.x <= settings_btn_rect.min.x,
+            "expected Add ({add_btn_rect:?}) < Settings ({settings_btn_rect:?}) at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn clicking_unlock_all_opens_unlock_dialog_with_all_scope() {
+    let outer = ready_outer();
+    for size in [Vec2::new(1280.0, 800.0), Vec2::new(720.0, 540.0)] {
+        let ctx = Context::default();
+        let mut state = populated_state();
+        let mut home_state = HomeListState::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let mut dialog_focus_armed = false;
+
+        let _ = run_home_with_events(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+            &mut dialog_focus_armed,
+            Vec::new(),
+        );
+        let settled = run_home_with_events(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+            &mut dialog_focus_armed,
+            Vec::new(),
+        );
+
+        let target = find_unclipped_text_rects(&settled.shapes, "Unlock all", screen, 2.0)
+            .first()
+            .unwrap_or_else(|| {
+                panic!("missing clickable \"Unlock all\" control on populated Home at {size:?}")
+            })
+            .center();
+
+        let _ = run_home_with_events(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+            &mut dialog_focus_armed,
+            vec![
+                Event::PointerMoved(target),
+                Event::PointerButton {
+                    pos: target,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_home_with_events(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+            &mut dialog_focus_armed,
+            vec![Event::PointerButton {
+                pos: target,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+
+        assert!(
+            matches!(
+                state.active_dialog,
+                ActiveDialog::Unlock {
+                    scope: UnlockScope::All,
+                    ..
+                }
+            ),
+            "clicking \"Unlock all\" at {size:?} must open ActiveDialog::Unlock with UnlockScope::All"
+        );
+        assert!(
+            dialog_focus_armed,
+            "clicking \"Unlock all\" at {size:?} must set dialog_focus_armed = true"
+        );
+    }
+}
+
+#[test]
+fn clicking_accessible_add_opens_add_entry_dialog() {
+    let outer = ready_outer();
+    for size in [Vec2::new(1280.0, 800.0), Vec2::new(720.0, 540.0)] {
+        let ctx = Context::default();
+        let mut state = populated_state();
+        let mut home_state = HomeListState::new();
+        let mut dialog_focus_armed = false;
+
+        let _ = run_home_with_events(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+            &mut dialog_focus_armed,
+            Vec::new(),
+        );
+        let _ = run_home_with_events(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+            &mut dialog_focus_armed,
+            Vec::new(),
+        );
+
+        let target = find_a11y_rect(&ctx, "Add")
+            .unwrap_or_else(|| {
+                panic!("missing icon-only accessible \"Add\" button at {size:?}")
+            })
+            .center();
+
+        let _ = run_home_with_events(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+            &mut dialog_focus_armed,
+            vec![
+                Event::PointerMoved(target),
+                Event::PointerButton {
+                    pos: target,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_home_with_events(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+            &mut dialog_focus_armed,
+            vec![Event::PointerButton {
+                pos: target,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+
+        assert!(
+            matches!(state.active_dialog, ActiveDialog::AddEntry(_)),
+            "clicking accessible \"Add\" at {size:?} must open ActiveDialog::AddEntry"
+        );
+        assert!(
+            dialog_focus_armed,
+            "clicking accessible \"Add\" at {size:?} must set dialog_focus_armed = true"
+        );
+    }
+}
+
+#[test]
+fn home_empty_onboarding_hides_unlock_all_and_add_controls() {
+    let outer = ready_outer();
+    for size in [Vec2::new(1280.0, 800.0), Vec2::new(720.0, 540.0)] {
+        let ctx = Context::default();
+        let mut state = empty_state();
+        assert!(state.entries.is_empty());
+        let mut home_state = HomeListState::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let mut dialog_focus_armed = false;
+
+        let output = run_home_with_events(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut home_state,
+            &outer,
+            &mut dialog_focus_armed,
+            Vec::new(),
+        );
+        assert!(
+            find_unclipped_text_rects(&output.shapes, "Unlock all", screen, 2.0).is_empty(),
+            "empty onboarding Home at {size:?} must not render \"Unlock all\""
+        );
+        assert!(
+            find_unclipped_text_rects(&output.shapes, "Add", screen, 2.0).is_empty(),
+            "empty onboarding Home at {size:?} must not render \"Add\""
+        );
+        assert!(
+            find_a11y_rect(&ctx, "Add").is_none(),
+            "empty onboarding Home at {size:?} must not render accessible \"Add\" button"
+        );
+    }
 }

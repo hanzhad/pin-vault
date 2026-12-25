@@ -636,7 +636,10 @@ fn s2a_inspector_multi_receiver_and_secret_only_actions() {
     let (rep, out) = run_settled(&ctx, &mut app, 1080.0, 1024.0, now);
     assert!(rep.clipped_or_empty_controls.is_empty());
     assert!(has_ui(&ctx, &out, "Send to apps"));
-    assert!(has_ui(&ctx, &out, "Edit & more"));
+    assert!(has_ui(&ctx, &out, "Unlock"));
+    assert!(has_ui(&ctx, &out, "Edit entry"));
+    assert!(has_ui(&ctx, &out, "Delete entry"));
+    assert!(!has_ui(&ctx, &out, "Edit & more"));
 
     let text = rendered_text(&ctx, &out);
     assert!(text.contains("Connected apps"), "missing Connected apps section:\n{text}");
@@ -646,20 +649,16 @@ fn s2a_inspector_multi_receiver_and_secret_only_actions() {
         assert!(!text.contains(forbidden), "forbidden '{forbidden}' in S2a:\n{text}");
     }
 
-    // Secret-only entry hides Send to apps and exposes inline Reveal value + Edit & more.
+    // Secret-only entry hides Send to apps and exposes inline Reveal value + top-header actions.
     app.state.select_entry(Some("recovery-key".to_string()));
     let (sec_rep, sec_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
     assert!(sec_rep.clipped_or_empty_controls.is_empty());
     assert!(has_ui(&ctx, &sec_out, "Reveal value"));
-    assert!(has_ui(&ctx, &sec_out, "Edit & more"));
+    assert!(has_ui(&ctx, &sec_out, "Unlock"));
+    assert!(has_ui(&ctx, &sec_out, "Edit entry"));
+    assert!(has_ui(&ctx, &sec_out, "Delete entry"));
     assert!(!has_ui(&ctx, &sec_out, "Send to apps"));
-
-    // Expanding Edit & more reveals Edit entry and Delete entry.
-    let more_pos = find_ui(&ctx, &sec_out, "Edit & more");
-    let _ = click_at(&ctx, &mut app, 1080.0, 720.0, more_pos, now);
-    let (_, after_more) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
-    assert!(has_ui(&ctx, &after_more, "Edit entry"));
-    assert!(has_ui(&ctx, &after_more, "Delete entry"));
+    assert!(!has_ui(&ctx, &sec_out, "Edit & more"));
 }
 
 #[test]
@@ -742,12 +741,9 @@ fn s2b_revealed_secret_shows_verified_receivers_single_clear_and_no_filler() {
         assert!(!text.contains(forbidden), "forbidden '{forbidden}' in S2b:\n{text}");
     }
 
-    // Expanding Edit & more and clicking Lock & clear clears viewed_secret immediately.
-    let more_pos = find_ui(&ctx, &out, "Edit & more");
-    let _ = click_at(&ctx, &mut app, 1080.0, 1024.0, more_pos, now);
-    let (_, after_more) = run_settled(&ctx, &mut app, 1080.0, 1024.0, now);
-    let clear_pos = find_ui(&ctx, &after_more, "Lock & clear");
-    let _ = click_at(&ctx, &mut app, 1080.0, 1024.0, clear_pos, now);
+    // Clicking top-header Lock icon clears viewed_secret immediately.
+    let lock_pos = find_ui(&ctx, &out, "Lock");
+    let _ = click_at(&ctx, &mut app, 1080.0, 1024.0, lock_pos, now);
     assert!(app.state.viewed_secret.is_none());
 }
 
