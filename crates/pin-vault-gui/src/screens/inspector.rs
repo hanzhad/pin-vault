@@ -289,7 +289,7 @@ fn render_copyable_fields(
         if avail_w >= 540.0 && svc.chars().count() <= 24 && lgn.chars().count() <= 24 {
             let gap = SPACE_MD;
             let col_w = ((avail_w - gap) * 0.5).max(160.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 ui.allocate_ui_with_layout(
                     Vec2::new(col_w, 0.0),

@@ -713,3 +713,146 @@ fn login_inspector_stacks_service_and_login_copy_fields_full_width() {
         login_rect.width()
     );
 }
+
+
+#[test]
+fn login_inspector_keeps_24_char_non_ascii_login_side_by_side() {
+    use std::collections::BTreeMap;
+
+    use egui::CornerRadius;
+    use pin_vault_core::meta::{EntryMetadata, ATTR_LOGIN, ATTR_SERVICE};
+    use pin_vault_gui::kit::tokens::{RADIUS_MD, RADIUS_XL};
+    use pin_vault_gui::screens::inspector::render_inline_entry_inspector;
+
+    const SERVICE: &str = "github.com";
+    const LOGIN: &str = "caf\u{00e9}-r\u{00e9}sum\u{00e9}s@example.com";
+    assert_eq!(LOGIN.chars().count(), 24);
+    assert!(LOGIN.len() > 24);
+
+    let ctx = Context::default();
+    let now = Instant::now();
+    let size = Vec2::new(1280.0, 800.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let palette = apply_kit_theme(&ctx, ThemePreference::Light);
+
+    let mut state = empty_state();
+    state.entries = vec![VaultEntryInfo {
+        name: "cafe-login".to_owned(),
+        format: Some("pin-vault4".to_owned()),
+        receiver_present: Some(false),
+        receiver_command: None,
+        kind: Some("login".to_owned()),
+        description: None,
+        tags: vec![],
+        expects: None,
+        receiver_target: None,
+        receivers: vec![],
+    }];
+    let mut attributes = BTreeMap::new();
+    attributes.insert(ATTR_SERVICE.to_owned(), SERVICE.to_owned());
+    attributes.insert(ATTR_LOGIN.to_owned(), LOGIN.to_owned());
+    state.entry_meta.insert(
+        "cafe-login".to_owned(),
+        EntryMetadata {
+            schema: 3,
+            format: Some("pin-vault4".to_owned()),
+            receiver_present: Some(false),
+            receiver_command: None,
+            kind: Some("login".to_owned()),
+            description: None,
+            tags: vec![],
+            expects: None,
+            receiver_target: None,
+            secrets: vec![],
+            attributes,
+            receivers: vec![],
+        },
+    );
+    state.selected_entry = Some("cafe-login".to_owned());
+    state.inspector_open = true;
+
+    let mut focus_armed = false;
+    let mut out = egui::FullOutput::default();
+    for _ in 0..3 {
+        out = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(palette.surface))
+                    .show(ctx, |ui| {
+                        let _ = render_inline_entry_inspector(
+                            ctx,
+                            ui,
+                            &mut state,
+                            &palette,
+                            now,
+                            &mut focus_armed,
+                        );
+                    });
+            },
+        );
+    }
+
+    assert_no_clipped_shapes(&out.shapes, screen, 2.0);
+
+    let mut card_rect = None;
+    let mut field_rects = Vec::new();
+    let mut texts: Vec<(Rect, String)> = Vec::new();
+    walk_shapes(&out.shapes, &mut |_clip, shape| match shape {
+        Shape::Rect(r) if r.blur_width == 0.0 => {
+            if r.fill == palette.focus_card_fill()
+                && r.corner_radius == CornerRadius::same(RADIUS_XL)
+                && r.rect.width() > 260.0
+            {
+                card_rect = Some(r.rect);
+            } else if r.fill == palette.field_fill()
+                && r.corner_radius == CornerRadius::same(RADIUS_MD)
+            {
+                field_rects.push(r.rect);
+            }
+        }
+        Shape::Text(t) => {
+            texts.push((t.visual_bounding_rect(), t.galley.text().trim().to_owned()));
+        }
+        _ => {}
+    });
+
+    let card = card_rect.expect("detail focus card rect must be rendered");
+    let service_text_pos = texts
+        .iter()
+        .find(|(_, s)| s == SERVICE)
+        .map(|(r, _)| r.center())
+        .expect("Service value must be rendered");
+    let login_text_pos = texts
+        .iter()
+        .find(|(_, s)| s == LOGIN)
+        .map(|(r, _)| r.center())
+        .expect("Login value must be rendered");
+
+    let service_rect = field_rects
+        .iter()
+        .copied()
+        .find(|r| r.contains(service_text_pos))
+        .expect("Service copy field rect must contain Service text");
+    let login_rect = field_rects
+        .iter()
+        .copied()
+        .find(|r| r.contains(login_text_pos))
+        .expect("Login copy field rect must contain Login text");
+
+    assert!(
+        service_rect.max.x <= card.max.x + 2.0 && login_rect.max.x <= card.max.x + 2.0,
+        "copy fields overflow detail card horizontally: card={card:?}, service={service_rect:?}, login={login_rect:?}"
+    );
+    assert!(
+        (service_rect.min.y - login_rect.min.y).abs() <= 2.0,
+        "24-char non-ASCII Service and Login copy fields must share top Y row: service={service_rect:?}, login={login_rect:?}"
+    );
+    assert!(
+        login_rect.min.x > service_rect.max.x,
+        "24-char non-ASCII Login copy field must appear to the right of Service: service={service_rect:?}, login={login_rect:?}"
+    );
+}
