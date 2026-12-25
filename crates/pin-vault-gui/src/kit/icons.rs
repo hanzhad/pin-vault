@@ -42,6 +42,7 @@ pub enum Icon {
     App,
     Timer,
     Note,
+    Undo,
 }
 
 fn pt(rect: Rect, x: f32, y: f32) -> Pos2 {
@@ -420,6 +421,13 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([pt(rect, 0.18, 0.28), pt(rect, 0.82, 0.28)], st);
             painter.line_segment([pt(rect, 0.18, 0.50), pt(rect, 0.82, 0.50)], st);
             painter.line_segment([pt(rect, 0.18, 0.72), pt(rect, 0.60, 0.72)], st);
+        }
+        Icon::Undo => {
+            painter.add(Shape::line(vec![
+                pt(rect, 0.22, 0.42), pt(rect, 0.56, 0.42), pt(rect, 0.72, 0.48),
+                pt(rect, 0.78, 0.62), pt(rect, 0.72, 0.76), pt(rect, 0.56, 0.80), pt(rect, 0.34, 0.80),
+            ], st));
+            painter.add(Shape::line(vec![pt(rect, 0.40, 0.24), pt(rect, 0.20, 0.42), pt(rect, 0.40, 0.60)], st));
         }
     }
 }

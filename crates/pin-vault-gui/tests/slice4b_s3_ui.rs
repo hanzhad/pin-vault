@@ -126,10 +126,10 @@ fn s3_add_sheet_progressive_disclosure_and_multi_receiver_layout() {
     // Step 1 starts at Slice 6b Level 1 (quiet defaults, no Send: chips or Receiver 1 header).
     let (rep_collapsed, texts_collapsed) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     assert_eq!(rep_collapsed.modal_rects.len(), 1);
-    assert!(texts_collapsed.iter().any(|t| t.contains("Connected apps")));
+    assert!(texts_collapsed.iter().any(|t| t.contains("Receiver commands")));
     assert!(texts_collapsed.iter().any(|t| t.contains("Additional values")));
     assert!(texts_collapsed.iter().any(|t| t.contains("Note & tags")));
-    assert!(!texts_collapsed.iter().any(|t| t == "App 1"));
+    assert!(!texts_collapsed.iter().any(|t| t == "Command 1"));
 
     // Add 2 receivers and verify no clipped controls across themes and viewports.
     if let ActiveDialog::AddEntry(ref mut f) = app.state.active_dialog {
@@ -148,7 +148,7 @@ fn s3_add_sheet_progressive_disclosure_and_multi_receiver_layout() {
                 "S3 Add layout clipped at {theme:?} {w}x{h}: {:?}",
                 rep.clipped_or_empty_controls
             );
-            let expected_section = if h >= 600.0 { "Connected apps" } else { "Additional values" };
+            let expected_section = if h >= 600.0 { "Receiver commands" } else { "Additional values" };
             assert!(
                 texts.iter().any(|t| t == expected_section),
                 "missing {expected_section} disclosure at {theme:?} {w}x{h}: {texts:?}"
@@ -203,7 +203,7 @@ fn s3_edit_sheet_collapses_rotation_keeps_note_blank_and_renders_step2() {
 
     let (rep1, texts1) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     assert_eq!(rep1.modal_rects.len(), 1);
-    assert!(texts1.iter().any(|t| t.contains("Connected apps")));
+    assert!(texts1.iter().any(|t| t.contains("Receiver commands")));
     assert!(rep1.clipped_or_empty_controls.is_empty());
 
     app.state.advance_update_entry().unwrap();
@@ -238,21 +238,21 @@ fn s3_section_collapse_persists_after_user_toggle() {
             command: sample_receiver_cmd(),
             tags_csv: "prod".into(),
         }];
-        f.delivery_section_open = true;
+        f.receivers_section_open = true;
     }
     let (_, texts_open) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     assert!(
-        texts_open.iter().any(|t| t == "App 1"),
-        "expected Receiver 1 when expanded: {texts_open:?}"
+        texts_open.iter().any(|t| t == "ci"),
+        "expected receiver target header when expanded: {texts_open:?}"
     );
 
     // User collapses the section; subsequent frames must keep it collapsed.
     if let ActiveDialog::UpdateEntry(ref mut f) = app.state.active_dialog {
-        f.delivery_section_open = false;
+        f.receivers_section_open = false;
     }
     let (_, texts_closed) = run_frame(&ctx, &mut app, 960.0, 680.0, now);
     if let ActiveDialog::UpdateEntry(ref f) = app.state.active_dialog {
-        assert!(!f.delivery_section_open);
+        assert!(!f.receivers_section_open);
     }
-    assert!(!texts_closed.iter().any(|t| t == "App 1"));
+    assert!(!texts_closed.iter().any(|t| t == "ci"));
 }

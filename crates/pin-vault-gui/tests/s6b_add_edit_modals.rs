@@ -366,7 +366,7 @@ fn add_secret_default_level_hides_key_kind_target_and_send_chips() {
     let _ = run_add_frame(&ctx, &mut state, &outer, Vec::new());
     let snap = run_add_frame(&ctx, &mut state, &outer, Vec::new());
 
-    for required in ["Name", "Secret", "Value", "Note & tags", "Additional values", "Connected apps"] {
+    for required in ["Name", "Secret", "Value", "Note & tags", "Additional values", "Receiver commands"] {
         assert!(
             snap.contains_text(required),
             "Add (Secret) default 1->0..1 level must render {required:?}"
@@ -518,12 +518,12 @@ fn add_secret_m_to_n_reveals_send_checkbox_chips_for_binding() {
         .expect("Additional values must render + Add value button");
     let _ = click_add(&ctx, &mut state, &outer, add_secret_rect.center());
     let apps_rect = expanded
-        .find_rect("Connected apps")
-        .expect("Add (Secret) must render Connected apps disclosure");
+        .find_rect("Receiver commands")
+        .expect("Add (Secret) must render Receiver commands disclosure");
     let m_to_n = click_add(&ctx, &mut state, &outer, apps_rect.center());
 
     assert!(
-        m_to_n.contains_text("host-eu") || m_to_n.contains_text("Connected apps"),
+        m_to_n.contains_text("host-eu") || m_to_n.contains_text("Receiver commands"),
         "M:N level must render connected app rows"
     );
 }

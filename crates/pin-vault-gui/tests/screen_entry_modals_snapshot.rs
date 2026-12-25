@@ -413,7 +413,7 @@ fn add_and_update_forms_expose_disclosure_cards_quick_kind_chips_and_cached_prob
         &mut state,
         &mut focus_armed,
     );
-    for expected in ["Secret", "Login", "Name", "Value", "Note & tags", "Additional values", "Connected apps", "Save entry"] {
+    for expected in ["Secret", "Login", "Name", "Value", "Note & tags", "Additional values", "Receiver commands", "Save entry"] {
         assert!(
             snap.contains_text(expected),
             "missing Add modal control {expected:?}; texts={:?}",
@@ -425,7 +425,7 @@ fn add_and_update_forms_expose_disclosure_cards_quick_kind_chips_and_cached_prob
     let ctx_upd = Context::default();
     let mut upd_state = make_test_state(true);
     let mut upd_form = UpdateEntryForm::from_entry(&sample_entry());
-    upd_form.delivery_section_open = true;
+    upd_form.receivers_section_open = true;
     upd_form.receivers = vec![ReceiverDraft {
         target: "local".to_owned(),
         command: "sh -c cat".to_owned(),
@@ -448,7 +448,7 @@ fn add_and_update_forms_expose_disclosure_cards_quick_kind_chips_and_cached_prob
             upd_snap.rendered_texts
         );
     }
-    assert!(upd_snap.contains_text("Connected apps & rotation"));
+    assert!(upd_snap.contains_text("Receiver commands"));
     assert!(upd_snap.contains_text("Add app"));
     assert!(upd_snap.contains_text("WSL preset"));
 
@@ -866,23 +866,27 @@ fn add_entry_login_form_controls_share_left_and_right_edges() {
         let mut input_rects = Vec::new();
         walk_shapes(&out.shapes, &mut |_clip, shape| {
             if let Shape::Rect(r) = shape {
-                if r.blur_width != 0.0 || r.fill != palette.field_fill() || r.rect.width() <= 200.0 {
+                if r.blur_width != 0.0 || r.rect.width() <= 200.0 {
                     return;
                 }
-                if r.corner_radius == CornerRadius::same(RADIUS_MD) {
+                if r.corner_radius == CornerRadius::same(RADIUS_MD)
+                    && r.fill == palette.segmented_track_fill()
+                {
                     seg_rects.push(r.rect);
-                } else if r.corner_radius == CornerRadius::same(RADIUS_DEFAULT) {
+                } else if r.corner_radius == CornerRadius::same(RADIUS_DEFAULT)
+                    && r.fill == palette.input_fill()
+                {
                     input_rects.push(r.rect);
                 }
             }
         });
 
         seg_rects.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
-        input_rects.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
-
         let seg_rect = *seg_rects
             .first()
             .unwrap_or_else(|| panic!("{vp_name}: segmented_control rect not found"));
+        input_rects.retain(|r| r.min.y > seg_rect.max.y);
+        input_rects.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
         assert!(
             input_rects.len() >= 4,
             "{vp_name}: expected at least 4 Login form input rects, got {}",
