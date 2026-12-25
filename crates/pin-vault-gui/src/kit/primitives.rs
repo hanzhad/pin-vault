@@ -480,6 +480,7 @@ pub fn inline_copy_field(
             ui.horizontal(|ui| {
                 let text_w = (ui.available_width() - ICON_BTN_SIZE - SPACE_SM).max(60.0);
                 ui.vertical(|ui| {
+                    ui.set_min_width(text_w);
                     ui.set_max_width(text_w);
                     ui.label(
                         RichText::new(label)
@@ -898,12 +899,16 @@ pub fn floating_sheet<R>(
     let clamped_w = max_width
         .clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH)
         .min((screen.width() - 32.0).max(280.0));
+    let max_sheet_h = (screen.height() - 32.0).max(200.0);
     let body_h_id = id.with("content_h");
-    let sheet_h_id = id.with("sheet_h");
+    let header_h_id = id.with("header_h");
     let est_sheet_h = ctx
-        .data(|d| d.get_temp::<f32>(sheet_h_id))
-        .unwrap_or(screen.height() - 32.0)
-        .min(screen.height() - 32.0);
+        .data(|d| {
+            let prev_content_h = d.get_temp::<f32>(body_h_id)?;
+            let prev_header_h = d.get_temp::<f32>(header_h_id).unwrap_or(0.0);
+            Some((prev_content_h + prev_header_h + SPACE_LG * 2.0).min(max_sheet_h))
+        })
+        .unwrap_or(max_sheet_h);
     let sheet_pos = Pos2::new(
         (screen.center().x - clamped_w * 0.5).max(screen.min.x + 16.0),
         (screen.center().y - est_sheet_h * 0.5).max(screen.min.y + 16.0),
@@ -956,31 +961,26 @@ pub fn floating_sheet<R>(
                     ui.add_space(SPACE_MD);
 
                     let header_h = (ui.cursor().top() - sheet_top).max(0.0);
-                    let max_body_h =
-                        (screen.max.y - sheet_pos.y - header_h - SPACE_LG * 2.0 - 16.0).max(96.0);
-                    let prev_content_h = ui
-                        .ctx()
-                        .data(|d| d.get_temp::<f32>(body_h_id))
-                        .unwrap_or(max_body_h);
-                    let min_h = prev_content_h.min(max_body_h).max(64.0);
+                    let max_body_h = (max_sheet_h - header_h - SPACE_LG * 2.0).max(96.0);
 
                     let scroll_out = egui::ScrollArea::vertical()
                         .id_salt(id.with("scroll"))
-                        .min_scrolled_height(min_h)
+                        .min_scrolled_height(max_body_h)
                         .max_height(max_body_h)
                         .auto_shrink([false, true])
                         .show(ui, |ui| add_contents(ui));
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(body_h_id, scroll_out.content_size.y);
+                        d.insert_temp(header_h_id, header_h);
                     });
                     scroll_out.inner
                 })
                 .inner
         });
 
-    ctx.data_mut(|d| {
-        d.insert_temp(sheet_h_id, area_resp.response.rect.height());
-    });
+    if (area_resp.response.rect.height() - est_sheet_h).abs() > 1.0 {
+        ctx.request_repaint();
+    }
 
     ModalSheetOutcome {
         inner: area_resp.inner,
@@ -1331,8 +1331,8 @@ pub fn text_field(
         Stroke::NONE
     };
     let outer_w = ui.available_width();
-    let input_w = if outer_w.is_finite() {
-        (outer_w - SPACE_COMPACT * 2.0).max(80.0)
+    let inner_w = if outer_w.is_finite() {
+        (outer_w - 28.0).max(80.0)
     } else {
         240.0
     };
@@ -1344,11 +1344,13 @@ pub fn text_field(
         .corner_radius(CornerRadius::same(RADIUS_DEFAULT))
         .inner_margin(Margin::symmetric(14, SPACE_SM as i8))
         .show(ui, |ui| {
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
             let mut edit = egui::TextEdit::singleline(buf)
                 .id(id)
                 .frame(false)
                 .hint_text(hint)
-                .desired_width(input_w);
+                .desired_width(inner_w);
             if monospace {
                 edit = edit.font(font_mono_md());
             }
@@ -1431,9 +1433,11 @@ pub fn sensitive_text_field(
         .corner_radius(CornerRadius::same(RADIUS_DEFAULT))
         .inner_margin(Margin::symmetric(14, 6))
         .show(ui, |ui| {
+            ui.set_min_width(inner_w);
             ui.set_max_width(inner_w);
             ui.horizontal(|ui| {
-                let w = (inner_w - ICON_BTN_SIZE - SPACE_SM).max(60.0);
+                let spacing = ui.spacing().item_spacing.x;
+                let w = (inner_w - ICON_BTN_SIZE - spacing - 8.0).max(60.0);
                 input_resp = Some(render_sensitive_edit(
                     ui,
                     id,
@@ -1491,12 +1495,14 @@ pub fn tactile_pin_field(
         .corner_radius(CornerRadius::same(RADIUS_DEFAULT))
         .inner_margin(Margin::symmetric(14, 6))
         .show(ui, |ui| {
+            ui.set_min_width(inner_w);
             ui.set_max_width(inner_w);
             ui.horizontal(|ui| {
+                let spacing = ui.spacing().item_spacing.x;
                 let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 paint_icon(ui.painter(), ic_rect, Icon::Lock, p.on_surface_variant);
 
-                let w = (inner_w - 24.0 - ICON_BTN_SIZE - SPACE_SM).max(60.0);
+                let w = (inner_w - 16.0 - ICON_BTN_SIZE - spacing * 2.0 - 8.0).max(60.0);
                 input_resp = Some(render_sensitive_edit(
                     ui,
                     id,
