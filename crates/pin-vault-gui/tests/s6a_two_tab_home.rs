@@ -352,7 +352,16 @@ fn header_bar_includes_add_unlock_all_and_settings() {
     let _ = run_home_frame(&ctx, &mut state, &mut home_state, &outer, Vec::new());
     let snap = run_home_frame(&ctx, &mut state, &mut home_state, &outer, Vec::new());
 
-    assert!(snap.contains_text("Add"), "header must render Add action");
+    assert!(
+        snap.contains_text("Unlock all"),
+        "header must render Unlock all action"
+    );
+    assert!(
+        pin_vault_gui::kit::primitives::recorded_a11y_controls(&ctx)
+            .iter()
+            .any(|(name, _)| name == "Add"),
+        "header must render accessible Add icon button"
+    );
     assert!(snap.contains_text("All"), "filter strip must render All chip");
     assert!(snap.contains_text("Apps"), "filter strip must render Apps chip");
     assert!(snap.contains_text("Logins"), "filter strip must render Logins chip");

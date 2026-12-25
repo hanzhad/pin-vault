@@ -7,13 +7,13 @@ use pin_vault_core::meta::{SecretMetadata, VaultEntryInfo, ATTR_LOGIN, ATTR_SERV
 
 use crate::kit::icons::{paint_icon, Icon};
 use crate::kit::primitives::{
-    auto_clear_pill, danger_tonal_button, detail_focus_card, disclosure_card, elevated_button,
-    floating_sheet, ghost_button, inline_copy_field, note_block, primary_button_with_icon,
-    secret_value_box, status_badge, surface_panel, tag_pill, tonal_button, BadgeTone,
+    auto_clear_pill, detail_focus_card, elevated_button, floating_sheet, icon_button,
+    inline_copy_field, note_block, primary_button_with_icon, secret_value_box, status_badge,
+    surface_panel, tag_pill, tonal_button, BadgeTone,
 };
 use crate::kit::tokens::{
-    font_body_sm, font_headline_lg, font_label_md, font_label_sm, font_mono_sm, font_title_md,
-    Palette, DETAIL_CARD_MAX_WIDTH, RADIUS_MD, RADIUS_SM, SHEET_MAX_WIDTH, SPACE_COMPACT, SPACE_LG,
+    font_body_sm, font_headline_lg, font_label_md, font_label_sm, font_title_md, Palette,
+    CONTROL_HEIGHT, DETAIL_CARD_MAX_WIDTH, RADIUS_MD, SHEET_MAX_WIDTH, SPACE_COMPACT, SPACE_LG,
     SPACE_MD, SPACE_SM, SPACE_XS,
 };
 use crate::state::{ActiveDialog, StatusBanner, UnlockScope, VaultUiState};
@@ -190,8 +190,8 @@ fn render_entry_detail_contents(
 
     ui.spacing_mut().item_spacing.y = SPACE_LG;
 
-    // 1. Focus card header: vector badge + title + compact pills.
-    render_focus_header(ui, p, info, icon, is_login, is_unlocked);
+    // 1. Focus card header: vector badge + title + compact pills + top-right actions.
+    render_focus_header(ui, p, state, info, icon, is_login, is_unlocked, dialog_focus_armed);
 
     // 2. Copyable Service / Login fields.
     let service = state
@@ -221,20 +221,29 @@ fn render_entry_detail_contents(
             *dialog_focus_armed = true;
         }
     }
-
-    // 5. Collapsed "Edit & more" disclosure row.
-    render_edit_more_disclosure(ui, p, state, info, is_unlocked, dialog_focus_armed);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_focus_header(
     ui: &mut egui::Ui,
     p: &Palette,
+    state: &mut VaultUiState,
     info: &VaultEntryInfo,
     icon: Icon,
     is_login: bool,
     is_unlocked: bool,
+    dialog_focus_armed: &mut bool,
 ) {
-    ui.horizontal(|ui| {
+    let mut do_unlock = false;
+    let mut do_lock = false;
+    let mut do_edit = false;
+    let mut do_delete = false;
+
+    let avail_w = ui.available_width();
+    let actions_reserve = if is_unlocked { 216.0 } else { 180.0 };
+    let title_w = (avail_w - 48.0 - SPACE_MD * 2.0 - actions_reserve).max(120.0);
+
+    ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = SPACE_MD;
         let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
         ui.painter().rect_filled(
@@ -245,32 +254,84 @@ fn render_focus_header(
         let icon_rect = Rect::from_center_size(badge_rect.center(), Vec2::splat(24.0));
         paint_icon(ui.painter(), icon_rect, icon, p.on_primary_container);
 
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = SPACE_XS;
-            ui.add(
-                egui::Label::new(
-                    RichText::new(&info.name)
-                        .font(font_headline_lg())
-                        .color(p.on_surface),
-                )
-                .wrap(),
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                if is_login {
-                    tag_pill(ui, p, "Login");
-                } else if let Some(ref kind) = info.kind {
-                    tag_pill(ui, p, kind);
+        ui.allocate_ui_with_layout(
+            Vec2::new(title_w, 0.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_max_width(title_w);
+                ui.spacing_mut().item_spacing.y = SPACE_XS;
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&info.name)
+                            .font(font_headline_lg())
+                            .color(p.on_surface),
+                    )
+                    .wrap(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    if is_login {
+                        tag_pill(ui, p, "Login");
+                    } else if let Some(ref kind) = info.kind {
+                        tag_pill(ui, p, kind);
+                    }
+                    for tag in &info.tags {
+                        tag_pill(ui, p, tag);
+                    }
+                    if is_unlocked {
+                        status_badge(ui, p, "Unlocked", BadgeTone::Success);
+                    }
+                });
+            },
+        );
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), CONTROL_HEIGHT),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if icon_button(ui, p, Icon::Trash, "Delete entry", true)
+                    .on_hover_text("Delete entry")
+                    .clicked()
+                {
+                    do_delete = true;
                 }
-                for tag in &info.tags {
-                    tag_pill(ui, p, tag);
+                ui.add_space(SPACE_XS);
+                if icon_button(ui, p, Icon::Edit, "Edit entry", true)
+                    .on_hover_text("Edit entry")
+                    .clicked()
+                {
+                    do_edit = true;
                 }
                 if is_unlocked {
-                    status_badge(ui, p, "Unlocked", BadgeTone::Success);
+                    ui.add_space(SPACE_XS);
+                    if icon_button(ui, p, Icon::Lock, "Lock", true)
+                        .on_hover_text("Lock secret")
+                        .clicked()
+                    {
+                        do_lock = true;
+                    }
                 }
-            });
-        });
+                ui.add_space(SPACE_XS);
+                if elevated_button(ui, p, Some(Icon::Unlock), "Unlock", true).clicked() {
+                    do_unlock = true;
+                }
+            },
+        );
     });
+
+    if do_delete {
+        state.open_remove_dialog();
+        *dialog_focus_armed = true;
+    } else if do_edit {
+        state.open_update_dialog();
+        *dialog_focus_armed = true;
+    } else if do_lock {
+        state.clear_viewed_secret();
+    } else if do_unlock {
+        state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
+        *dialog_focus_armed = true;
+    }
 }
 
 fn render_copyable_fields(
@@ -576,7 +637,7 @@ fn render_connected_apps_section(
                 let gap = SPACE_COMPACT;
                 let col_w = ((avail_w - gap) * 0.5).max(180.0);
                 for pair in info.receivers.chunks(2) {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for recv in pair {
                             let label = if recv.target.is_empty() {
@@ -630,13 +691,34 @@ fn render_app_tile(ui: &mut egui::Ui, p: &Palette, label: &str, can_send_single:
         Margin::symmetric(SPACE_MD as i8, SPACE_COMPACT as i8),
         |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let right_reserve = if can_send_single { 76.0 } else { 68.0 };
+                let label_w =
+                    (ui.available_width() - 18.0 - SPACE_SM * 2.0 - right_reserve).max(60.0);
                 let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                 paint_icon(ui.painter(), ic_rect, Icon::Terminal, p.primary);
-                ui.label(
-                    RichText::new(label)
-                        .font(font_title_md())
-                        .color(p.on_surface),
-                );
+                ui.add_space(SPACE_SM);
+                let label_resp = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(label_w, 20.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_max_width(label_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(label)
+                                        .font(font_title_md())
+                                        .color(p.on_surface),
+                                )
+                                .truncate(),
+                            )
+                        },
+                    )
+                    .inner;
+                if label.chars().count() > 16 {
+                    label_resp.on_hover_text(label);
+                }
+                ui.add_space(SPACE_SM);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if can_send_single {
                         if tonal_button(ui, p, "Send", true).clicked() {
@@ -650,118 +732,4 @@ fn render_app_tile(ui: &mut egui::Ui, p: &Palette, label: &str, can_send_single:
         },
     );
     clicked
-}
-
-fn render_edit_more_disclosure(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    state: &mut VaultUiState,
-    info: &VaultEntryInfo,
-    is_unlocked: bool,
-    dialog_focus_armed: &mut bool,
-) {
-    let disc_id = Id::new(("inspector_edit_more", &info.name));
-    let mut expanded = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<bool>(disc_id).unwrap_or(false));
-
-    let mut do_edit = false;
-    let mut do_delete = false;
-    let mut do_clear = false;
-    let mut do_unlock_deliver = false;
-
-    disclosure_card(
-        ui,
-        p,
-        disc_id,
-        Icon::Edit,
-        "Edit & more",
-        if is_unlocked {
-            "Edit, lock, unlock, or delete"
-        } else {
-            "Edit, unlock, or delete"
-        },
-        &mut expanded,
-        |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = SPACE_COMPACT;
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_SM);
-                    if elevated_button(ui, p, Some(Icon::Edit), "Edit entry", true).clicked() {
-                        do_edit = true;
-                    }
-                    if elevated_button(ui, p, Some(Icon::Unlock), "Unlock & deliver", true).clicked()
-                    {
-                        do_unlock_deliver = true;
-                    }
-                    if is_unlocked && ghost_button(ui, p, "Lock & clear", true).clicked() {
-                        do_clear = true;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if danger_tonal_button(ui, p, "Delete entry", true).clicked() {
-                            do_delete = true;
-                        }
-                    });
-                });
-
-                if !info.receivers.is_empty() {
-                    for recv in &info.receivers {
-                        if !recv.command.trim().is_empty() {
-                            surface_panel(
-                                ui,
-                                p.elevated_surface_fill(),
-                                RADIUS_SM,
-                                Margin::symmetric(SPACE_SM as i8, SPACE_XS as i8),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&recv.command)
-                                                .font(font_mono_sm())
-                                                .color(p.on_surface_variant),
-                                        )
-                                        .wrap()
-                                        .selectable(true),
-                                    );
-                                },
-                            );
-                        }
-                    }
-                } else if let Some(ref cmd) = info.receiver_command {
-                    surface_panel(
-                        ui,
-                        p.elevated_surface_fill(),
-                        RADIUS_SM,
-                        Margin::symmetric(SPACE_SM as i8, SPACE_XS as i8),
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(cmd)
-                                        .font(font_mono_sm())
-                                        .color(p.on_surface_variant),
-                                )
-                                .wrap()
-                                .selectable(true),
-                            );
-                        },
-                    );
-                }
-            });
-        },
-    );
-
-    ui.ctx().data_mut(|d| d.insert_temp(disc_id, expanded));
-
-    if do_edit {
-        state.open_update_dialog();
-        *dialog_focus_armed = true;
-    } else if do_unlock_deliver {
-        state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
-        *dialog_focus_armed = true;
-    } else if do_delete {
-        state.open_remove_dialog();
-        *dialog_focus_armed = true;
-    } else if do_clear {
-        state.clear_viewed_secret();
-    }
 }

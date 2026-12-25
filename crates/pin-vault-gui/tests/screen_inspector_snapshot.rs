@@ -856,3 +856,169 @@ fn login_inspector_keeps_24_char_non_ascii_login_side_by_side() {
         "24-char non-ASCII Login copy field must appear to the right of Service: service={service_rect:?}, login={login_rect:?}"
     );
 }
+
+#[test]
+fn connected_apps_grid_aligns_pairs_and_avoids_send_overlap() {
+    use egui::CornerRadius;
+    use pin_vault_gui::kit::tokens::RADIUS_MD;
+    use pin_vault_gui::screens::inspector::render_inline_entry_inspector;
+
+    let targets = [
+        "app-alpha",
+        "app-beta",
+        "app-gamma-signing",
+        "app-delta-personal-signing",
+    ];
+
+    let ctx = Context::default();
+    let now = Instant::now();
+    let size = Vec2::new(1280.0, 800.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let palette = apply_kit_theme(&ctx, ThemePreference::Light);
+
+    let mut state = empty_state();
+    state.entries = vec![VaultEntryInfo {
+        name: "signing-pat".to_owned(),
+        format: Some("pin-vault4".to_owned()),
+        receiver_present: Some(true),
+        receiver_command: Some("app-cli auth login --stdin".to_owned()),
+        kind: Some("token".to_owned()),
+        description: Some("Multi-app signing token".to_owned()),
+        tags: vec!["ci".to_owned()],
+        expects: None,
+        receiver_target: Some(targets[0].to_owned()),
+        receivers: targets
+            .iter()
+            .map(|t| ReceiverMetadata {
+                target: (*t).to_owned(),
+                command: "app-cli auth login --stdin".to_owned(),
+                tags: vec![],
+                binding: Default::default(),
+                payload_mode: Default::default(),
+            })
+            .collect(),
+    }];
+    state.selected_entry = Some("signing-pat".to_owned());
+    state.inspector_open = true;
+
+    let mut focus_armed = false;
+    let mut out = egui::FullOutput::default();
+    for _ in 0..3 {
+        out = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(palette.surface))
+                    .show(ctx, |ui| {
+                        let _ = render_inline_entry_inspector(
+                            ctx,
+                            ui,
+                            &mut state,
+                            &palette,
+                            now,
+                            &mut focus_armed,
+                        );
+                    });
+            },
+        );
+    }
+
+    assert_no_clipped_shapes(&out.shapes, screen, 2.0);
+
+    let mut tile_rects = Vec::new();
+    let mut send_btn_rects = Vec::new();
+    let mut texts: Vec<(Rect, String)> = Vec::new();
+    walk_shapes(&out.shapes, &mut |_clip, shape| match shape {
+        Shape::Rect(r) if r.blur_width == 0.0 => {
+            if r.fill == palette.field_fill()
+                && r.corner_radius == CornerRadius::same(RADIUS_MD)
+                && r.rect.width() >= 150.0
+            {
+                tile_rects.push(r.rect);
+            } else if r.fill == palette.secondary_container && r.rect.width() >= 36.0 {
+                send_btn_rects.push(r.rect);
+            }
+        }
+        Shape::Text(t) => {
+            let s = t.galley.text().trim();
+            if !s.is_empty() {
+                texts.push((t.visual_bounding_rect(), s.to_owned()));
+            }
+        }
+        _ => {}
+    });
+
+    // Keep only rects that contain a "Send" label (the 4 connected app tiles).
+    let mut app_tiles: Vec<Rect> = tile_rects
+        .into_iter()
+        .filter(|tile| {
+            texts
+                .iter()
+                .any(|(tr, s)| s == "Send" && tile.contains(tr.center()))
+        })
+        .collect();
+    assert_eq!(
+        app_tiles.len(),
+        4,
+        "expected 4 connected app tiles with Send buttons, found {}",
+        app_tiles.len()
+    );
+
+    // Sort by row (min.y) then column (min.x).
+    app_tiles.sort_by(|a, b| {
+        if (a.min.y - b.min.y).abs() > 4.0 {
+            a.min.y.total_cmp(&b.min.y)
+        } else {
+            a.min.x.total_cmp(&b.min.x)
+        }
+    });
+
+    for (row_idx, pair) in app_tiles.chunks_exact(2).enumerate() {
+        let left = pair[0];
+        let right = pair[1];
+        assert!(
+            (left.min.y - right.min.y).abs() <= 1.0,
+            "row {row_idx} app tiles must share identical top min.y: left={left:?}, right={right:?}"
+        );
+        assert!(
+            (left.height() - right.height()).abs() <= 1.0,
+            "row {row_idx} app tiles must share identical height: left={left:?}, right={right:?}"
+        );
+        assert!(
+            right.min.x > left.max.x,
+            "row {row_idx} right tile must sit to the right of left tile: left={left:?}, right={right:?}"
+        );
+    }
+
+    for (idx, tile) in app_tiles.iter().enumerate() {
+        let send_text = texts
+            .iter()
+            .find(|(tr, s)| s == "Send" && tile.contains(tr.center()))
+            .map(|(tr, _)| *tr)
+            .unwrap_or_else(|| panic!("tile {idx} missing Send text"));
+        let send_btn = send_btn_rects
+            .iter()
+            .copied()
+            .find(|br| br.contains(send_text.center()))
+            .unwrap_or(send_text);
+
+        let label_texts: Vec<(Rect, &str)> = texts
+            .iter()
+            .filter(|(tr, s)| s != "Send" && tile.contains(tr.center()))
+            .map(|(tr, s)| (*tr, s.as_str()))
+            .collect();
+        assert!(
+            !label_texts.is_empty(),
+            "tile {idx} missing rendered app label"
+        );
+        for (label_rect, label_str) in label_texts {
+            assert!(
+                label_rect.max.x <= send_btn.min.x + 0.5,
+                "tile {idx} label {label_str:?} ({label_rect:?}) overlaps Send button ({send_btn:?})"
+            );
+        }
+    }
+}
