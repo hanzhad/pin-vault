@@ -861,8 +861,13 @@ impl VaultUiState {
         if clear_viewed {
             self.clear_viewed_secret();
         }
-        let _ = self.refresh();
-        true
+        match self.refresh() {
+            Ok(()) => true,
+            Err(err) => {
+                self.status_banner = Some(StatusBanner::error(friendly_error_message(&err)));
+                false
+            }
+        }
     }
 
     /// Poll the background watcher channel and reload metadata when a change is queued.
