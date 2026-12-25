@@ -10,10 +10,10 @@ use pin_vault_core::storage::ensure_vault_dir;
 use pin_vault_core::{CoreError, OuterLayer, SecretBytes};
 use pin_vault_gui::app::ManagerApp;
 use pin_vault_gui::state::{
-    ActiveDialog, HomeTab, SecretDeliverer, VaultUiState, ViewedSecretState,
+    ActiveDialog, BannerKind, HomeTab, SecretDeliverer, VaultUiState, ViewedSecretState,
 };
 use pin_vault_gui::vault_watch::{
-    capture_vault_snapshot, VaultWatcher, DEFAULT_WATCH_INTERVAL,
+    capture_vault_snapshot, VaultFileStamp, VaultSnapshot, VaultWatcher, DEFAULT_WATCH_INTERVAL,
 };
 use zeroize::Zeroizing;
 
@@ -431,3 +431,68 @@ fn dropping_watcher_and_on_exit_stop_cleanly_within_timeout() {
         "VaultUiState::on_exit() must stop watcher promptly"
     );
 }
+
+#[test]
+fn apply_external_vault_snapshot_returns_false_and_sets_error_on_refresh_failure() {
+    let vault = TempVault::new("refresh-failure");
+    vault.write_entry("alpha", b"alpha-bin-v1", "token", "Alpha", &["ci"]);
+
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).expect("load vault state");
+    state.viewed_secret = Some(sample_viewed_secret("alpha", Instant::now()));
+
+    let mut differing_snapshot = VaultSnapshot::default();
+    differing_snapshot.files.insert(
+        "beta.bin".to_string(),
+        VaultFileStamp {
+            len: 8,
+            modified: None,
+        },
+    );
+
+    // Replace vault_dir with a regular file so MetaStore::list_entries fails cross-platform.
+    fs::remove_dir_all(vault.path()).expect("remove temp vault dir");
+    fs::write(vault.path(), b"not-a-directory").expect("write blocking file");
+
+    let first_applied = state.apply_external_vault_snapshot(differing_snapshot.clone());
+    let first_banner_kind = state.status_banner.as_ref().map(|b| b.kind);
+
+    // Retry with the same differing snapshot while refresh is still failing.
+    state.status_banner = None;
+    let second_applied = state.apply_external_vault_snapshot(differing_snapshot.clone());
+    let second_banner_kind = state.status_banner.as_ref().map(|b| b.kind);
+
+    // Restore vault_dir as a valid directory containing the new entry before asserting.
+    fs::remove_file(vault.path()).expect("remove blocking file");
+    ensure_vault_dir(vault.path()).expect("restore temp vault dir");
+    vault.write_entry("beta", b"beta-bin", "token", "Beta", &["ops"]);
+
+    assert!(
+        !first_applied,
+        "apply_external_vault_snapshot must return false when refresh fails"
+    );
+    assert_eq!(
+        first_banner_kind,
+        Some(BannerKind::Error),
+        "refresh failure must set an Error status banner"
+    );
+    assert!(
+        !second_applied,
+        "retrying the same differing snapshot after failure must still attempt refresh and fail"
+    );
+    assert_eq!(
+        second_banner_kind,
+        Some(BannerKind::Error),
+        "retried refresh failure must set an Error status banner again (vault_snapshot was not advanced)"
+    );
+
+    // Once vault_dir is restored, the same differing snapshot must now apply and load 'beta'.
+    assert!(
+        state.apply_external_vault_snapshot(differing_snapshot),
+        "differing snapshot must succeed after vault_dir is restored"
+    );
+    assert!(
+        state.entries.iter().any(|e| e.name == "beta"),
+        "restored vault reload must load entry 'beta'"
+    );
+}
+
