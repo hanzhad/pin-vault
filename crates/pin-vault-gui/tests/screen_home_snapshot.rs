@@ -359,7 +359,7 @@ fn home_matrix_onboarding_populated_filtered_themes_and_viewports() {
                 1,
                 "populated {theme_name}/{vp_name} must render exactly 1 Primary CTA"
             );
-            assert!(snap.contains_text("Add"));
+            assert!(snap.contains_text("Unlock all"));
             assert!(snap.contains_text("All"));
             assert!(snap.contains_text("Apps"));
             assert!(snap.contains_text("Logins"));
@@ -543,6 +543,7 @@ fn escape_closes_inspector_clears_viewed_secret_and_preserves_search_text() {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_home_with_events(
     ctx: &Context,
     size: Vec2,
