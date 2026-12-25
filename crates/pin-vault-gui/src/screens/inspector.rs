@@ -668,6 +668,7 @@ fn render_edit_more_disclosure(
     let mut do_edit = false;
     let mut do_delete = false;
     let mut do_clear = false;
+    let mut do_unlock_deliver = false;
 
     disclosure_card(
         ui,
@@ -676,9 +677,9 @@ fn render_edit_more_disclosure(
         Icon::Edit,
         "Edit & more",
         if is_unlocked {
-            "Edit, lock, or delete"
+            "Edit, lock, unlock, or delete"
         } else {
-            "Edit or delete"
+            "Edit, unlock, or delete"
         },
         &mut expanded,
         |ui| {
@@ -689,6 +690,10 @@ fn render_edit_more_disclosure(
                     ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_SM);
                     if elevated_button(ui, p, Some(Icon::Edit), "Edit entry", true).clicked() {
                         do_edit = true;
+                    }
+                    if elevated_button(ui, p, Some(Icon::Unlock), "Unlock & deliver", true).clicked()
+                    {
+                        do_unlock_deliver = true;
                     }
                     if is_unlocked && ghost_button(ui, p, "Lock & clear", true).clicked() {
                         do_clear = true;
@@ -749,6 +754,9 @@ fn render_edit_more_disclosure(
 
     if do_edit {
         state.open_update_dialog();
+        *dialog_focus_armed = true;
+    } else if do_unlock_deliver {
+        state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
         *dialog_focus_armed = true;
     } else if do_delete {
         state.open_remove_dialog();

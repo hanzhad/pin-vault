@@ -470,7 +470,7 @@ fn unlock_modal_busy_state_renders_live_delivery_and_blocks_escape() {
         assert!(snap.has_vector_close_icon, "{theme_name}: missing Close icon");
         assert!(snap.contains_text("Unlock & send to apps"));
         assert!(snap.contains_text("Sending..."));
-        assert!(snap.contains_text("Decrypting..."));
+        assert!(snap.rendered_texts.iter().any(|t| t == "Decrypting..."), "{theme_name}: expected exact Decrypting... submit button; texts={:?}", snap.rendered_texts);
         assert!(snap.contains_text("gh-cli"));
         assert!(snap.contains_text("Sent"));
         assert!(snap.contains_text("docker"));
@@ -627,7 +627,7 @@ fn view_secret_modal_input_busy_and_escape_behavior_across_themes() {
             assert!(snap.contains_text("Enter your vault PIN to reveal this value."));
             assert!(snap.contains_text("Revealed values clear automatically after 30 seconds."));
             assert!(snap.contains_text("Incorrect PIN."));
-            assert!(snap.contains_text("Reveal"));
+            assert!(snap.rendered_texts.iter().any(|t| t == "Decrypt"), "{theme_name}: expected exact Decrypt submit button; texts={:?}", snap.rendered_texts);
             assert!(
                 snap.contains_text("Cancel"),
                 "{theme_name}/{size:?}: missing Cancel; texts={:?}, primary_ctas={:?}, shapes={}",

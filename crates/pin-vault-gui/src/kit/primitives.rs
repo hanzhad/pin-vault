@@ -364,7 +364,19 @@ pub fn master_list_row(
     selected: bool,
 ) -> Response {
     let width = ui.available_width().max(160.0);
-    let height = 58.0;
+    let text_max_w = (width - SPACE_COMPACT * 3.0 - 32.0).max(40.0);
+    let title_galley = ui
+        .painter()
+        .layout(title.to_owned(), font_title_md(), p.on_surface, text_max_w);
+    let sub_galley = ui.painter().layout(
+        subtitle.to_owned(),
+        font_body_sm(),
+        p.on_surface_variant,
+        text_max_w,
+    );
+    let title_h = title_galley.size().y;
+    let total_h = title_h + 2.0 + sub_galley.size().y;
+    let height = (total_h + 18.0).max(58.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, title));
 
@@ -405,23 +417,11 @@ pub fn master_list_row(
         paint_icon(ui.painter(), icon_rect, icon, badge_fg);
 
         let text_left = badge_rect.right() + SPACE_COMPACT;
-        let text_max_w = (rect.right() - SPACE_COMPACT - text_left).max(40.0);
-
-        let title_galley = ui
-            .painter()
-            .layout(title.to_owned(), font_title_md(), p.on_surface, text_max_w);
-        let sub_galley = ui.painter().layout(
-            subtitle.to_owned(),
-            font_body_sm(),
-            p.on_surface_variant,
-            text_max_w,
-        );
-        let total_h = title_galley.size().y + 2.0 + sub_galley.size().y;
         let top_y = rect.center().y - total_h * 0.5;
         ui.painter()
             .galley(Pos2::new(text_left, top_y), title_galley, p.on_surface);
         ui.painter().galley(
-            Pos2::new(text_left, top_y + 20.0),
+            Pos2::new(text_left, top_y + title_h + 2.0),
             sub_galley,
             p.on_surface_variant,
         );

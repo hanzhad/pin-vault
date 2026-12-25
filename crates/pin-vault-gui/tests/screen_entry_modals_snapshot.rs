@@ -593,3 +593,104 @@ fn update_modal_clear_then_replace_chip_switches_note_patch_to_set() {
     let after = run_modal_frame(&ctx, Vec2::new(960.0, 620.0), ThemePreference::Light, &mut state, &mut focus_armed);
     assert!(after.contains_text("Enter replacement encrypted note"));
 }
+
+#[test]
+fn add_entry_additional_values_stays_collapsed_after_user_toggle() {
+    use pin_vault_gui::state::SecretDraft;
+
+    let ctx = Context::default();
+    let mut state = make_test_state(false);
+    let mut form = AddEntryForm::new();
+    form.name = "multi-secret".to_owned();
+    form.secret = Zeroizing::new("primary-val".to_owned());
+    form.extra_secrets.push(SecretDraft {
+        key: "secondary-key".to_owned(),
+        value: Zeroizing::new("secondary-val".to_owned()),
+        revealed: false,
+    });
+    state.active_dialog = ActiveDialog::AddEntry(form);
+
+    let size = Vec2::new(960.0, 720.0);
+    let mut focus_armed = false;
+
+    // Initial render auto-opens Additional values on 0 -> 1 transition so extra inputs are visible.
+    let initial = run_modal_frame(&ctx, size, ThemePreference::Light, &mut state, &mut focus_armed);
+    assert!(
+        initial.contains_text("secondary-key") && initial.contains_text("Value 2"),
+        "expected Additional values to auto-open on 0 -> 1 extra_secrets; texts={:?}",
+        initial.rendered_texts
+    );
+
+    // Click the "Additional values" disclosure header to collapse it.
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let mut focus = false;
+    let out = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            let palette = apply_kit_theme(ctx, ThemePreference::Light);
+            render_entry_modals(ctx, &mut state, &palette, &NoopOuterLayer, &mut focus);
+        },
+    );
+    let mut header_pos = None;
+    fn find_header(shape: &egui::Shape, label: &str, out: &mut Option<Pos2>) {
+        match shape {
+            egui::Shape::Text(t) if t.galley.job.text.trim() == label => {
+                *out = Some(t.visual_bounding_rect().center());
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|c| find_header(c, label, out)),
+            _ => {}
+        }
+    }
+    for cs in &out.shapes {
+        find_header(&cs.shape, "Additional values", &mut header_pos);
+    }
+    let target = header_pos.expect("Additional values header must be rendered");
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                Event::PointerMoved(target),
+                Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ctx| {
+            let palette = apply_kit_theme(ctx, ThemePreference::Light);
+            render_entry_modals(ctx, &mut state, &palette, &NoopOuterLayer, &mut focus);
+        },
+    );
+
+    // Run 2 subsequent frames and verify Additional values stays collapsed and extra inputs remain hidden.
+    for frame_idx in 0..2 {
+        let after =
+            run_modal_frame(&ctx, size, ThemePreference::Light, &mut state, &mut focus_armed);
+        assert!(
+            after.contains_text("Additional values"),
+            "frame {frame_idx}: header must remain visible"
+        );
+        assert!(
+            !after.contains_text("Value 2") && !after.contains_text("Primary value label (optional)"),
+            "frame {frame_idx}: Add value button must stay hidden while collapsed; texts={:?}",
+            after.rendered_texts
+        );
+        assert!(
+            !after.contains_text("secondary-key"),
+            "frame {frame_idx}: extra value key input must stay hidden while collapsed; texts={:?}",
+            after.rendered_texts
+        );
+    }
+}

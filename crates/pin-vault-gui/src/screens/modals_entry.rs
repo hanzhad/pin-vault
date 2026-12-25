@@ -576,6 +576,13 @@ pub fn render_add_entry_modal(
 
                     if form.mode == AddEntryMode::Secret {
                         let extra_count = form.extra_secrets.len();
+                        let extra_count_id = Id::new("add_entry_extra_count");
+                        let prev_extra_count =
+                            ctx.data(|d| d.get_temp::<usize>(extra_count_id).unwrap_or(0));
+                        if extra_count > prev_extra_count {
+                            extra_open = true;
+                        }
+                        ctx.data_mut(|d| d.insert_temp(extra_count_id, extra_count));
                         let extra_summary = if extra_count == 0 {
                             "Optional".to_owned()
                         } else if extra_count == 1 {
@@ -583,9 +590,6 @@ pub fn render_add_entry_modal(
                         } else {
                             format!("{extra_count} extra")
                         };
-                        if extra_count > 0 {
-                            extra_open = true;
-                        }
                         disclosure_card(
                             ui,
                             p,

@@ -770,10 +770,22 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
     let ctx = new_ctx();
     let t0 = Instant::now();
 
-    let _ = run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 initial", false, 1);
+    let (_, out0) = run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 initial", false, 0);
 
-    // Open Unlock for svc-token even though .meta falsely says receiver_present=false; .bin must still deliver.
-    app.state.open_unlock_dialog(UnlockScope::Selected("svc-token".to_string()));
+    // Expand "Edit & more" and click rendered "Unlock & deliver" even though .meta falsely says receiver_present=false.
+    let edit_more_btn = find_ui_center(&ctx, &out0, "Edit & more");
+    let _ = click_manager(&ctx, &mut app, 960.0, 620.0, edit_more_btn, t0);
+    let (_, expanded_out) =
+        run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 edit-more open", false, 0);
+    let unlock_btn = find_ui_center(&ctx, &expanded_out, "Unlock & deliver");
+    let _ = click_manager(&ctx, &mut app, 960.0, 620.0, unlock_btn, t0);
+    assert!(matches!(
+        app.state.active_dialog,
+        ActiveDialog::Unlock {
+            scope: UnlockScope::Selected(ref name),
+            ..
+        } if name == "svc-token"
+    ));
     if let ActiveDialog::Unlock {
         pin: ref mut p, ..
     } = app.state.active_dialog
