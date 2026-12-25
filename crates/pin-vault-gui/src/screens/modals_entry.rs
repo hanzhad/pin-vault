@@ -6,10 +6,10 @@ use pin_vault_core::OuterLayer;
 use crate::kit::icons::Icon;
 use crate::kit::primitives::{
     alert_banner, clear_sensitive_memory, danger_button, disclosure_card, field_error,
-    filter_chip, floating_sheet, ghost_button, icon_button, indeterminate_bar, primary_button,
-    secondary_button, secondary_button_with_icon, segmented_control, sensitive_text_field,
-    status_badge, surface_panel, tactile_pin_field, text_field, tonal_button_with_icon, AlertTone,
-    BadgeTone,
+    filter_chip, floating_sheet, ghost_button, icon_button, indeterminate_bar, nested_item_card,
+    primary_button, secondary_button, secondary_button_with_icon, segmented_control,
+    sensitive_text_field, status_badge, surface_panel, tactile_pin_field, text_area, text_field,
+    tonal_button_with_icon, AlertTone, BadgeTone, TextAreaOptions,
 };
 use crate::kit::tokens::{
     font_body_md, font_body_sm, font_label_md, font_title_sm, Palette, EDITOR_SHEET_MAX_WIDTH,
@@ -153,28 +153,24 @@ fn render_kind_selector(
     err: Option<&str>,
 ) {
     field_label(ui, p, "Kind (optional)");
-    ui.horizontal_wrapped(|ui| {
+    let draw_chips = |ui: &mut egui::Ui, kind: &mut String| {
         for preset in QUICK_KINDS {
             let selected = kind.trim().eq_ignore_ascii_case(preset);
             if filter_chip(ui, p, preset, selected).clicked() {
-                if selected {
-                    kind.clear();
-                } else {
-                    *kind = (*preset).to_owned();
-                }
+                if selected { kind.clear(); } else { *kind = (*preset).to_owned(); }
             }
         }
-    });
-    ui.add_space(SPACE_XS);
-    let _ = text_field(
-        ui,
-        p,
-        Id::new((id_prefix, "kind_input")),
-        kind,
-        "Custom kind (e.g. token, api-key)",
-        false,
-        err.is_some(),
-    );
+    };
+    let draw_input = |ui: &mut egui::Ui, kind: &mut String| {
+        let _ = text_field(ui, p, Id::new((id_prefix, "kind_input")), kind, "Custom kind (e.g. token, api-key)", false, err.is_some());
+    };
+    if ui.available_width() >= 560.0 {
+        ui.horizontal(|ui| { draw_chips(ui, kind); draw_input(ui, kind); });
+    } else {
+        ui.horizontal_wrapped(|ui| draw_chips(ui, kind));
+        ui.add_space(SPACE_XS);
+        draw_input(ui, kind);
+    }
     field_error(ui, p, err);
 }
 
@@ -207,6 +203,10 @@ fn receiver_probe_badge(
     }
 }
 
+fn receiver_cmd_options(hint: &str, has_error: bool) -> TextAreaOptions<'_> {
+    TextAreaOptions { hint, monospace: true, sensitive: false, allow_newlines: false, min_rows: 2, max_height: 112.0, has_error, enabled: true }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_multi_receiver_editor(
     ui: &mut egui::Ui,
@@ -217,7 +217,6 @@ fn render_multi_receiver_editor(
     probe_cache: &mut ReceiverProbeCache,
     receiver_err: Option<&str>,
     expects_err: Option<&str>,
-    advanced_open: &mut bool,
     changed: &mut bool,
 ) {
     ui.horizontal(|ui| {
@@ -236,8 +235,6 @@ fn render_multi_receiver_editor(
         }
     });
 
-    ui.add_space(SPACE_SM);
-
     if receivers.is_empty() {
         ui.add(
             egui::Label::new(
@@ -250,135 +247,45 @@ fn render_multi_receiver_editor(
     } else {
         let mut remove_idx = None;
         for (idx, draft) in receivers.iter_mut().enumerate() {
-            surface_panel(
-                ui,
-                p.elevated_surface_fill(),
-                RADIUS_DEFAULT,
-                Margin::same(SPACE_COMPACT as i8),
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("App {}", idx + 1))
-                                .font(font_title_sm())
-                                .color(p.on_surface),
-                        );
-                        receiver_probe_badge(ui, p, &draft.command, probe_cache);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_button(ui, p, Icon::Trash, "Remove connected app", true)
-                                .clicked()
-                            {
-                                remove_idx = Some(idx);
-                            }
-                        });
+            nested_item_card(ui, p, |ui| {
+                ui.spacing_mut().item_spacing.y = SPACE_XS;
+                ui.horizontal(|ui| {
+                    let title = if draft.target.trim().is_empty() { format!("Command {}", idx + 1) } else { draft.target.trim().to_owned() };
+                    ui.label(RichText::new(title).font(font_title_sm()).color(p.on_surface));
+                    receiver_probe_badge(ui, p, &draft.command, probe_cache);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, p, Icon::Trash, "Remove connected app", true).clicked() {
+                            remove_idx = Some(idx);
+                        }
                     });
-                    ui.add_space(SPACE_XS);
+                });
 
-                    let card_avail = ui.available_width();
-                    if card_avail >= 560.0 {
-                        let gap = SPACE_SM;
-                        let inner_w = (card_avail - gap).max(200.0);
-                        let label_w = (inner_w * 0.30).max(120.0);
-                        let cmd_w = (inner_w - label_w).max(160.0);
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(label_w, 0.0),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_min_width(label_w);
-                                    ui.set_max_width(label_w);
-                                    field_label(ui, p, "App label");
-                                    if text_field(
-                                        ui,
-                                        p,
-                                        Id::new((id_prefix, "recv_target", idx)),
-                                        &mut draft.target,
-                                        "e.g. gh-cli, wsl",
-                                        false,
-                                        false,
-                                    )
-                                    .changed()
-                                    {
-                                        *changed = true;
-                                    }
-                                },
-                            );
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(cmd_w, 0.0),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_min_width(cmd_w);
-                                    ui.set_max_width(cmd_w);
-                                    field_label(ui, p, "Command");
-                                    if text_field(
-                                        ui,
-                                        p,
-                                        Id::new((id_prefix, "recv_cmd", idx)),
-                                        &mut draft.command,
-                                        "Executable and arguments",
-                                        true,
-                                        false,
-                                    )
-                                    .changed()
-                                    {
-                                        *changed = true;
-                                    }
-                                },
-                            );
-                        });
-                    } else {
-                        field_label(ui, p, "App label");
-                        if text_field(
-                            ui,
-                            p,
-                            Id::new((id_prefix, "recv_target", idx)),
-                            &mut draft.target,
-                            "e.g. gh-cli, wsl",
-                            false,
-                            false,
-                        )
-                        .changed()
-                        {
-                            *changed = true;
-                        }
-                        ui.add_space(SPACE_XS);
+                let card_avail = ui.available_width();
+                let mut render_label = |ui: &mut egui::Ui| -> bool {
+                    field_label(ui, p, "App label");
+                    text_field(ui, p, Id::new((id_prefix, "recv_target", idx)), &mut draft.target, "e.g. gh-cli, wsl", false, false).changed()
+                };
+                let mut render_tags = |ui: &mut egui::Ui| -> bool {
+                    field_label(ui, p, "App tags (optional)");
+                    text_field(ui, p, Id::new((id_prefix, "recv_tags", idx)), &mut draft.tags_csv, "Comma-separated tags (e.g. dev, wsl)", false, false).changed()
+                };
+                if card_avail >= 460.0 {
+                    let col_w = ((card_avail - SPACE_SM) * 0.5).max(140.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_SM;
+                        ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), Layout::top_down(Align::Min), |ui| { ui.set_min_width(col_w); ui.set_max_width(col_w); *changed |= render_label(ui); });
+                        ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), Layout::top_down(Align::Min), |ui| { ui.set_min_width(col_w); ui.set_max_width(col_w); *changed |= render_tags(ui); });
+                    });
+                } else {
+                    *changed |= render_label(ui);
+                    *changed |= render_tags(ui);
+                }
 
-                        field_label(ui, p, "Command");
-                        if text_field(
-                            ui,
-                            p,
-                            Id::new((id_prefix, "recv_cmd", idx)),
-                            &mut draft.command,
-                            "Executable and arguments",
-                            true,
-                            false,
-                        )
-                        .changed()
-                        {
-                            *changed = true;
-                        }
-                    }
-
-                    if *advanced_open {
-                        ui.add_space(SPACE_XS);
-                        field_label(ui, p, "App tags (optional)");
-                        if text_field(
-                            ui,
-                            p,
-                            Id::new((id_prefix, "recv_tags", idx)),
-                            &mut draft.tags_csv,
-                            "Comma-separated tags (e.g. dev, wsl)",
-                            false,
-                            false,
-                        )
-                        .changed()
-                        {
-                            *changed = true;
-                        }
-                    }
-                },
-            );
-            ui.add_space(SPACE_XS);
+                field_label(ui, p, "Command");
+                if text_area(ui, p, Id::new((id_prefix, "recv_cmd", idx)), &mut draft.command, receiver_cmd_options("Executable and arguments", false)).changed() {
+                    *changed = true;
+                }
+            });
         }
         if let Some(idx) = remove_idx {
             receivers.remove(idx);
@@ -387,35 +294,9 @@ fn render_multi_receiver_editor(
     }
 
     field_error(ui, p, receiver_err);
-    ui.add_space(SPACE_XS);
-
-    let adv_summary = if expects.trim().is_empty() {
-        "Optional".to_owned()
-    } else {
-        expects.trim().to_owned()
-    };
-    disclosure_card(
-        ui,
-        p,
-        Id::new((id_prefix, "advanced_options_card")),
-        Icon::Settings,
-        "Advanced options",
-        &adv_summary,
-        advanced_open,
-        |ui| {
-            field_label(ui, p, "Expected format (optional)");
-            let _ = text_field(
-                ui,
-                p,
-                Id::new((id_prefix, "expects")),
-                expects,
-                "e.g. GitHub PAT",
-                false,
-                expects_err.is_some(),
-            );
-            field_error(ui, p, expects_err);
-        },
-    );
+    field_label(ui, p, "Expected format (optional)");
+    let _ = text_field(ui, p, Id::new((id_prefix, "expects")), expects, "e.g. GitHub PAT", false, expects_err.is_some());
+    field_error(ui, p, expects_err);
 }
 
 fn format_note_tags_summary(note: &str, tags_csv: &str) -> String {
@@ -435,30 +316,8 @@ fn format_note_tags_summary(note: &str, tags_csv: &str) -> String {
     }
 }
 
-fn format_update_delivery_summary(
-    receiver_count: usize,
-    replace_secret: bool,
-    note_patch: &FieldPatch<zeroize::Zeroizing<String>>,
-) -> String {
-    let mut parts = Vec::new();
-    if receiver_count == 1 {
-        parts.push("1 app".to_owned());
-    } else if receiver_count > 1 {
-        parts.push(format!("{receiver_count} apps"));
-    }
-    if replace_secret {
-        parts.push("rotate value".to_owned());
-    }
-    match note_patch {
-        FieldPatch::Set(_) => parts.push("replace note".to_owned()),
-        FieldPatch::Clear => parts.push("clear note".to_owned()),
-        FieldPatch::Keep => {}
-    }
-    if parts.is_empty() {
-        "Vault-only".to_owned()
-    } else {
-        parts.join(" · ")
-    }
+fn format_update_receivers_summary(receiver_count: usize) -> String {
+    match receiver_count { 0 => "Vault-only".to_owned(), 1 => "1 command".to_owned(), n => format!("{n} commands") }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -513,10 +372,8 @@ pub fn render_add_entry_modal(
 
     let note_reveal_id = Id::new("add_entry_note_reveal");
     let extra_open_id = Id::new("add_entry_extra_open");
-    let adv_open_id = Id::new("add_entry_adv_open");
     let mut show_note = read_temp_bool(ctx, note_reveal_id, true);
     let mut extra_open = read_temp_bool(ctx, extra_open_id, false);
-    let mut adv_open = read_temp_bool(ctx, adv_open_id, false);
     let mut action = ModalAction::None;
 
     let sheet_w = if step == DialogStep::Form {
@@ -823,21 +680,13 @@ pub fn render_add_entry_modal(
                             p,
                             Id::new("add_entry_connected_apps_card"),
                             Icon::App,
-                            "Connected apps",
+                            "Receiver commands",
                             &apps_summary,
                             &mut delivery_open,
                             |ui| {
                                 if form.receivers.is_empty() {
                                     field_label(ui, p, "Command (optional)");
-                                    let _ = text_field(
-                                        ui,
-                                        p,
-                                        Id::new("add_entry_receiver_single"),
-                                        &mut form.receiver,
-                                        "e.g. ssh prod-host deploy",
-                                        true,
-                                        form.field_errors.receiver.is_some(),
-                                    );
+                                    let _ = text_area(ui, p, Id::new("add_entry_receiver_single"), &mut form.receiver, receiver_cmd_options("e.g. ssh prod-host deploy", form.field_errors.receiver.is_some()));
                                     field_error(ui, p, form.field_errors.receiver.as_deref());
                                     ui.add_space(SPACE_SM);
                                     ui.horizontal(|ui| {
@@ -880,33 +729,9 @@ pub fn render_add_entry_modal(
                                         }
                                     });
                                     ui.add_space(SPACE_SM);
-                                    let adv_summary = if form.expects.trim().is_empty() {
-                                        "Optional".to_owned()
-                                    } else {
-                                        form.expects.trim().to_owned()
-                                    };
-                                    disclosure_card(
-                                        ui,
-                                        p,
-                                        Id::new("add_entry_single_advanced_card"),
-                                        Icon::Settings,
-                                        "Advanced options",
-                                        &adv_summary,
-                                        &mut adv_open,
-                                        |ui| {
-                                            field_label(ui, p, "Expected format (optional)");
-                                            let _ = text_field(
-                                                ui,
-                                                p,
-                                                Id::new("add_entry_expects"),
-                                                &mut form.expects,
-                                                "e.g. GitHub PAT",
-                                                false,
-                                                form.field_errors.expects.is_some(),
-                                            );
-                                            field_error(ui, p, form.field_errors.expects.as_deref());
-                                        },
-                                    );
+                                    field_label(ui, p, "Expected format (optional)");
+                                    let _ = text_field(ui, p, Id::new("add_entry_expects"), &mut form.expects, "e.g. GitHub PAT", false, form.field_errors.expects.is_some());
+                                    field_error(ui, p, form.field_errors.expects.as_deref());
                                 } else {
                                     let mut changed = false;
                                     render_multi_receiver_editor(
@@ -918,7 +743,6 @@ pub fn render_add_entry_modal(
                                         &mut state.receiver_probe_cache,
                                         form.field_errors.receiver.as_deref(),
                                         form.field_errors.expects.as_deref(),
-                                        &mut adv_open,
                                         &mut changed,
                                     );
                                     if changed {
@@ -1037,7 +861,6 @@ pub fn render_add_entry_modal(
 
     store_temp_bool(ctx, note_reveal_id, show_note);
     store_temp_bool(ctx, extra_open_id, extra_open);
-    store_temp_bool(ctx, adv_open_id, adv_open);
 
     if !busy {
         if outcome.closed {
@@ -1115,10 +938,8 @@ pub fn render_update_entry_modal(
 
     let note_reveal_id = Id::new("update_entry_note_reveal");
     let note_card_id = Id::new("update_entry_note_card_open");
-    let adv_open_id = Id::new("update_entry_adv_open");
     let mut show_note = read_temp_bool(ctx, note_reveal_id, true);
     let mut note_card_open = read_temp_bool(ctx, note_card_id, false);
-    let mut adv_open = read_temp_bool(ctx, adv_open_id, false);
     let mut action = ModalAction::None;
 
     let sheet_w = if step == DialogStep::Form {
@@ -1161,7 +982,7 @@ pub fn render_update_entry_modal(
                         "Comma-separated tags (e.g. prod, ci)",
                         form.field_errors.tags.as_deref(),
                         Some(dialog_focus_armed),
-                        SPACE_COMPACT,
+                        SPACE_XS,
                     );
 
                     render_kind_selector(
@@ -1171,7 +992,7 @@ pub fn render_update_entry_modal(
                         &mut form.kind,
                         form.field_errors.kind.as_deref(),
                     );
-                    ui.add_space(SPACE_MD);
+                    ui.add_space(SPACE_XS);
 
                     let current_patch = form.resolved_note_patch();
                     let note_summary = match current_patch {
@@ -1234,22 +1055,16 @@ pub fn render_update_entry_modal(
                             }
                         },
                     );
-                    ui.add_space(SPACE_SM);
-
-                    let summary = format_update_delivery_summary(
-                        form.receivers.len(),
-                        form.replace_secret,
-                        &form.resolved_note_patch(),
-                    );
+                    let summary = format_update_receivers_summary(form.receivers.len());
                     let mut receivers_changed = false;
                     disclosure_card(
                         ui,
                         p,
                         Id::new("update_entry_delivery_card"),
                         Icon::App,
-                        "Connected apps & rotation",
+                        "Receiver commands",
                         &summary,
-                        &mut form.delivery_section_open,
+                        &mut form.receivers_section_open,
                         |ui| {
                             render_multi_receiver_editor(
                                 ui,
@@ -1260,37 +1075,26 @@ pub fn render_update_entry_modal(
                                 &mut state.receiver_probe_cache,
                                 form.field_errors.receiver.as_deref(),
                                 form.field_errors.expects.as_deref(),
-                                &mut adv_open,
                                 &mut receivers_changed,
                             );
-
-                            ui.add_space(SPACE_MD);
-                            ui.checkbox(
-                                &mut form.replace_secret,
-                                RichText::new("Replace secret value")
-                                    .font(font_body_md())
-                                    .color(p.on_surface),
-                            );
-                            if form.replace_secret {
-                                ui.add_space(SPACE_XS);
-                                let _ = sensitive_text_field(
-                                    ui,
-                                    p,
-                                    Id::new("update_entry_secret"),
-                                    &mut form.secret,
-                                    &mut form.secret_revealed,
-                                    "Enter replacement secret value",
-                                    false,
-                                    form.field_errors.secret.is_some(),
-                                );
-                                field_error(ui, p, form.field_errors.secret.as_deref());
-                            }
                         },
                     );
                     if receivers_changed {
-                        form.replace_receiver = true;
+                        form.replace_receiver = form.receivers_modified();
                         form.sync_receiver_mode();
                     }
+                    let replace_summary = if form.replace_secret { "Will replace" } else { "Keep current" };
+                    let mut replace_secret_open = form.replace_secret_section_open;
+                    disclosure_card(ui, p, Id::new("update_entry_replace_secret_card"), Icon::Key, "Replace secret value", replace_summary, &mut replace_secret_open, |ui| {
+                        let mut enabled = form.replace_secret;
+                        if ui.checkbox(&mut enabled, RichText::new("Set a new secret value on save").font(font_body_md()).color(p.on_surface)).changed() { form.set_replace_secret(enabled); }
+                        if form.replace_secret {
+                            ui.add_space(SPACE_XS);
+                            let _ = sensitive_text_field(ui, p, Id::new("update_entry_secret"), &mut form.secret, &mut form.secret_revealed, "Enter replacement secret value", false, form.field_errors.secret.is_some());
+                            field_error(ui, p, form.field_errors.secret.as_deref());
+                        }
+                    });
+                    form.replace_secret_section_open = replace_secret_open;
 
                     ui.add_space(SPACE_MD);
                     ui.horizontal(|ui| {
@@ -1357,7 +1161,6 @@ pub fn render_update_entry_modal(
 
     store_temp_bool(ctx, note_reveal_id, show_note);
     store_temp_bool(ctx, note_card_id, note_card_open);
-    store_temp_bool(ctx, adv_open_id, adv_open);
 
     if !busy {
         if outcome.closed {

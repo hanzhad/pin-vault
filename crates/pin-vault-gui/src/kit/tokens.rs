@@ -325,6 +325,16 @@ impl Palette {
         }
     }
 
+    pub const fn disclosure_card_fill(&self) -> Color32 { self.surface_container_low }
+    pub const fn nested_card_fill(&self) -> Color32 { if self.is_dark { self.surface_container_high } else { self.surface_container_lowest } }
+    pub const fn input_fill(&self) -> Color32 { self.surface_container_lowest }
+    pub fn subtle_border_stroke(&self) -> Stroke { Stroke::new(1.0_f32, self.outline_variant) }
+    pub fn input_hover_stroke(&self) -> Stroke { Stroke::new(1.0_f32, self.outline) }
+    pub const fn segmented_track_fill(&self) -> Color32 { if self.is_dark { self.surface } else { self.surface_container } }
+    pub const fn segmented_thumb_fill(&self) -> Color32 { if self.is_dark { self.surface_container_highest } else { self.surface_container_lowest } }
+    pub const fn locked_overlay_fill(&self) -> Color32 { if self.is_dark { self.surface_container } else { self.surface_container_high } }
+    pub const fn locked_overlay_hover_fill(&self) -> Color32 { if self.is_dark { self.surface_container_high } else { self.surface_container_highest } }
+
     /// Surface fill for the sidebar search input.
     pub const fn search_fill(&self) -> Color32 {
         if self.is_dark {
@@ -556,8 +566,13 @@ pub fn apply_kit_theme(ctx: &egui::Context, pref: ThemePreference) -> Palette {
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
     visuals.widgets.inactive.corner_radius = control_radius;
 
-    visuals.widgets.hovered.bg_fill = p.surface_container;
-    visuals.widgets.hovered.weak_bg_fill = p.surface_container;
+    let hover_bg = if p.is_dark {
+        p.surface_container_high
+    } else {
+        p.surface_container
+    };
+    visuals.widgets.hovered.bg_fill = hover_bg;
+    visuals.widgets.hovered.weak_bg_fill = hover_bg;
     visuals.widgets.hovered.bg_stroke = Stroke::NONE;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, p.on_surface);
     visuals.widgets.hovered.corner_radius = control_radius;

@@ -31,6 +31,7 @@ pub enum ButtonVariant {
 }
 
 fn button_colors(p: &Palette, variant: ButtonVariant) -> (Color32, Color32, Color32) {
+    let subtle_hover = if p.is_dark { p.surface_container_high } else { p.surface_container };
     match variant {
         ButtonVariant::Primary => (p.primary, p.on_primary_container, p.on_primary),
         ButtonVariant::Secondary => (
@@ -40,7 +41,7 @@ fn button_colors(p: &Palette, variant: ButtonVariant) -> (Color32, Color32, Colo
         ),
         ButtonVariant::Elevated => (
             p.elevated_surface_fill(),
-            p.surface_container,
+            subtle_hover,
             p.on_surface,
         ),
         ButtonVariant::Tonal => (
@@ -50,7 +51,7 @@ fn button_colors(p: &Palette, variant: ButtonVariant) -> (Color32, Color32, Colo
         ),
         ButtonVariant::Ghost => (
             Color32::TRANSPARENT,
-            p.surface_container,
+            subtle_hover,
             p.on_surface_variant,
         ),
         ButtonVariant::Danger => (p.error, p.on_error_container, p.on_error),
@@ -122,6 +123,8 @@ pub fn styled_button(
                 Stroke::new(2.0_f32, p.primary),
                 egui::StrokeKind::Outside,
             );
+        } else if variant == ButtonVariant::Secondary && p.is_dark && enabled {
+            ui.painter().rect_stroke(rect, radius, p.subtle_border_stroke(), egui::StrokeKind::Inside);
         }
 
         let content_w = galley.size().x + icon_w;
@@ -277,7 +280,8 @@ pub fn icon_button(
     if ui.is_rect_visible(rect) {
         let radius = CornerRadius::same(RADIUS_DEFAULT);
         if enabled && (response.hovered() || response.is_pointer_button_down_on()) {
-            ui.painter().rect_filled(rect, radius, p.surface_container);
+            let hover = if p.is_dark { p.surface_container_high } else { p.surface_container };
+            ui.painter().rect_filled(rect, radius, hover);
         }
         if response.has_focus() && enabled {
             ui.painter().rect_stroke(
@@ -660,8 +664,8 @@ pub fn segmented_control(
     let seg_count = labels.len() as f32;
     let seg_w = ((avail_w - inner_pad * 2.0 - gap * (seg_count - 1.0)) / seg_count).max(48.0);
 
-    egui::Frame::NONE
-        .fill(p.field_fill())
+    let frame_resp = egui::Frame::NONE
+        .fill(p.segmented_track_fill())
         .corner_radius(CornerRadius::same(RADIUS_MD))
         .inner_margin(Margin::same(inner_pad as i8))
         .show(ui, |ui| {
@@ -682,10 +686,10 @@ pub fn segmented_control(
                                 ui.painter().add(sh.as_shape(rect, radius));
                             }
                             ui.painter()
-                                .rect_filled(rect, radius, p.elevated_surface_fill());
+                                .rect_filled(rect, radius, p.segmented_thumb_fill());
                         } else if resp.hovered() {
-                            ui.painter()
-                                .rect_filled(rect, radius, p.surface_container);
+                            let hover = if p.is_dark { p.surface_container_high } else { p.surface_container_low };
+                            ui.painter().rect_filled(rect, radius, hover);
                         }
                         if resp.has_focus() {
                             ui.painter().rect_stroke(
@@ -717,6 +721,7 @@ pub fn segmented_control(
                 }
             });
         });
+    ui.painter().rect_stroke(frame_resp.response.rect, CornerRadius::same(RADIUS_MD), p.subtle_border_stroke(), egui::StrokeKind::Inside);
 
     next_selected
 }
@@ -750,6 +755,13 @@ pub fn surface_panel<R>(
         })
 }
 
+/// Nested item card (`nested_card_fill` + `subtle_border_stroke`, `RADIUS_DEFAULT`).
+pub fn nested_item_card<R>(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> InnerResponse<R> {
+    let resp = surface_panel(ui, p.nested_card_fill(), RADIUS_DEFAULT, Margin::same(SPACE_COMPACT as i8), add_contents);
+    ui.painter().rect_stroke(resp.response.rect, CornerRadius::same(RADIUS_DEFAULT), p.subtle_border_stroke(), egui::StrokeKind::Inside);
+    resp
+}
+
 /// Borderless tonal top header bar (`surface-container-low`, zero 1px bottom divider).
 pub fn header_bar<R>(
     ui: &mut egui::Ui,
@@ -778,9 +790,9 @@ pub fn disclosure_card<R>(
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
     let mut inner = None;
-    surface_panel(
+    let panel = surface_panel(
         ui,
-        p.field_fill(),
+        p.disclosure_card_fill(),
         RADIUS_MD,
         Margin::symmetric(SPACE_MD as i8, SPACE_SM as i8),
         |ui| {
@@ -797,11 +809,8 @@ pub fn disclosure_card<R>(
 
             if ui.is_rect_visible(rect) {
                 if response.hovered() {
-                    ui.painter().rect_filled(
-                        rect,
-                        CornerRadius::same(RADIUS_DEFAULT),
-                        p.surface_container,
-                    );
+                    let hover = if p.is_dark { p.surface_container_high } else { p.surface_container };
+                    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_DEFAULT), hover);
                 }
                 let icon_rect = Rect::from_center_size(
                     Pos2::new(rect.left() + 14.0, rect.center().y),
@@ -857,6 +866,7 @@ pub fn disclosure_card<R>(
             }
         },
     );
+    ui.painter().rect_stroke(panel.response.rect, CornerRadius::same(RADIUS_MD), p.subtle_border_stroke(), egui::StrokeKind::Inside);
     inner
 }
 
@@ -1076,7 +1086,7 @@ pub fn snackbar(
     let icon_color = match tone {
         SnackbarTone::Neutral => p.inverse_on_surface,
         SnackbarTone::Success => p.inverse_primary,
-        SnackbarTone::Error => p.error,
+        SnackbarTone::Error => if p.is_dark { p.error_container } else { p.error },
     };
     let max_w = (ctx.screen_rect().width() - 48.0).clamp(240.0, 520.0);
 
@@ -1200,7 +1210,7 @@ pub fn filter_chip(ui: &mut egui::Ui, p: &Palette, label: &str, selected: bool) 
 
     if ui.is_rect_visible(rect) {
         let fill = if response.hovered() && !selected {
-            p.surface_container
+            if p.is_dark { p.surface_container_high } else { p.surface_container }
         } else {
             bg
         };
@@ -1213,6 +1223,8 @@ pub fn filter_chip(ui: &mut egui::Ui, p: &Palette, label: &str, selected: bool) 
                 Stroke::new(2.0_f32, p.primary),
                 egui::StrokeKind::Outside,
             );
+        } else if !selected {
+            ui.painter().rect_stroke(rect, radius, p.subtle_border_stroke(), egui::StrokeKind::Inside);
         }
         let pos = Pos2::new(
             rect.center().x - galley.size().x * 0.5,
@@ -1320,7 +1332,12 @@ pub fn search_pill(
     }
 }
 
-/// Filled single-line text field (`field_fill`, 2px focus/error ring, 0 idle border).
+fn paint_input_border(ui: &egui::Ui, p: &Palette, rect: Rect, has_error: bool, focused: bool, hovered: bool) {
+    let stroke = if has_error { Stroke::new(2.0_f32, p.error) } else if focused { Stroke::new(2.0_f32, p.primary) } else if hovered { p.input_hover_stroke() } else { p.subtle_border_stroke() };
+    ui.painter().rect_stroke(rect, CornerRadius::same(RADIUS_DEFAULT), stroke, egui::StrokeKind::Inside);
+}
+
+/// Filled single-line text field (`input_fill`, subtle idle border, hover border, 2px focus/error ring).
 pub fn text_field(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1331,24 +1348,12 @@ pub fn text_field(
     has_error: bool,
 ) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
-    let stroke = if has_error {
-        Stroke::new(2.0_f32, p.error)
-    } else if focused {
-        Stroke::new(2.0_f32, p.primary)
-    } else {
-        Stroke::NONE
-    };
     let outer_w = ui.available_width();
-    let inner_w = if outer_w.is_finite() {
-        (outer_w - 28.0).max(80.0)
-    } else {
-        240.0
-    };
+    let inner_w = if outer_w.is_finite() { (outer_w - 28.0).max(80.0) } else { 240.0 };
     let mut input_resp = None;
 
-    egui::Frame::NONE
-        .fill(p.field_fill())
-        .stroke(stroke)
+    let frame_resp = egui::Frame::NONE
+        .fill(p.input_fill())
         .corner_radius(CornerRadius::same(RADIUS_DEFAULT))
         .inner_margin(Margin::symmetric(14, SPACE_SM as i8))
         .show(ui, |ui| {
@@ -1367,7 +1372,47 @@ pub fn text_field(
             input_resp = Some(resp);
         });
 
-    input_resp.expect("text_field renders input")
+    let resp = input_resp.expect("text_field renders input");
+    paint_input_border(ui, p, frame_resp.response.rect, has_error, focused, resp.hovered() || ui.rect_contains_pointer(frame_resp.response.rect));
+    resp
+}
+
+/// Options for the multiline wrapping `text_area` primitive.
+#[derive(Debug, Clone, Copy)]
+pub struct TextAreaOptions<'a> {
+    pub hint: &'a str, pub monospace: bool, pub sensitive: bool, pub allow_newlines: bool,
+    pub min_rows: usize, pub max_height: f32, pub has_error: bool, pub enabled: bool,
+}
+impl Default for TextAreaOptions<'_> {
+    fn default() -> Self { Self { hint: "", monospace: false, sensitive: false, allow_newlines: true, min_rows: 3, max_height: 160.0, has_error: false, enabled: true } }
+}
+
+fn normalize_single_line_text(buf: &mut String) {
+    if buf.contains('\r') || buf.contains('\n') { *buf = buf.replace("\r\n", " ").replace(['\r', '\n'], " "); }
+}
+
+/// Multiline wrapping text area (`input_fill`, subtle/hover/focus/error border, optional undoer wipe).
+pub fn text_area(ui: &mut egui::Ui, p: &Palette, id: Id, buf: &mut String, opts: TextAreaOptions<'_>) -> Response {
+    if !opts.allow_newlines { normalize_single_line_text(buf); }
+    let focused = ui.memory(|m| m.has_focus(id));
+    let outer_w = ui.available_width();
+    let inner_w = if outer_w.is_finite() { (outer_w - 28.0).max(80.0) } else { 240.0 };
+    let frame_resp = egui::Frame::NONE.fill(p.input_fill()).corner_radius(CornerRadius::same(RADIUS_DEFAULT)).inner_margin(Margin::symmetric(14, 6)).show(ui, |ui| {
+        ui.set_min_width(inner_w); ui.set_max_width(inner_w);
+        let edit_w = (inner_w - 10.0).max(60.0);
+        egui::ScrollArea::vertical().id_salt(id.with("scroll")).min_scrolled_height(0.0).max_height(opts.max_height.max(40.0)).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
+            let mut edit = egui::TextEdit::multiline(buf).id(id).frame(false).hint_text(opts.hint).desired_width(edit_w).desired_rows(opts.min_rows.max(1)).interactive(opts.enabled);
+            if opts.monospace { edit = edit.font(font_mono_md()); }
+            if !opts.allow_newlines { edit = edit.return_key(None); }
+            let mut out = edit.show(ui);
+            if opts.sensitive { out.state.clear_undoer(); out.state.store(ui.ctx(), id); }
+            out.response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, opts.enabled, opts.hint));
+            out.response
+        }).inner
+    });
+    if !opts.allow_newlines { normalize_single_line_text(buf); }
+    paint_input_border(ui, p, frame_resp.response.rect, opts.has_error, focused, opts.enabled && (frame_resp.inner.hovered() || ui.rect_contains_pointer(frame_resp.response.rect)));
+    frame_resp.inner
 }
 
 /// Purge stored `TextEditState` undo buffers and stop active text input in `egui`.
@@ -1420,13 +1465,6 @@ pub fn sensitive_text_field(
     has_error: bool,
 ) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
-    let stroke = if has_error {
-        Stroke::new(2.0_f32, p.error)
-    } else if focused {
-        Stroke::new(2.0_f32, p.primary)
-    } else {
-        Stroke::NONE
-    };
     let outer_w = ui.available_width();
     let inner_w = if outer_w.is_finite() {
         (outer_w - 28.0).max(120.0)
@@ -1435,9 +1473,8 @@ pub fn sensitive_text_field(
     };
     let mut input_resp = None;
 
-    egui::Frame::NONE
-        .fill(p.field_fill())
-        .stroke(stroke)
+    let frame_resp = egui::Frame::NONE
+        .fill(p.input_fill())
         .corner_radius(CornerRadius::same(RADIUS_DEFAULT))
         .inner_margin(Margin::symmetric(14, 6))
         .show(ui, |ui| {
@@ -1466,7 +1503,9 @@ pub fn sensitive_text_field(
             });
         });
 
-    input_resp.expect("sensitive_text_field renders input")
+    let resp = input_resp.expect("sensitive_text_field renders input");
+    paint_input_border(ui, p, frame_resp.response.rect, has_error, focused, resp.hovered() || ui.rect_contains_pointer(frame_resp.response.rect));
+    resp
 }
 
 /// Tactile PIN input with leading vector `Lock` icon, undoer wipe, and `Eye`/`EyeOff` toggle.
@@ -1482,13 +1521,6 @@ pub fn tactile_pin_field(
     has_error: bool,
 ) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
-    let stroke = if has_error {
-        Stroke::new(2.0_f32, p.error)
-    } else if focused {
-        Stroke::new(2.0_f32, p.primary)
-    } else {
-        Stroke::NONE
-    };
     let outer_w = ui.available_width();
     let inner_w = if outer_w.is_finite() {
         (outer_w - 28.0).max(120.0)
@@ -1497,9 +1529,8 @@ pub fn tactile_pin_field(
     };
     let mut input_resp = None;
 
-    egui::Frame::NONE
-        .fill(p.field_fill())
-        .stroke(stroke)
+    let frame_resp = egui::Frame::NONE
+        .fill(p.input_fill())
         .corner_radius(CornerRadius::same(RADIUS_DEFAULT))
         .inner_margin(Margin::symmetric(14, 6))
         .show(ui, |ui| {
@@ -1531,7 +1562,9 @@ pub fn tactile_pin_field(
             });
         });
 
-    input_resp.expect("tactile_pin_field renders input")
+    let resp = input_resp.expect("tactile_pin_field renders input");
+    paint_input_border(ui, p, frame_resp.response.rect, has_error, focused, resp.hovered() || ui.rect_contains_pointer(frame_resp.response.rect));
+    resp
 }
 
 /// Inline action button descriptor for `value_box`.

@@ -230,6 +230,7 @@ pub struct UpdateEntryForm {
     pub receiver_mode: ReceiverMode,
     pub receiver: String,
     pub receivers: Vec<ReceiverDraft>,
+    original_receivers: Vec<ReceiverDraft>,
     pub replace_note: bool,
     pub note_patch: FieldPatch<Zeroizing<String>>,
     pub note: Zeroizing<String>,
@@ -240,47 +241,35 @@ pub struct UpdateEntryForm {
     pub receiver_target: String,
     pub pin: Zeroizing<String>,
     pub pin_revealed: bool,
-    pub delivery_section_open: bool,
+    pub receivers_section_open: bool,
+    pub replace_secret_section_open: bool,
     pub field_errors: FieldErrors,
     pub error: Option<String>,
 }
 
 impl UpdateEntryForm {
     pub fn from_entry(info: &VaultEntryInfo) -> Self {
-        let receivers = info
-            .receivers
-            .iter()
-            .map(|r| ReceiverDraft {
-                target: r.target.clone(),
-                command: r.command.clone(),
-                tags_csv: r.tags.join(", "),
-            })
-            .collect();
+        let receivers: Vec<ReceiverDraft> = info.receivers.iter().map(|r| ReceiverDraft {
+            target: r.target.clone(), command: r.command.clone(), tags_csv: r.tags.join(", "),
+        }).collect();
+        let original_receivers = receivers.clone();
         Self {
-            step: DialogStep::Form,
-            entry_name: info.name.clone(),
-            replace_secret: false,
-            secret: Zeroizing::new(String::new()),
-            secret_revealed: false,
-            replace_receiver: false,
-            receiver_mode: ReceiverMode::None,
-            receiver: String::new(),
-            receivers,
-            replace_note: false,
-            note_patch: FieldPatch::Keep,
-            note: Zeroizing::new(String::new()),
-            kind: info.kind.clone().unwrap_or_default(),
-            description: info.description.clone().unwrap_or_default(),
-            tags_csv: info.tags.join(", "),
-            expects: info.expects.clone().unwrap_or_default(),
-            receiver_target: info.receiver_target.clone().unwrap_or_default(),
-            pin: Zeroizing::new(String::new()),
-            pin_revealed: false,
-            delivery_section_open: false,
-            field_errors: FieldErrors::default(),
-            error: None,
+            step: DialogStep::Form, entry_name: info.name.clone(), replace_secret: false,
+            secret: Zeroizing::new(String::new()), secret_revealed: false, replace_receiver: false,
+            receiver_mode: ReceiverMode::None, receiver: String::new(), receivers, original_receivers,
+            replace_note: false, note_patch: FieldPatch::Keep, note: Zeroizing::new(String::new()),
+            kind: info.kind.clone().unwrap_or_default(), description: info.description.clone().unwrap_or_default(),
+            tags_csv: info.tags.join(", "), expects: info.expects.clone().unwrap_or_default(),
+            receiver_target: info.receiver_target.clone().unwrap_or_default(), pin: Zeroizing::new(String::new()),
+            pin_revealed: false, receivers_section_open: false, replace_secret_section_open: false,
+            field_errors: FieldErrors::default(), error: None,
         }
     }
+
+    pub fn receivers_modified(&self) -> bool { self.receivers != self.original_receivers }
+    pub fn add_receiver_draft(&mut self) { self.receivers.push(ReceiverDraft::default()); self.replace_receiver = self.receivers_modified(); self.sync_receiver_mode(); }
+    pub fn remove_receiver_draft(&mut self, idx: usize) { if idx < self.receivers.len() { self.receivers.remove(idx); self.replace_receiver = self.receivers_modified(); self.sync_receiver_mode(); } }
+    pub fn set_replace_secret(&mut self, enabled: bool) { self.replace_secret = enabled; if !enabled { self.secret.zeroize(); self.secret_revealed = false; self.field_errors.secret = None; } }
 
     pub fn effective_receiver_mode(&self) -> ReceiverMode {
         if !self.receivers.is_empty() || !self.receiver.trim().is_empty() {
