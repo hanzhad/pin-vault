@@ -8,4 +8,5 @@ pub mod output_model;
 pub mod screens;
 pub mod state;
 pub mod update_check;
+pub mod vault_watch;
 pub mod worker;
