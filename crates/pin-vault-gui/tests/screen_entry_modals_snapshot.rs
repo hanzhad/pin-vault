@@ -694,3 +694,301 @@ fn add_entry_additional_values_stays_collapsed_after_user_toggle() {
         );
     }
 }
+
+fn run_raw_modal_frame(
+    ctx: &Context,
+    size: Vec2,
+    pref: ThemePreference,
+    state: &mut VaultUiState,
+    focus_armed: &mut bool,
+    events: Vec<Event>,
+) -> egui::FullOutput {
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let palette: Palette = apply_kit_theme(ctx, pref);
+    let outer = NoopOuterLayer;
+    ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(palette.surface))
+                .show(ctx, |_ui| {});
+            let handled = render_entry_modals(ctx, state, &palette, &outer, focus_armed);
+            assert!(handled, "expected render_entry_modals to handle active dialog");
+        },
+    )
+}
+
+fn find_modal_sheet_rect(shapes: &[ClippedShape], palette: &Palette) -> Rect {
+    use egui::CornerRadius;
+    use pin_vault_gui::kit::tokens::RADIUS_XL;
+
+    let mut found = None;
+    walk_shapes(shapes, &mut |_clip, shape| {
+        if let Shape::Rect(r) = shape {
+            if r.blur_width == 0.0
+                && r.fill == palette.focus_card_fill()
+                && r.corner_radius == CornerRadius::same(RADIUS_XL)
+                && r.rect.width() > 200.0
+                && r.rect.height() > 120.0
+            {
+                found = Some(r.rect);
+            }
+        }
+    });
+    found.expect("floating sheet background rect must be rendered")
+}
+
+#[test]
+fn add_entry_login_switch_keeps_sheet_in_viewport_bounds() {
+    use pin_vault_gui::state::AddEntryMode;
+
+    for (vp_name, size) in [
+        ("desktop-1280x800", Vec2::new(1280.0, 800.0)),
+        ("compact-720x540", Vec2::new(720.0, 540.0)),
+    ] {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let palette = apply_kit_theme(&ctx, ThemePreference::Light);
+        let mut state = make_test_state(false);
+        state.active_dialog = ActiveDialog::AddEntry(AddEntryForm::new());
+        let mut focus_armed = false;
+
+        // Warm Secret mode so floating_sheet caches the shorter Secret height.
+        let mut secret_out = run_raw_modal_frame(&ctx, size, ThemePreference::Light, &mut state, &mut focus_armed, vec![]);
+        for _ in 0..2 {
+            secret_out = run_raw_modal_frame(&ctx, size, ThemePreference::Light, &mut state, &mut focus_armed, vec![]);
+        }
+
+        let mut login_tab_pos = None;
+        walk_shapes(&secret_out.shapes, &mut |_clip, shape| {
+            if let Shape::Text(t) = shape {
+                if t.galley.text().trim() == "Login" {
+                    login_tab_pos = Some(t.visual_bounding_rect().center());
+                }
+            }
+        });
+        let click_pos = login_tab_pos.unwrap_or_else(|| panic!("{vp_name}: Login tab label must be rendered"));
+
+        // Click Secret -> Login.
+        let click_out = run_raw_modal_frame(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut focus_armed,
+            vec![
+                Event::PointerMoved(click_pos),
+                Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+
+        assert_no_clipped_shapes(&click_out.shapes, screen, 2.0);
+        let click_rect = find_modal_sheet_rect(&click_out.shapes, &palette);
+        assert!(
+            click_rect.min.y >= screen.min.y + 16.0 - 2.0
+                && click_rect.max.y <= screen.max.y - 16.0 + 2.0,
+            "{vp_name} click frame: floating sheet {click_rect:?} escapes [{}, {}]",
+            screen.min.y + 16.0,
+            screen.max.y - 16.0
+        );
+
+        match &state.active_dialog {
+            ActiveDialog::AddEntry(form) => assert_eq!(form.mode, AddEntryMode::Login),
+            _ => panic!("{vp_name}: expected AddEntry dialog after switching to Login"),
+        }
+
+        // Verify the immediate frame after switching and the settled frame remain inside [min.y+16, max.y-16].
+        let mut settled_rect = Rect::NOTHING;
+        for frame_idx in 0..3 {
+            let out = run_raw_modal_frame(&ctx, size, ThemePreference::Light, &mut state, &mut focus_armed, vec![]);
+            assert_no_clipped_shapes(&out.shapes, screen, 2.0);
+            let sheet_rect = find_modal_sheet_rect(&out.shapes, &palette);
+            assert!(
+                sheet_rect.min.y >= screen.min.y + 16.0 - 2.0
+                    && sheet_rect.max.y <= screen.max.y - 16.0 + 2.0,
+                "{vp_name} frame {frame_idx}: floating sheet {sheet_rect:?} escapes [{}, {}]",
+                screen.min.y + 16.0,
+                screen.max.y - 16.0
+            );
+            settled_rect = sheet_rect;
+        }
+
+        if settled_rect.height() < screen.height() - 32.0 - 2.0 {
+            assert!(
+                (settled_rect.center().y - screen.center().y).abs() <= 2.0,
+                "{vp_name}: settled Login sheet {settled_rect:?} is not vertically centered in {screen:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn add_entry_login_form_controls_share_left_and_right_edges() {
+    use egui::CornerRadius;
+    use pin_vault_gui::kit::tokens::{RADIUS_DEFAULT, RADIUS_MD};
+    use pin_vault_gui::state::AddEntryMode;
+
+    for (vp_name, size) in [
+        ("desktop-1280x800", Vec2::new(1280.0, 800.0)),
+        ("compact-720x540", Vec2::new(720.0, 540.0)),
+    ] {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let palette = apply_kit_theme(&ctx, ThemePreference::Light);
+        let mut state = make_test_state(false);
+        let mut form = AddEntryForm::new();
+        form.mode = AddEntryMode::Login;
+        state.active_dialog = ActiveDialog::AddEntry(form);
+        let mut focus_armed = false;
+
+        let mut out = run_raw_modal_frame(&ctx, size, ThemePreference::Light, &mut state, &mut focus_armed, vec![]);
+        for _ in 0..2 {
+            out = run_raw_modal_frame(&ctx, size, ThemePreference::Light, &mut state, &mut focus_armed, vec![]);
+        }
+        assert_no_clipped_shapes(&out.shapes, screen, 2.0);
+
+        let mut seg_rects = Vec::new();
+        let mut input_rects = Vec::new();
+        walk_shapes(&out.shapes, &mut |_clip, shape| {
+            if let Shape::Rect(r) = shape {
+                if r.blur_width != 0.0 || r.fill != palette.field_fill() || r.rect.width() <= 200.0 {
+                    return;
+                }
+                if r.corner_radius == CornerRadius::same(RADIUS_MD) {
+                    seg_rects.push(r.rect);
+                } else if r.corner_radius == CornerRadius::same(RADIUS_DEFAULT) {
+                    input_rects.push(r.rect);
+                }
+            }
+        });
+
+        seg_rects.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+        input_rects.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+
+        let seg_rect = *seg_rects
+            .first()
+            .unwrap_or_else(|| panic!("{vp_name}: segmented_control rect not found"));
+        assert!(
+            input_rects.len() >= 4,
+            "{vp_name}: expected at least 4 Login form input rects, got {}",
+            input_rects.len()
+        );
+
+        let field_names = ["Name", "Site / Service", "Username / Email", "Password"];
+        for (name, rect) in field_names.iter().zip(input_rects.iter().take(4)) {
+            assert!(
+                (rect.min.x - seg_rect.min.x).abs() <= 2.0,
+                "{vp_name}: {name} min.x ({:.1}) != segmented_control min.x ({:.1})",
+                rect.min.x,
+                seg_rect.min.x
+            );
+            assert!(
+                (rect.max.x - seg_rect.max.x).abs() <= 2.0,
+                "{vp_name}: {name} max.x ({:.1}) != segmented_control max.x ({:.1})",
+                rect.max.x,
+                seg_rect.max.x
+            );
+        }
+    }
+}
+
+#[test]
+fn add_entry_login_secret_field_label_is_password() {
+    use pin_vault_gui::state::AddEntryMode;
+
+    let ctx = Context::default();
+    let mut state = make_test_state(false);
+    let mut form = AddEntryForm::new();
+    form.mode = AddEntryMode::Login;
+    state.active_dialog = ActiveDialog::AddEntry(form);
+    let mut focus_armed = false;
+
+    let snap = run_modal_frame(
+        &ctx,
+        Vec2::new(1280.0, 800.0),
+        ThemePreference::Light,
+        &mut state,
+        &mut focus_armed,
+    );
+    assert!(
+        snap.rendered_texts.iter().any(|t| t == "Password"),
+        "expected Login mode secret field label to be \"Password\", got texts={:?}",
+        snap.rendered_texts
+    );
+    assert!(
+        !snap.rendered_texts.iter().any(|t| t == "Value"),
+        "Login mode must not label the password field as \"Value\", got texts={:?}",
+        snap.rendered_texts
+    );
+}
+
+
+#[test]
+fn add_entry_expanding_disclosure_transition_frame_stays_in_viewport_bounds() {
+    use pin_vault_gui::state::AddEntryMode;
+
+    for (vp_name, size) in [
+        ("desktop-1280x800", Vec2::new(1280.0, 800.0)),
+        ("compact-720x540", Vec2::new(720.0, 540.0)),
+    ] {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let palette = apply_kit_theme(&ctx, ThemePreference::Light);
+        let mut state = make_test_state(false);
+        state.active_dialog = ActiveDialog::AddEntry(AddEntryForm::new());
+        let mut focus_armed = false;
+
+        // Warm shorter Secret mode so floating_sheet caches a centered lower sheet_pos.y.
+        for _ in 0..3 {
+            let _ = run_raw_modal_frame(
+                &ctx,
+                size,
+                ThemePreference::Light,
+                &mut state,
+                &mut focus_armed,
+                vec![],
+            );
+        }
+
+        // Grow body to exceed max_body_h on a single transition frame.
+        if let ActiveDialog::AddEntry(ref mut form) = state.active_dialog {
+            form.mode = AddEntryMode::Login;
+            form.org_section_open = true;
+        }
+
+        for frame_idx in 0..3 {
+            let out = run_raw_modal_frame(
+                &ctx,
+                size,
+                ThemePreference::Light,
+                &mut state,
+                &mut focus_armed,
+                vec![],
+            );
+            assert_no_clipped_shapes(&out.shapes, screen, 2.0);
+            let sheet_rect = find_modal_sheet_rect(&out.shapes, &palette);
+            assert!(
+                sheet_rect.min.y >= screen.min.y + 16.0 - 2.0
+                    && sheet_rect.max.y <= screen.max.y - 16.0 + 2.0,
+                "{vp_name} transition frame {frame_idx}: floating sheet {sheet_rect:?} escapes [{}, {}]",
+                screen.min.y + 16.0,
+                screen.max.y - 16.0
+            );
+        }
+    }
+}

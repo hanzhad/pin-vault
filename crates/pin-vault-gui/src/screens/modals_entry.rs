@@ -484,7 +484,7 @@ pub fn render_add_entry_modal(
                         );
                         ui.add_space(SPACE_COMPACT);
 
-                        field_label(ui, p, "Value");
+                        field_label(ui, p, "Password");
                         let _ = sensitive_text_field(
                             ui,
                             p,

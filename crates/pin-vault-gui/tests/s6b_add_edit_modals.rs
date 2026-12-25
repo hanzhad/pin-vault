@@ -335,7 +335,7 @@ fn add_login_modal_renders_five_clean_fields_without_receiver_cli_or_id_clutter(
     let _ = run_add_frame(&ctx, &mut state, &outer, Vec::new());
     let snap = run_add_frame(&ctx, &mut state, &outer, Vec::new());
 
-    for required in ["Name", "Service", "Login", "Value", "Note & tags"] {
+    for required in ["Name", "Service", "Login", "Password", "Note & tags"] {
         assert!(
             snap.contains_text(required),
             "Add (Login) must render clean field {required:?}"
