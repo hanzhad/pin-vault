@@ -208,6 +208,31 @@ impl VaultUiState {
         true
     }
 
+    /// Start a non-blocking reveal worker to unlock only the note inside `UpdateEntry`.
+    pub fn start_unlock_edit_note_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
+        use crate::worker::spawn_reveal_entry;
+        let Some(outer) = self.async_outer.clone() else { return false; };
+        if self.dialog_worker.is_some() { return true; }
+        let (entry_name, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::UpdateEntry(form) => {
+                form.note_unlock_error = None;
+                form.note_unlock_pin_revealed = false;
+                (form.entry_name.clone(), std::mem::take(&mut form.note_unlock_pin))
+            }
+            _ => return false,
+        };
+        if pin_text.is_empty() {
+            if let ActiveDialog::UpdateEntry(ref mut form) = self.active_dialog { form.fail_note_unlock("Enter a PIN.".into()); }
+            return false;
+        }
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+        self.dialog_worker_kind = Some(DialogWorkerKind::UnlockEditNote { name: entry_name.clone() });
+        self.dialog_busy_message = Some(format!("Unlocking note for {entry_name}..."));
+        self.dialog_worker = Some(spawn_reveal_entry(self.vault_dir.clone(), entry_name, pin, outer, ctx));
+        true
+    }
+
     /// Start a non-blocking delete worker for `RemoveEntry` Step 2.
     pub fn start_delete_async(&mut self, ctx: Option<eframe::egui::Context>) -> bool {
         use crate::worker::spawn_delete_entry;
@@ -364,6 +389,21 @@ impl VaultUiState {
                 let msg = friendly_error_message(&err);
                 if let ActiveDialog::ViewSecretPrompt { error, .. } = &mut self.active_dialog {
                     *error = Some(msg);
+                }
+            }
+            (Some(DialogWorkerKind::UnlockEditNote { name }), Some(WorkerResult::Reveal(Ok(rec)))) => {
+                if let ActiveDialog::UpdateEntry(ref mut form) = self.active_dialog {
+                    if form.entry_name == name {
+                        form.complete_note_unlock(rec.note);
+                    }
+                }
+            }
+            (Some(DialogWorkerKind::UnlockEditNote { name }), Some(WorkerResult::Reveal(Err(err)))) => {
+                let msg = friendly_error_message(&err);
+                if let ActiveDialog::UpdateEntry(ref mut form) = self.active_dialog {
+                    if form.entry_name == name {
+                        form.fail_note_unlock(msg);
+                    }
                 }
             }
             (Some(DialogWorkerKind::Delete { name }), Some(WorkerResult::Delete(Ok(())))) => {

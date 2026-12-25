@@ -610,13 +610,31 @@ fn edit_modal_field_patch_preserves_unviewed_encrypted_note_and_exposes_clear_co
         !edit_snap.contains_text(unviewed_note),
         "Edit modal must never leak unviewed encrypted note contents"
     );
-    let note_rect = edit_snap
-        .find_rect("Note & tags")
-        .expect("Edit modal must render Note & tags disclosure");
-    let note_open = click_update(&ctx, &mut state, &outer, note_rect.center());
     assert!(
-        note_open.contains_text("Keep") && note_open.contains_text("Clear"),
-        "Edit modal must expose Keep and Clear note controls for FieldPatch contract"
+        edit_snap.contains_text("Secret note") && edit_snap.contains_text("Locked"),
+        "Edit modal must render direct Secret note locked block"
+    );
+    let a11y = pin_vault_gui::kit::primitives::recorded_a11y_controls(&ctx);
+    let delete_rect = a11y
+        .iter()
+        .find(|(label, _)| label.to_ascii_lowercase().contains("delete"))
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("Edit modal must expose Delete note clear control; controls={a11y:?}"));
+    let marked = click_update(&ctx, &mut state, &outer, delete_rect.center());
+    assert!(
+        marked.contains_text("Note will be deleted on save."),
+        "clicking Delete note must mark note for deletion on save"
+    );
+    let undo_controls = pin_vault_gui::kit::primitives::recorded_a11y_controls(&ctx);
+    let undo_rect = undo_controls
+        .iter()
+        .find(|(label, _)| label.to_ascii_lowercase().contains("undo"))
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("MarkedClear must expose Undo control; controls={undo_controls:?}"));
+    let restored = click_update(&ctx, &mut state, &outer, undo_rect.center());
+    assert!(
+        restored.contains_text("Locked"),
+        "clicking Undo must restore Locked state"
     );
 
     // Update description while leaving note untouched (Keep).
@@ -665,4 +683,46 @@ fn add_and_edit_modals_keep_zone_a1_b_copy_clean() {
     state.open_update_dialog();
     let edit_form = run_update_frame(&ctx, &mut state, &outer, Vec::new());
     assert_no_dingbats_or_slop(&edit_form, "edit-form");
+}
+
+#[test]
+fn edit_modal_enter_in_description_does_not_submit_inline_note_unlock() {
+    use pin_vault_gui::state::NoteEditState;
+
+    let vault = TempVault::new("enter-scope");
+    seed_entry_with_note(vault.path(), "svc-key", "12345678", "val", "secret-note");
+    let outer = NoopOuterLayer;
+    let ctx = Context::default();
+
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).expect("load vault");
+    state.select_entry(Some("svc-key".to_owned()));
+    state.open_update_dialog();
+    if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
+        form.begin_note_unlock();
+    }
+
+    let _ = run_update_frame(&ctx, &mut state, &outer, Vec::new());
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new("update_entry_description")));
+    let _ = run_update_frame(&ctx, &mut state, &outer, Vec::new());
+
+    let enter_event = vec![Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }];
+    let _ = run_update_frame(&ctx, &mut state, &outer, enter_event);
+
+    match &state.active_dialog {
+        ActiveDialog::UpdateEntry(form) => {
+            assert_eq!(form.note_state, NoteEditState::Unlocking);
+            assert!(
+                form.note_unlock_error.is_none(),
+                "pressing Enter in description must not submit empty inline note unlock; err={:?}",
+                form.note_unlock_error
+            );
+        }
+        _ => panic!("expected UpdateEntry modal to remain open"),
+    }
 }

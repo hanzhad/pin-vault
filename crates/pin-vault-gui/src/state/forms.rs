@@ -13,7 +13,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::errors::friendly_error_message;
 
 use super::{
-    HomeTab, ReceiverMode, ReceiverPreset, ReceiverProbeCache, ReceiverProbeResult,
+    HomeTab, NoteEditState, ReceiverMode, ReceiverPreset, ReceiverProbeCache, ReceiverProbeResult,
     MIN_NEW_PIN_CHARS,
 };
 
@@ -233,6 +233,11 @@ pub struct UpdateEntryForm {
     original_receivers: Vec<ReceiverDraft>,
     pub replace_note: bool,
     pub note_patch: FieldPatch<Zeroizing<String>>,
+    pub note_state: NoteEditState,
+    pub(super) note_original: Option<Zeroizing<String>>,
+    pub note_unlock_pin: Zeroizing<String>,
+    pub note_unlock_pin_revealed: bool,
+    pub note_unlock_error: Option<String>,
     pub note: Zeroizing<String>,
     pub kind: String,
     pub description: String,
@@ -257,7 +262,9 @@ impl UpdateEntryForm {
             step: DialogStep::Form, entry_name: info.name.clone(), replace_secret: false,
             secret: Zeroizing::new(String::new()), secret_revealed: false, replace_receiver: false,
             receiver_mode: ReceiverMode::None, receiver: String::new(), receivers, original_receivers,
-            replace_note: false, note_patch: FieldPatch::Keep, note: Zeroizing::new(String::new()),
+            replace_note: false, note_patch: FieldPatch::Keep, note_state: NoteEditState::Locked,
+            note_original: None, note_unlock_pin: Zeroizing::new(String::new()),
+            note_unlock_pin_revealed: false, note_unlock_error: None, note: Zeroizing::new(String::new()),
             kind: info.kind.clone().unwrap_or_default(), description: info.description.clone().unwrap_or_default(),
             tags_csv: info.tags.join(", "), expects: info.expects.clone().unwrap_or_default(),
             receiver_target: info.receiver_target.clone().unwrap_or_default(), pin: Zeroizing::new(String::new()),
@@ -299,28 +306,28 @@ impl UpdateEntryForm {
         self.receiver = preset.template().to_string();
     }
 
-    pub fn resolved_note_patch(&self) -> FieldPatch<Zeroizing<String>> {
-        match &self.note_patch {
-            FieldPatch::Clear => FieldPatch::Clear,
-            FieldPatch::Set(_) => FieldPatch::Set(self.note.clone()),
-            FieldPatch::Keep if self.replace_note => FieldPatch::Set(self.note.clone()),
-            FieldPatch::Keep => FieldPatch::Keep,
-        }
-    }
-
     pub fn reset_reveal_flags(&mut self) {
         self.secret_revealed = false;
         self.pin_revealed = false;
+        self.note_unlock_pin_revealed = false;
     }
 
     pub fn clear_pins(&mut self) {
         self.pin.zeroize();
         self.pin_revealed = false;
+        self.note_unlock_pin.zeroize();
+        self.note_unlock_pin_revealed = false;
     }
 
     pub fn zeroize_sensitive(&mut self) {
         self.secret.zeroize();
         self.note.zeroize();
+        if let Some(ref mut orig) = self.note_original {
+            orig.zeroize();
+        }
+        self.note_original = None;
+        self.note_unlock_error = None;
+        self.note_state = NoteEditState::Locked;
         self.secret_revealed = false;
         self.clear_pins();
     }
