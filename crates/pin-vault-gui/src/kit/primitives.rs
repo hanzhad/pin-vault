@@ -902,11 +902,11 @@ pub fn floating_sheet<R>(
     let max_sheet_h = (screen.height() - 32.0).max(200.0);
     let body_h_id = id.with("content_h");
     let header_h_id = id.with("header_h");
-    let est_sheet_h = ctx
-        .data(|d| {
-            let prev_content_h = d.get_temp::<f32>(body_h_id)?;
-            let prev_header_h = d.get_temp::<f32>(header_h_id).unwrap_or(0.0);
-            Some((prev_content_h + prev_header_h + SPACE_LG * 2.0).min(max_sheet_h))
+    let prev_content_h = ctx.data(|d| d.get_temp::<f32>(body_h_id));
+    let est_sheet_h = prev_content_h
+        .map(|content_h| {
+            let prev_header_h = ctx.data(|d| d.get_temp::<f32>(header_h_id).unwrap_or(0.0));
+            (content_h + prev_header_h + SPACE_LG * 2.0).min(max_sheet_h)
         })
         .unwrap_or(max_sheet_h);
     let sheet_pos = Pos2::new(
@@ -961,7 +961,10 @@ pub fn floating_sheet<R>(
                     ui.add_space(SPACE_MD);
 
                     let header_h = (ui.cursor().top() - sheet_top).max(0.0);
-                    let max_body_h = (max_sheet_h - header_h - SPACE_LG * 2.0).max(96.0);
+                    let max_body_h =
+                        (screen.max.y - 16.0 - sheet_pos.y - header_h - SPACE_LG * 2.0)
+                            .min(max_sheet_h - header_h - SPACE_LG * 2.0)
+                            .max(96.0);
 
                     let scroll_out = egui::ScrollArea::vertical()
                         .id_salt(id.with("scroll"))
@@ -969,6 +972,11 @@ pub fn floating_sheet<R>(
                         .max_height(max_body_h)
                         .auto_shrink([false, true])
                         .show(ui, |ui| add_contents(ui));
+                    if prev_content_h
+                        .map_or(true, |prev| (scroll_out.content_size.y - prev).abs() > 1.0)
+                    {
+                        ui.ctx().request_repaint();
+                    }
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(body_h_id, scroll_out.content_size.y);
                         d.insert_temp(header_h_id, header_h);
