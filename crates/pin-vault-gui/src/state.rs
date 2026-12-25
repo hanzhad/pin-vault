@@ -34,6 +34,8 @@ use crate::vault_watch::{
 mod actions;
 #[path = "state/forms.rs"]
 mod forms;
+#[path = "state/note_edit.rs"]
+mod note_edit;
 #[path = "state/unlock.rs"]
 mod unlock;
 #[path = "state/viewed.rs"]
@@ -44,6 +46,7 @@ pub use self::forms::{
     validate_add_fields_inline, validate_update_fields_inline, AddEntryForm, AddEntryMode,
     DialogStep, FieldErrors, FieldPatch, ReceiverDraft, SecretDraft, UpdateEntryForm,
 };
+pub use self::note_edit::NoteEditState;
 pub use self::unlock::{
     DialogUnlockLive, EntryUnlockOutcome, EntryUnlockStatus, UnlockReport, UnlockScope,
 };
@@ -613,6 +616,7 @@ enum DialogWorkerKind {
     Update { name: String },
     Unlock,
     Reveal { name: String },
+    UnlockEditNote { name: String },
     Delete { name: String },
     Repin,
 }
@@ -1086,8 +1090,48 @@ impl VaultUiState {
             self.status_banner = Some(StatusBanner::error("Select an entry first."));
             return;
         };
+        let prefilled = self.viewed_secret.as_ref().filter(|v| v.entry_name == info.name).map(|v| v.note.clone());
         self.close_dialog();
-        self.active_dialog = ActiveDialog::UpdateEntry(UpdateEntryForm::from_entry(&info));
+        let mut form = UpdateEntryForm::from_entry(&info);
+        if let Some(note) = prefilled { form.complete_note_unlock(note); }
+        self.active_dialog = ActiveDialog::UpdateEntry(form);
+    }
+
+    /// Decrypt only the encrypted note for the active `UpdateEntry` dialog without mutating `viewed_secret`.
+    pub fn submit_unlock_edit_note(&mut self, outer: &dyn OuterLayer) -> Result<(), CoreError> {
+        let (entry_name, pin_text) = match &mut self.active_dialog {
+            ActiveDialog::UpdateEntry(form) => {
+                form.note_unlock_error = None;
+                form.note_unlock_pin_revealed = false;
+                (form.entry_name.clone(), std::mem::take(&mut form.note_unlock_pin))
+            }
+            _ => return Ok(()),
+        };
+        if pin_text.is_empty() {
+            if let ActiveDialog::UpdateEntry(ref mut form) = self.active_dialog {
+                form.fail_note_unlock("Enter a PIN.".into());
+            }
+            return Err(CoreError::AuthFailed("no PIN given".into()));
+        }
+        let pin = PinBuffer::from_string((*pin_text).clone());
+        drop(pin_text);
+        let rec_res = decrypt_entry_record(&self.vault_dir, &entry_name, &pin, outer);
+        drop(pin);
+        match rec_res {
+            Ok(rec) => {
+                if let ActiveDialog::UpdateEntry(ref mut f) = self.active_dialog {
+                    if f.entry_name == entry_name { f.complete_note_unlock(rec.note); }
+                }
+                Ok(())
+            }
+            Err(err) => {
+                let msg = friendly_error_message(&err);
+                if let ActiveDialog::UpdateEntry(ref mut f) = self.active_dialog {
+                    if f.entry_name == entry_name { f.fail_note_unlock(msg); }
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Open the Remove Entry dialog for the selected entry.

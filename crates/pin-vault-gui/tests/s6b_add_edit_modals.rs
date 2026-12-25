@@ -610,13 +610,31 @@ fn edit_modal_field_patch_preserves_unviewed_encrypted_note_and_exposes_clear_co
         !edit_snap.contains_text(unviewed_note),
         "Edit modal must never leak unviewed encrypted note contents"
     );
-    let note_rect = edit_snap
-        .find_rect("Note & tags")
-        .expect("Edit modal must render Note & tags disclosure");
-    let note_open = click_update(&ctx, &mut state, &outer, note_rect.center());
     assert!(
-        note_open.contains_text("Keep") && note_open.contains_text("Clear"),
-        "Edit modal must expose Keep and Clear note controls for FieldPatch contract"
+        edit_snap.contains_text("Secret note") && edit_snap.contains_text("Locked"),
+        "Edit modal must render direct Secret note locked block"
+    );
+    let a11y = pin_vault_gui::kit::primitives::recorded_a11y_controls(&ctx);
+    let delete_rect = a11y
+        .iter()
+        .find(|(label, _)| label.to_ascii_lowercase().contains("delete"))
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("Edit modal must expose Delete note clear control; controls={a11y:?}"));
+    let marked = click_update(&ctx, &mut state, &outer, delete_rect.center());
+    assert!(
+        marked.contains_text("Note will be deleted on save."),
+        "clicking Delete note must mark note for deletion on save"
+    );
+    let undo_controls = pin_vault_gui::kit::primitives::recorded_a11y_controls(&ctx);
+    let undo_rect = undo_controls
+        .iter()
+        .find(|(label, _)| label.to_ascii_lowercase().contains("undo"))
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("MarkedClear must expose Undo control; controls={undo_controls:?}"));
+    let restored = click_update(&ctx, &mut state, &outer, undo_rect.center());
+    assert!(
+        restored.contains_text("Locked"),
+        "clicking Undo must restore Locked state"
     );
 
     // Update description while leaving note untouched (Keep).

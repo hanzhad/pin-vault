@@ -6,18 +6,21 @@ use pin_vault_core::OuterLayer;
 use crate::kit::icons::Icon;
 use crate::kit::primitives::{
     alert_banner, clear_sensitive_memory, danger_button, disclosure_card, field_error,
-    filter_chip, floating_sheet, ghost_button, icon_button, indeterminate_bar, nested_item_card,
-    primary_button, secondary_button, secondary_button_with_icon, segmented_control,
-    sensitive_text_field, status_badge, surface_panel, tactile_pin_field, text_area, text_field,
-    tonal_button_with_icon, AlertTone, BadgeTone, TextAreaOptions,
+    filter_chip, floating_sheet, ghost_button, icon_button, indeterminate_bar,
+    locked_secret_note_area, nested_item_card, primary_button, secondary_button,
+    secondary_button_with_icon, segmented_control, sensitive_text_field, status_badge,
+    surface_panel, tactile_pin_field, text_area, text_field, tonal_button,
+    tonal_button_with_icon, AlertTone, BadgeTone, SecretNoteAreaProps, SecretNoteAreaState,
+    TextAreaOptions,
 };
 use crate::kit::tokens::{
     font_body_md, font_body_sm, font_label_md, font_title_sm, Palette, EDITOR_SHEET_MAX_WIDTH,
     RADIUS_DEFAULT, SHEET_MAX_WIDTH, SPACE_COMPACT, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
 };
 use crate::state::{
-    tokenize_receiver_preview, ActiveDialog, AddEntryMode, DialogStep, FieldPatch, ReceiverDraft,
-    ReceiverProbeCache, ReceiverProbeResult, SecretDraft, VaultUiState, MIN_NEW_PIN_CHARS,
+    tokenize_receiver_preview, ActiveDialog, AddEntryMode, DialogStep, NoteEditState,
+    ReceiverDraft, ReceiverProbeCache, ReceiverProbeResult, SecretDraft, VaultUiState,
+    MIN_NEW_PIN_CHARS,
 };
 
 const QUICK_KINDS: &[&str] = &["token", "api-key", "ssh-key", "password"];
@@ -370,9 +373,7 @@ pub fn render_add_entry_modal(
         _ => return,
     };
 
-    let note_reveal_id = Id::new("add_entry_note_reveal");
     let extra_open_id = Id::new("add_entry_extra_open");
-    let mut show_note = read_temp_bool(ctx, note_reveal_id, true);
     let mut extra_open = read_temp_bool(ctx, extra_open_id, false);
     let mut action = ModalAction::None;
 
@@ -502,17 +503,9 @@ pub fn render_add_entry_modal(
                         &note_summary,
                         &mut form.org_section_open,
                         |ui| {
-                            field_label(ui, p, "Note (optional)");
-                            let _ = sensitive_text_field(
-                                ui,
-                                p,
-                                Id::new("add_entry_note"),
-                                &mut form.note,
-                                &mut show_note,
-                                "Stored inside the encrypted entry",
-                                false,
-                                form.field_errors.note.is_some(),
-                            );
+                            field_label(ui, p, "Secret note (optional)");
+                            let note_opts = TextAreaOptions { hint: "Stored inside the encrypted entry", monospace: false, sensitive: true, allow_newlines: false, min_rows: 3, max_height: 140.0, has_error: form.field_errors.note.is_some(), enabled: !busy };
+                            let _ = text_area(ui, p, Id::new("add_entry_note"), &mut form.note, note_opts);
                             field_error(ui, p, form.field_errors.note.as_deref());
                             ui.add_space(SPACE_SM);
 
@@ -859,7 +852,6 @@ pub fn render_add_entry_modal(
         },
     );
 
-    store_temp_bool(ctx, note_reveal_id, show_note);
     store_temp_bool(ctx, extra_open_id, extra_open);
 
     if !busy {
@@ -936,10 +928,9 @@ pub fn render_update_entry_modal(
         _ => return,
     };
 
-    let note_reveal_id = Id::new("update_entry_note_reveal");
-    let note_card_id = Id::new("update_entry_note_card_open");
-    let mut show_note = read_temp_bool(ctx, note_reveal_id, true);
-    let mut note_card_open = read_temp_bool(ctx, note_card_id, false);
+    let note_pin_focus_id = Id::new("update_entry_note_pin_focus");
+    let mut note_unlock_submit = false;
+    let mut note_unlock_cancel = false;
     let mut action = ModalAction::None;
 
     let sheet_w = if step == DialogStep::Form {
@@ -982,7 +973,7 @@ pub fn render_update_entry_modal(
                         "Comma-separated tags (e.g. prod, ci)",
                         form.field_errors.tags.as_deref(),
                         Some(dialog_focus_armed),
-                        SPACE_XS,
+                        0.0,
                     );
 
                     render_kind_selector(
@@ -992,69 +983,46 @@ pub fn render_update_entry_modal(
                         &mut form.kind,
                         form.field_errors.kind.as_deref(),
                     );
-                    ui.add_space(SPACE_XS);
 
-                    let current_patch = form.resolved_note_patch();
-                    let note_summary = match current_patch {
-                        FieldPatch::Keep => "Keep current".to_owned(),
-                        FieldPatch::Set(_) => "Replace".to_owned(),
-                        FieldPatch::Clear => "Clear".to_owned(),
+                    let area_state = match form.note_state {
+                        NoteEditState::Locked => SecretNoteAreaState::Locked,
+                        NoteEditState::Unlocking => SecretNoteAreaState::Unlocking,
+                        NoteEditState::Unlocked => SecretNoteAreaState::Unlocked,
+                        NoteEditState::MarkedClear => SecretNoteAreaState::MarkedForClear,
                     };
-                    disclosure_card(
-                        ui,
-                        p,
-                        Id::new("update_entry_note_disclosure"),
-                        Icon::Note,
-                        "Note & tags",
-                        &note_summary,
-                        &mut note_card_open,
-                        |ui| {
-                            let patch_idx = match current_patch {
-                                FieldPatch::Keep => 0,
-                                FieldPatch::Set(_) => 1,
-                                FieldPatch::Clear => 2,
-                            };
-                            if let Some(next_idx) =
-                                segmented_control(ui, p, &["Keep", "Replace", "Clear"], patch_idx)
-                            {
-                                match next_idx {
-                                    0 => {
-                                        form.note_patch = FieldPatch::Keep;
-                                        form.replace_note = false;
-                                    }
-                                    1 => {
-                                        form.note_patch = FieldPatch::Set(form.note.clone());
-                                        form.replace_note = true;
-                                    }
-                                    _ => {
-                                        form.note_patch = FieldPatch::Clear;
-                                        form.replace_note = false;
-                                    }
-                                }
-                            }
-                            if matches!(form.resolved_note_patch(), FieldPatch::Set(_)) {
-                                ui.add_space(SPACE_SM);
-                                let _ = sensitive_text_field(
-                                    ui,
-                                    p,
-                                    Id::new("update_entry_note"),
-                                    &mut form.note,
-                                    &mut show_note,
-                                    "Enter replacement encrypted note",
-                                    false,
-                                    form.field_errors.note.is_some(),
-                                );
-                                field_error(ui, p, form.field_errors.note.as_deref());
-                            } else if matches!(form.resolved_note_patch(), FieldPatch::Clear) {
-                                ui.add_space(SPACE_XS);
-                                ui.label(
-                                    RichText::new("Existing note will be cleared on save.")
-                                        .font(font_body_sm())
-                                        .color(p.on_surface_variant),
-                                );
-                            }
-                        },
-                    );
+                    let props = SecretNoteAreaProps { state: area_state, can_clear: true, hint: "Encrypted note (stored inside .bin)", has_error: form.field_errors.note.is_some(), enabled: !busy };
+                    let note_action = locked_secret_note_area(ui, p, Id::new("update_entry_secret_note"), props, &mut form.note, |ui| {
+                        field_label(ui, p, "Vault PIN to unlock note");
+                        let focus_pin = read_temp_bool(ctx, note_pin_focus_id, false);
+                        let _ = tactile_pin_field(ui, p, Id::new("update_entry_note_unlock_pin"), &mut form.note_unlock_pin, &mut form.note_unlock_pin_revealed, "Enter vault PIN", focus_pin, form.note_unlock_error.is_some());
+                        if focus_pin { store_temp_bool(ctx, note_pin_focus_id, false); }
+                        field_error(ui, p, form.note_unlock_error.as_deref());
+                        if busy { render_busy_progress(ui, p, &busy_msg); }
+                        ui.add_space(SPACE_XS);
+                        ui.horizontal(|ui| {
+                            if tonal_button(ui, p, "Unlock", !busy).clicked() { note_unlock_submit = true; }
+                            ui.add_space(SPACE_XS);
+                            if ghost_button(ui, p, "Cancel", !busy).clicked() { note_unlock_cancel = true; }
+                        });
+                    });
+                    if note_action.request_unlock { form.begin_note_unlock(); store_temp_bool(ctx, note_pin_focus_id, true); }
+                    if note_action.request_cancel_unlock { note_unlock_cancel = true; }
+                    if note_action.request_lock { form.lock_note(); clear_sensitive_memory(ctx); }
+                    if note_action.request_clear { form.mark_note_clear(); clear_sensitive_memory(ctx); }
+                    if note_action.request_undo_clear { form.undo_note_clear(); }
+                    field_error(ui, p, form.field_errors.note.as_deref());
+                    let replace_summary = if form.replace_secret { "Will replace" } else { "Keep current" };
+                    let mut replace_secret_open = form.replace_secret_section_open;
+                    disclosure_card(ui, p, Id::new("update_entry_replace_secret_card"), Icon::Key, "Replace secret value", replace_summary, &mut replace_secret_open, |ui| {
+                        let mut enabled = form.replace_secret;
+                        if ui.checkbox(&mut enabled, RichText::new("Set a new secret value on save").font(font_body_md()).color(p.on_surface)).changed() { form.set_replace_secret(enabled); }
+                        if form.replace_secret {
+                            ui.add_space(SPACE_XS);
+                            let _ = sensitive_text_field(ui, p, Id::new("update_entry_secret"), &mut form.secret, &mut form.secret_revealed, "Enter replacement secret value", false, form.field_errors.secret.is_some());
+                            field_error(ui, p, form.field_errors.secret.as_deref());
+                        }
+                    });
+                    form.replace_secret_section_open = replace_secret_open;
                     let summary = format_update_receivers_summary(form.receivers.len());
                     let mut receivers_changed = false;
                     disclosure_card(
@@ -1083,18 +1051,6 @@ pub fn render_update_entry_modal(
                         form.replace_receiver = form.receivers_modified();
                         form.sync_receiver_mode();
                     }
-                    let replace_summary = if form.replace_secret { "Will replace" } else { "Keep current" };
-                    let mut replace_secret_open = form.replace_secret_section_open;
-                    disclosure_card(ui, p, Id::new("update_entry_replace_secret_card"), Icon::Key, "Replace secret value", replace_summary, &mut replace_secret_open, |ui| {
-                        let mut enabled = form.replace_secret;
-                        if ui.checkbox(&mut enabled, RichText::new("Set a new secret value on save").font(font_body_md()).color(p.on_surface)).changed() { form.set_replace_secret(enabled); }
-                        if form.replace_secret {
-                            ui.add_space(SPACE_XS);
-                            let _ = sensitive_text_field(ui, p, Id::new("update_entry_secret"), &mut form.secret, &mut form.secret_revealed, "Enter replacement secret value", false, form.field_errors.secret.is_some());
-                            field_error(ui, p, form.field_errors.secret.as_deref());
-                        }
-                    });
-                    form.replace_secret_section_open = replace_secret_open;
 
                     ui.add_space(SPACE_MD);
                     ui.horizontal(|ui| {
@@ -1159,11 +1115,18 @@ pub fn render_update_entry_modal(
         },
     );
 
-    store_temp_bool(ctx, note_reveal_id, show_note);
-    store_temp_bool(ctx, note_card_id, note_card_open);
+    let in_note_unlocking = matches!(
+        &state.active_dialog,
+        ActiveDialog::UpdateEntry(form)
+            if form.step == DialogStep::Form && form.note_state == NoteEditState::Unlocking
+    );
 
     if !busy {
-        if outcome.closed {
+        if in_note_unlocking && esc_pressed {
+            note_unlock_cancel = true;
+        } else if in_note_unlocking && enter_pressed && !note_unlock_cancel {
+            note_unlock_submit = true;
+        } else if outcome.closed {
             action = ModalAction::Close;
         } else if esc_pressed {
             action = match step {
@@ -1172,6 +1135,20 @@ pub fn render_update_entry_modal(
             };
         } else if enter_pressed && step == DialogStep::Pin && action == ModalAction::None {
             action = ModalAction::Submit;
+        }
+    }
+
+    if note_unlock_cancel {
+        if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
+            form.cancel_note_unlock();
+        }
+        clear_sensitive_memory(ctx);
+    } else if note_unlock_submit {
+        clear_sensitive_memory(ctx);
+        if state.has_async_outer() {
+            let _ = state.start_unlock_edit_note_async(Some(ctx.clone()));
+        } else if state.submit_unlock_edit_note(outer).is_err() {
+            clear_sensitive_memory(ctx);
         }
     }
 

@@ -441,7 +441,7 @@ fn add_and_update_forms_expose_disclosure_cards_quick_kind_chips_and_cached_prob
         &mut upd_state,
         &mut upd_focus,
     );
-    for chip in ["token", "api-key", "ssh-key", "password", "Note & tags", "Keep current"] {
+    for chip in ["token", "api-key", "ssh-key", "password", "Secret note", "Locked"] {
         assert!(
             upd_snap.contains_text(chip),
             "missing chip {chip:?}; texts={:?}",
@@ -524,7 +524,8 @@ fn escape_steps_back_from_pin_and_closes_from_form() {
 }
 
 #[test]
-fn update_modal_clear_then_replace_chip_switches_note_patch_to_set() {
+fn update_modal_clear_then_undo_switches_note_patch_back_to_keep() {
+    use pin_vault_gui::kit::primitives::recorded_a11y_controls;
     use pin_vault_gui::state::FieldPatch;
     let ctx = Context::default();
     let mut state = make_test_state(true);
@@ -532,32 +533,15 @@ fn update_modal_clear_then_replace_chip_switches_note_patch_to_set() {
     let mut focus_armed = false;
 
     let _ = run_modal_frame(&ctx, Vec2::new(960.0, 620.0), ThemePreference::Light, &mut state, &mut focus_armed);
-    let click_label = |state: &mut VaultUiState, label: &str| {
+    let _ = run_modal_frame(&ctx, Vec2::new(960.0, 620.0), ThemePreference::Light, &mut state, &mut focus_armed);
+    let click_a11y = |state: &mut VaultUiState, needle: &str| {
+        let controls = recorded_a11y_controls(&ctx);
+        let target = controls
+            .iter()
+            .find(|(label, _)| label.to_ascii_lowercase().contains(needle))
+            .map(|(_, rect)| rect.center())
+            .unwrap_or_else(|| panic!("control matching {needle:?} not found; controls={controls:?}"));
         let mut focus = false;
-        let out = ctx.run(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 620.0))),
-                ..Default::default()
-            },
-            |ctx| {
-                let palette = apply_kit_theme(ctx, ThemePreference::Light);
-                render_entry_modals(ctx, state, &palette, &NoopOuterLayer, &mut focus);
-            },
-        );
-        let mut pos = None;
-        fn find(shape: &egui::Shape, label: &str, out: &mut Option<Pos2>) {
-            match shape {
-                egui::Shape::Text(t) if t.galley.job.text.trim() == label => {
-                    *out = Some(t.visual_bounding_rect().center());
-                }
-                egui::Shape::Vec(v) => v.iter().for_each(|c| find(c, label, out)),
-                _ => {}
-            }
-        }
-        for cs in &out.shapes {
-            find(&cs.shape, label, &mut pos);
-        }
-        let target = pos.unwrap_or_else(|| panic!("chip {label:?} not found"));
         let _ = ctx.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 620.0))),
@@ -575,23 +559,23 @@ fn update_modal_clear_then_replace_chip_switches_note_patch_to_set() {
         );
     };
 
-    click_label(&mut state, "Note & tags");
-    click_label(&mut state, "Clear");
+    click_a11y(&mut state, "delete");
     if let ActiveDialog::UpdateEntry(ref form) = state.active_dialog {
         assert!(matches!(form.resolved_note_patch(), FieldPatch::Clear));
     } else {
         panic!("expected UpdateEntry");
     }
+    let marked = run_modal_frame(&ctx, Vec2::new(960.0, 620.0), ThemePreference::Light, &mut state, &mut focus_armed);
+    assert!(marked.contains_text("Note will be deleted on save."));
 
-    click_label(&mut state, "Replace");
+    click_a11y(&mut state, "undo");
     if let ActiveDialog::UpdateEntry(ref form) = state.active_dialog {
-        assert!(matches!(form.resolved_note_patch(), FieldPatch::Set(_)));
-        assert!(form.replace_note);
+        assert!(matches!(form.resolved_note_patch(), FieldPatch::Keep));
     } else {
         panic!("expected UpdateEntry");
     }
     let after = run_modal_frame(&ctx, Vec2::new(960.0, 620.0), ThemePreference::Light, &mut state, &mut focus_armed);
-    assert!(after.contains_text("Enter replacement encrypted note"));
+    assert!(after.contains_text("Locked"));
 }
 
 #[test]

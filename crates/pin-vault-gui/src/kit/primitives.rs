@@ -1424,6 +1424,103 @@ pub fn clear_sensitive_memory(ctx: &egui::Context) {
     });
 }
 
+/// Interactive locked overlay shown in place of an encrypted secret note textarea.
+pub fn locked_note_overlay(ui: &mut egui::Ui, p: &Palette, id: Id, min_height: f32) -> Response {
+    let enabled = ui.is_enabled();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(120.0), min_height.max(44.0)), Sense::hover());
+    let response = ui.interact(rect, id, sense);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, "Unlock secret note"));
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && (response.hovered() || response.is_pointer_button_down_on());
+        let fill = if hovered { p.locked_overlay_hover_fill() } else { p.locked_overlay_fill() };
+        let radius = CornerRadius::same(RADIUS_DEFAULT);
+        ui.painter().rect_filled(rect, radius, fill);
+        let (stroke, kind) = if response.has_focus() && enabled {
+            (Stroke::new(2.0_f32, p.primary), egui::StrokeKind::Outside)
+        } else {
+            (p.subtle_border_stroke(), egui::StrokeKind::Inside)
+        };
+        ui.painter().rect_stroke(rect, radius, stroke, kind);
+        let (icon, label, fg) = if hovered { (Icon::Unlock, "Unlock", p.on_surface) } else { (Icon::Lock, "Locked", p.on_surface_variant) };
+        let galley = ui.painter().layout_no_wrap(label.to_owned(), font_label_lg(), fg);
+        let icon_w = 16.0;
+        let start_x = rect.center().x - (icon_w + SPACE_SM + galley.size().x) * 0.5;
+        paint_icon(ui.painter(), Rect::from_center_size(Pos2::new(start_x + 8.0, rect.center().y), Vec2::splat(icon_w)), icon, fg);
+        ui.painter().galley(Pos2::new(start_x + icon_w + SPACE_SM, rect.center().y - galley.size().y * 0.5), galley, fg);
+    }
+    response
+}
+
+/// Visual state of a `locked_secret_note_area` composite primitive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretNoteAreaState { Locked, Unlocking, Unlocked, MarkedForClear }
+
+/// Display properties for `locked_secret_note_area`.
+#[derive(Debug, Clone, Copy)]
+pub struct SecretNoteAreaProps<'a> {
+    pub state: SecretNoteAreaState, pub can_clear: bool, pub hint: &'a str, pub has_error: bool, pub enabled: bool,
+}
+
+/// User actions emitted by `locked_secret_note_area`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SecretNoteAreaAction {
+    pub request_unlock: bool, pub request_cancel_unlock: bool, pub request_lock: bool,
+    pub request_clear: bool, pub request_undo_clear: bool, pub changed: bool,
+}
+
+/// Secret note field with single-row header actions and locked/unlocking/unlocked/clear states.
+pub fn locked_secret_note_area(
+    ui: &mut egui::Ui, p: &Palette, id: Id, props: SecretNoteAreaProps<'_>, buf: &mut String,
+    inline_pin_slot: impl FnOnce(&mut egui::Ui),
+) -> SecretNoteAreaAction {
+    let mut action = SecretNoteAreaAction::default();
+    ui.push_id(id, |ui| {
+        ui.spacing_mut().item_spacing.y = SPACE_XS;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Secret note").font(font_label_md()).color(p.on_surface_variant));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let trash = props.can_clear && props.state != SecretNoteAreaState::MarkedForClear;
+                if trash && icon_button(ui, p, Icon::Trash, "Delete note", props.enabled).clicked() { action.request_clear = true; }
+                match props.state {
+                    SecretNoteAreaState::Locked => if icon_button(ui, p, Icon::Unlock, "Unlock note", props.enabled).clicked() { action.request_unlock = true; },
+                    SecretNoteAreaState::Unlocking => if icon_button(ui, p, Icon::Close, "Cancel unlock", props.enabled).clicked() { action.request_cancel_unlock = true; },
+                    SecretNoteAreaState::Unlocked => if icon_button(ui, p, Icon::Lock, "Lock note", props.enabled).clicked() { action.request_lock = true; },
+                    SecretNoteAreaState::MarkedForClear => if icon_button(ui, p, Icon::Undo, "Undo delete note", props.enabled).clicked() { action.request_undo_clear = true; },
+                }
+            });
+        });
+        match props.state {
+            SecretNoteAreaState::Locked => {
+                let resp = ui.add_enabled_ui(props.enabled, |ui| locked_note_overlay(ui, p, id.with("overlay"), 64.0)).inner;
+                if props.enabled && resp.clicked() { action.request_unlock = true; }
+            }
+            SecretNoteAreaState::Unlocking => {
+                let panel = surface_panel(ui, p.field_fill(), RADIUS_DEFAULT, Margin::same(SPACE_COMPACT as i8), inline_pin_slot);
+                ui.painter().rect_stroke(panel.response.rect, CornerRadius::same(RADIUS_DEFAULT), p.subtle_border_stroke(), egui::StrokeKind::Inside);
+            }
+            SecretNoteAreaState::Unlocked => {
+                let opts = TextAreaOptions { hint: props.hint, monospace: false, sensitive: true, allow_newlines: false, min_rows: 3, max_height: 160.0, has_error: props.has_error, enabled: props.enabled };
+                if text_area(ui, p, id.with("editor"), buf, opts).changed() { action.changed = true; }
+            }
+            SecretNoteAreaState::MarkedForClear => {
+                surface_panel(ui, p.warning_container, RADIUS_MD, Margin::symmetric(SPACE_MD as i8, SPACE_COMPACT as i8), |ui| {
+                    ui.horizontal(|ui| {
+                        let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon(ui.painter(), icon_rect, Icon::Warning, p.on_warning_container);
+                        ui.add_space(SPACE_XS);
+                        ui.add(egui::Label::new(RichText::new("Note will be deleted on save.").font(font_body_sm()).color(p.on_warning_container)).wrap());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ghost_button(ui, p, "Undo", props.enabled).clicked() { action.request_undo_clear = true; }
+                        });
+                    });
+                });
+            }
+        }
+    });
+    action
+}
+
 fn render_sensitive_edit(
     ui: &mut egui::Ui,
     id: Id,

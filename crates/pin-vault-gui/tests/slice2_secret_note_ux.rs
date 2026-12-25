@@ -2,6 +2,8 @@
 //! `locked_note_overlay` / `locked_secret_note_area` primitives,
 //! `NoteEditState` transitions, inline note unlock, and Edit Entry modal flow.
 
+#![allow(clippy::type_complexity)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
