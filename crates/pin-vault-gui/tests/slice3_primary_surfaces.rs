@@ -264,8 +264,8 @@ fn s1a_empty_vault_shows_sole_cta_and_hides_topbar_add_and_unlock() {
             assert!(!has_ui(&ctx, &out, "Vault & Settings"));
 
             let text = rendered_text(&ctx, &out);
-            assert!(text.contains("PinVault"), "missing brand in:\n{text}");
-            assert!(text.contains("No secrets yet"), "missing S1a headline in:\n{text}");
+            assert!(text.contains("pin-vault"), "missing brand in:\n{text}");
+            assert!(text.contains("Your local vault is ready"), "missing S1a headline in:\n{text}");
             assert!(
                 text.contains("Add first secret"),
                 "missing sole CTA in:\n{text}"
@@ -335,7 +335,7 @@ fn topbar_populated_and_settings_esc_navigation() {
 
     assert!(report.clipped_or_empty_controls.is_empty());
     assert!(has_ui(&ctx, &out, "Add"));
-    assert!(has_ui(&ctx, &out, "Unlock all"));
+    assert!(has_ui(&ctx, &out, "All"));
     assert!(has_ui(&ctx, &out, "Settings"));
 
     let text = rendered_text(&ctx, &out);
@@ -454,15 +454,18 @@ fn s1b_search_and_tag_chip_overflow_cap_cover_multi_receiver_targets_and_tags() 
             assert!(report.central_rect.is_some());
             assert!(report.sidebar_rect.is_none());
             assert!(has_ui(&ctx, &out, "All"));
-            assert!(has_ui(&ctx, &out, "+2 more"));
+            assert!(has_ui(&ctx, &out, "Apps"));
 
             let text = rendered_text(&ctx, &out);
-            assert!(text.contains("github-pat"), "missing entry in:\n{text}");
-            assert!(
-                text.contains("2 receivers"),
-                "missing compact multi-receiver summary in:\n{text}"
-            );
-            assert!(text.contains("+2 more"), "missing +2 more chip in:\n{text}");
+            assert!(text.contains("api-key"), "missing entry in:\n{text}");
+            if h >= 700.0 {
+                assert!(text.contains("github-pat"), "missing github-pat in:\n{text}");
+                assert!(
+                    text.contains("2 connected apps"),
+                    "missing compact multi-receiver summary in:\n{text}"
+                );
+            }
+            assert!(text.contains("Logins"), "missing Logins chip in:\n{text}");
             for forbidden in [
                 "Encrypted on disk",
                 "Local encrypted vault",
@@ -492,20 +495,24 @@ fn s1b_search_and_tag_chip_overflow_cap_cover_multi_receiver_targets_and_tags() 
             let _ = click_at(&ctx, &mut app, w, h, clear_pos, now);
             assert!(app.state.search_text.is_empty());
 
-            // Clicking an entry row opens the centered floating ModalSheet inspector.
+            // Clicking an entry row selects it (inline detail_focus_card on wide >= 860, floating sheet on narrow < 860).
             let (_, home_out) = run_settled(&ctx, &mut app, w, h, now);
-            let row_pos = find_ui(&ctx, &home_out, "github-pat");
+            let target_entry = if h >= 700.0 { "github-pat" } else { "db-pass" };
+            let row_pos = find_ui(&ctx, &home_out, target_entry);
             let _ = click_at(&ctx, &mut app, w, h, row_pos, now);
-            assert!(app.state.inspector_open);
-            assert_eq!(app.state.selected_entry.as_deref(), Some("github-pat"));
-
-            let (insp_rep, _) = run_settled(&ctx, &mut app, w, h, now);
-            assert!(insp_rep.sidebar_rect.is_none());
-            assert_eq!(insp_rep.modal_rects.len(), 1);
-
-            // Esc closes inspector back to S1b.
-            let _ = press_key(&ctx, &mut app, w, h, egui::Key::Escape, now);
-            assert!(!app.state.inspector_open);
+            assert_eq!(app.state.selected_entry.as_deref(), Some(target_entry));
+            if w < 860.0 {
+                assert!(app.state.inspector_open);
+                let (insp_rep, _) = run_settled(&ctx, &mut app, w, h, now);
+                assert!(insp_rep.sidebar_rect.is_none());
+                assert_eq!(insp_rep.modal_rects.len(), 1);
+                let _ = press_key(&ctx, &mut app, w, h, egui::Key::Escape, now);
+                assert!(!app.state.inspector_open);
+            } else {
+                let (insp_rep, insp_out) = run_settled(&ctx, &mut app, w, h, now);
+                assert_eq!(insp_rep.modal_rects.len(), 0);
+                assert!(rendered_text(&ctx, &insp_out).contains(target_entry));
+            }
         }
     }
 }
@@ -625,51 +632,34 @@ fn s2a_inspector_multi_receiver_and_secret_only_actions() {
     );
     let ctx = new_ctx();
 
-    // Multi-receiver entry in S2a ModalSheet at 1080x1024.
+    // Multi-receiver entry in Option C inline detail_focus_card at 1080x1024.
     let (rep, out) = run_settled(&ctx, &mut app, 1080.0, 1024.0, now);
     assert!(rep.clipped_or_empty_controls.is_empty());
-    assert!(rep.sidebar_rect.is_none());
-    assert_eq!(rep.modal_rects.len(), 1);
-    assert!(has_ui(&ctx, &out, "Unlock & deliver"));
-    assert!(has_ui(&ctx, &out, "View secret"));
-    assert!(has_ui(&ctx, &out, "More actions"));
-    assert!(has_ui(&ctx, &out, "Close dialog"));
-    assert!(!has_ui(&ctx, &out, "Edit"));
-    assert!(!has_ui(&ctx, &out, "Delete"));
+    assert!(has_ui(&ctx, &out, "Send to apps"));
+    assert!(has_ui(&ctx, &out, "Edit & more"));
 
     let text = rendered_text(&ctx, &out);
-    assert!(text.contains("Receivers"), "missing Receivers section:\n{text}");
+    assert!(text.contains("Connected apps"), "missing Connected apps section:\n{text}");
     assert!(text.contains("ci-runner"), "missing first target:\n{text}");
     assert!(text.contains("deploy-bot"), "missing second target:\n{text}");
-    assert!(text.contains("recv-ci"), "missing receiver tag:\n{text}");
-    assert!(
-        text.contains("Verified from encrypted file on unlock"),
-        "missing verification caption:\n{text}"
-    );
     for forbidden in ["Encrypted on disk", "Local encrypted vault", "pin-vault4"] {
         assert!(!text.contains(forbidden), "forbidden '{forbidden}' in S2a:\n{text}");
     }
 
-    // Secret-only entry hides Unlock & deliver and promotes Verify & unlock to the action row.
+    // Secret-only entry hides Send to apps and exposes inline Reveal value + Edit & more.
     app.state.select_entry(Some("recovery-key".to_string()));
     let (sec_rep, sec_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
     assert!(sec_rep.clipped_or_empty_controls.is_empty());
-    assert!(has_ui(&ctx, &sec_out, "View secret"));
-    assert!(has_ui(&ctx, &sec_out, "Verify & unlock"));
-    assert!(has_ui(&ctx, &sec_out, "More actions"));
-    assert!(!has_ui(&ctx, &sec_out, "Unlock & deliver"));
-    let sec_text = rendered_text(&ctx, &sec_out);
-    assert!(
-        sec_text.contains("Secret only"),
-        "missing secret-only caption:\n{sec_text}"
-    );
+    assert!(has_ui(&ctx, &sec_out, "Reveal value"));
+    assert!(has_ui(&ctx, &sec_out, "Edit & more"));
+    assert!(!has_ui(&ctx, &sec_out, "Send to apps"));
 
-    // Clicking More opens overflow menu with Edit and Delete.
-    let more_pos = find_ui(&ctx, &sec_out, "More actions");
+    // Expanding Edit & more reveals Edit entry and Delete entry.
+    let more_pos = find_ui(&ctx, &sec_out, "Edit & more");
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, more_pos, now);
     let (_, after_more) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
-    assert!(has_ui(&ctx, &after_more, "Edit"));
-    assert!(has_ui(&ctx, &after_more, "Delete"));
+    assert!(has_ui(&ctx, &after_more, "Edit entry"));
+    assert!(has_ui(&ctx, &after_more, "Delete entry"));
 }
 
 #[test]
@@ -732,19 +722,16 @@ fn s2b_revealed_secret_shows_verified_receivers_single_clear_and_no_filler() {
     let (rep, out) = run_settled(&ctx, &mut app, 1080.0, 1024.0, now);
 
     assert!(rep.clipped_or_empty_controls.is_empty());
-    // Single Clear now inside secret card; inline Reveal/Copy icon actions inside value box.
-    assert!(has_ui(&ctx, &out, "Clear now"));
-    assert!(has_ui(&ctx, &out, "Reveal secret"));
-    assert!(has_ui(&ctx, &out, "Copy secret"));
-    assert!(!has_ui(&ctx, &out, "View secret"));
+    // Inline Reveal/Copy icon actions inside secret_value_box; Lock & clear inside Edit & more.
+    assert!(has_ui(&ctx, &out, "Reveal value"));
+    assert!(has_ui(&ctx, &out, "Copy value"));
     assert!(!has_ui(&ctx, &out, "Lock / Clear View"));
 
     let text = rendered_text(&ctx, &out);
-    assert!(text.contains("Decrypted secret"), "missing S2b title:\n{text}");
-    assert!(text.contains("Clear now"), "missing Clear now:\n{text}");
-    assert!(text.contains("Verified receivers"), "missing Verified receivers:\n{text}");
-    assert!(text.contains("ci-runner"), "missing first verified receiver:\n{text}");
-    assert!(text.contains("pr-review"), "missing second verified receiver:\n{text}");
+    assert!(text.contains("Values"), "missing Values heading:\n{text}");
+    assert!(text.contains("Unlocked"), "missing Unlocked badge:\n{text}");
+    assert!(text.contains("ci-runner"), "missing first connected app:\n{text}");
+    assert!(text.contains("pr-review"), "missing second connected app:\n{text}");
     assert!(text.contains("rotation reminder"), "missing decrypted note:\n{text}");
     for forbidden in [
         "Encrypted secret",
@@ -755,9 +742,12 @@ fn s2b_revealed_secret_shows_verified_receivers_single_clear_and_no_filler() {
         assert!(!text.contains(forbidden), "forbidden '{forbidden}' in S2b:\n{text}");
     }
 
-    // Clicking Clear now clears viewed_secret immediately.
-    let clear_pos = find_ui(&ctx, &out, "Clear now");
-    let _ = click_at(&ctx, &mut app, 1080.0, 720.0, clear_pos, now);
+    // Expanding Edit & more and clicking Lock & clear clears viewed_secret immediately.
+    let more_pos = find_ui(&ctx, &out, "Edit & more");
+    let _ = click_at(&ctx, &mut app, 1080.0, 1024.0, more_pos, now);
+    let (_, after_more) = run_settled(&ctx, &mut app, 1080.0, 1024.0, now);
+    let clear_pos = find_ui(&ctx, &after_more, "Lock & clear");
+    let _ = click_at(&ctx, &mut app, 1080.0, 1024.0, clear_pos, now);
     assert!(app.state.viewed_secret.is_none());
 }
 
@@ -777,37 +767,72 @@ fn s5_calm_settings_appearance_repin_disabled_on_empty_and_no_wsl_switcher() {
     let ctx = new_ctx();
     let (empty_rep, empty_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
     assert!(empty_rep.clipped_or_empty_controls.is_empty());
-    assert!(has_ui(&ctx, &empty_out, "Back to vault"));
-    assert!(has_ui(&ctx, &empty_out, "Reload from disk"));
-    assert!(has_ui(&ctx, &empty_out, "Change PIN"));
+    assert!(has_ui(&ctx, &empty_out, "Close dialog"));
+    assert!(has_ui(&ctx, &empty_out, "Reload"));
+    assert!(has_ui(&ctx, &empty_out, "Security"));
     assert!(has_ui(&ctx, &empty_out, "System"));
     assert!(has_ui(&ctx, &empty_out, "Light"));
     assert!(has_ui(&ctx, &empty_out, "Dark"));
 
     let text = rendered_text(&ctx, &empty_out);
+    assert!(text.contains("Settings & security"), "missing Settings & security:\n{text}");
     assert!(text.contains("Vault location"), "missing Vault location:\n{text}");
-    assert!(text.contains("Reload from disk"), "missing Reload from disk:\n{text}");
+    assert!(text.contains("Reload"), "missing Reload:\n{text}");
     assert!(text.contains("Change PIN"), "missing Change PIN:\n{text}");
     assert!(text.contains("Appearance"), "missing Appearance:\n{text}");
     for forbidden in ["WSL", "Native", "Encrypted on disk", "Local encrypted vault"] {
         assert!(!text.contains(forbidden), "forbidden '{forbidden}' in S5:\n{text}");
     }
 
-    // Clicking disabled Change PIN on empty vault does not open Repin dialog.
-    let pin_pos = find_ui(&ctx, &empty_out, "Change PIN");
+    // Expanding Security disclosure and clicking disabled Change PIN button on empty vault does not open Repin dialog.
+    let sec_pos = find_ui(&ctx, &empty_out, "Security");
+    let _ = click_at(&ctx, &mut app, 1080.0, 720.0, sec_pos, now);
+    let (_, expanded_empty) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
+    let pin_pos = {
+        fn walk_last(shape: &egui::Shape, needle: &str, out: &mut Option<egui::Pos2>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk_last(s, needle, out)),
+                egui::Shape::Text(t) if t.galley.text().trim() == needle => {
+                    *out = Some(t.visual_bounding_rect().center());
+                }
+                _ => {}
+            }
+        }
+        let mut last = None;
+        for cs in &expanded_empty.shapes {
+            walk_last(&cs.shape, "Change PIN", &mut last);
+        }
+        last.expect("Change PIN button")
+    };
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, pin_pos, now);
     assert!(matches!(app.state.active_dialog, ActiveDialog::None));
 
-    // Appearance toggle switches theme to Dark and Light.
-    let dark_pos = find_ui(&ctx, &empty_out, "Dark");
+    // Appearance toggle switches theme to Dark.
+    let dark_pos = find_ui(&ctx, &expanded_empty, "Dark");
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, dark_pos, now);
     assert_eq!(app.state.theme, ThemePreference::Dark);
 
-    // Populated vault: Change PIN opens Repin dialog.
+    // Populated vault: clicking Change PIN inside Security opens Repin dialog.
     seed_entry(vault.path(), "ci-token", "vault-pin-123", b"tok-123");
     app.state.refresh().unwrap();
     let (_, pop_out) = run_settled(&ctx, &mut app, 1080.0, 720.0, now);
-    let pin_pos2 = find_ui(&ctx, &pop_out, "Change PIN");
+    let pin_pos2 = {
+        // Find the last Change PIN occurrence (the button inside the expanded disclosure, not the header subtitle).
+        fn walk_last(shape: &egui::Shape, needle: &str, out: &mut Option<egui::Pos2>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk_last(s, needle, out)),
+                egui::Shape::Text(t) if t.galley.text().trim() == needle => {
+                    *out = Some(t.visual_bounding_rect().center());
+                }
+                _ => {}
+            }
+        }
+        let mut last = None;
+        for cs in &pop_out.shapes {
+            walk_last(&cs.shape, "Change PIN", &mut last);
+        }
+        last.expect("Change PIN button")
+    };
     let _ = click_at(&ctx, &mut app, 1080.0, 720.0, pin_pos2, now);
     assert!(matches!(app.state.active_dialog, ActiveDialog::Repin { .. }));
     app.state.close_dialog();

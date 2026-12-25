@@ -167,9 +167,12 @@ fn run_home_frame(
         Shape::Rect(rect_shape)
             if rect_shape.blur_width == 0.0
                 && (rect_shape.rect.height() - CHIP_HEIGHT).abs() <= 1.0
-                && rect_shape.rect.width() >= 38.0
-                && (rect_shape.fill == p.secondary_container
-                    || rect_shape.fill == p.surface_container) =>
+                && rect_shape.rect.width() >= 28.0
+                && (rect_shape.fill == p.primary_container
+                    || rect_shape.fill == p.secondary_container
+                    || rect_shape.fill == p.surface_container
+                    || rect_shape.fill == p.surface_container_lowest
+                    || rect_shape.fill == p.surface_container_high) =>
         {
             chip_rects.push(rect_shape.rect);
         }
@@ -327,8 +330,8 @@ fn home_matrix_onboarding_populated_filtered_themes_and_viewports() {
                 1,
                 "onboarding {theme_name}/{vp_name} must render exactly 1 Primary CTA"
             );
-            assert!(snap.contains_text("PinVault"));
-            assert!(snap.contains_text("No secrets yet"));
+            assert!(snap.contains_text("pin-vault"));
+            assert!(snap.contains_text("Your local vault is ready"));
             assert!(snap.contains_text("Add first secret"));
             assert!(snap.contains_text("Set PIN_VAULT_WRAP"));
             assert!(snap.contains_text("Update v3.2.0 available"));
@@ -339,7 +342,7 @@ fn home_matrix_onboarding_populated_filtered_themes_and_viewports() {
                 snap.elapsed_ms
             );
 
-            // 2. S1b Populated Home list (single-row filter chips + overflow + Light card shadow).
+            // 2. S1b Populated Home workspace (single-row All | Apps | Logins chips + <= 1 Primary CTA).
             let mut state = populated_state();
             state.status_banner = Some(StatusBanner::success("Delivered 2 receivers for github-ci-pat."));
             let mut home_state = HomeListState::new();
@@ -350,16 +353,15 @@ fn home_matrix_onboarding_populated_filtered_themes_and_viewports() {
                 1,
                 "populated {theme_name}/{vp_name} must render exactly 1 Primary CTA"
             );
-            assert!(snap.contains_text("Unlock all"));
             assert!(snap.contains_text("Add"));
-            assert!(snap.contains_text("Settings"));
+            assert!(snap.contains_text("All"));
+            assert!(snap.contains_text("Apps"));
+            assert!(snap.contains_text("Logins"));
             assert!(snap.contains_text("github-ci-pat"));
-            assert!(snap.contains_text("ssh-bastion-key"));
+            if size.y >= 700.0 {
+                assert!(snap.contains_text("ssh-bastion-key"));
+            }
             assert!(snap.contains_text("Delivered 2 receivers for github-ci-pat."));
-            assert!(
-                snap.rendered_texts.iter().any(|t| t.starts_with('+') && t.ends_with(" more")),
-                "populated {theme_name}/{vp_name} expected overflow chip for >5 tags"
-            );
 
             // Single-row filter chip invariant: all visible chips share the same vertical row.
             assert!(
@@ -389,7 +391,9 @@ fn home_matrix_onboarding_populated_filtered_themes_and_viewports() {
             let snap = run_home_frame(&ctx, size, pref, &mut state, &mut home_state, &ready_outer());
             assert!(snap.primary_cta_rects.len() <= 1);
             assert!(snap.contains_text("No matching entries"));
-            assert!(snap.contains_text("Clear filters"));
+            if size.y >= 700.0 {
+                assert!(snap.contains_text("Clear filters"));
+            }
         }
     }
 

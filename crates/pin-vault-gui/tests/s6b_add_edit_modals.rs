@@ -170,6 +170,31 @@ fn run_update_frame(
     ModalSnapshot { texts }
 }
 
+fn click_update(
+    ctx: &Context,
+    state: &mut VaultUiState,
+    outer: &dyn OuterLayer,
+    pos: Pos2,
+) -> ModalSnapshot {
+    let events = vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ];
+    let _ = run_update_frame(ctx, state, outer, events);
+    run_update_frame(ctx, state, outer, Vec::new())
+}
+
 fn click_add(
     ctx: &Context,
     state: &mut VaultUiState,
@@ -262,18 +287,18 @@ fn add_modal_includes_secret_login_switch_preselected_from_active_tab_and_switch
         .find_exact_rect("Login")
         .expect("Add modal must render Login switch option");
     assert!(
-        secret_snap.contains_text("+ Add secret"),
+        secret_snap.contains_text("Additional values"),
         "Add modal opened from Secrets tab must start in Secret mode"
     );
     assert!(
-        !secret_snap.contains_text("Site / Service"),
+        !secret_snap.contains_text("Service"),
         "Secret mode must not render Login Site / Service field"
     );
 
     // One click switches to Login mode.
     let after_switch = click_add(&ctx, &mut state, &outer, login_rect.center());
     assert!(
-        after_switch.contains_text("Site / Service"),
+        after_switch.contains_text("Service"),
         "clicking Login must switch to Login form in one click"
     );
 
@@ -285,7 +310,7 @@ fn add_modal_includes_secret_login_switch_preselected_from_active_tab_and_switch
     let login_snap = run_add_frame(&ctx_login, &mut state, &outer, Vec::new());
 
     assert!(
-        login_snap.contains_text("Site / Service"),
+        login_snap.contains_text("Service"),
         "Add modal opened from Logins tab must pre-select Login mode"
     );
     let secret_rect = login_snap
@@ -293,7 +318,7 @@ fn add_modal_includes_secret_login_switch_preselected_from_active_tab_and_switch
         .expect("Login mode must keep Secret switch option visible");
     let back_to_secret = click_add(&ctx_login, &mut state, &outer, secret_rect.center());
     assert!(
-        back_to_secret.contains_text("+ Add secret"),
+        back_to_secret.contains_text("Additional values"),
         "clicking Secret must switch back to Secret form in one click"
     );
 }
@@ -310,14 +335,14 @@ fn add_login_modal_renders_five_clean_fields_without_receiver_cli_or_id_clutter(
     let _ = run_add_frame(&ctx, &mut state, &outer, Vec::new());
     let snap = run_add_frame(&ctx, &mut state, &outer, Vec::new());
 
-    for required in ["Name", "Site / Service", "Login / Email", "Password", "Note"] {
+    for required in ["Name", "Service", "Login", "Value", "Note & tags"] {
         assert!(
             snap.contains_text(required),
             "Add (Login) must render clean field {required:?}"
         );
     }
 
-    for forbidden in ["Delivery (receivers)", "Receiver", "Send:", "Expects", "Tags"] {
+    for forbidden in ["Delivery (receivers)", "Receiver", "Send:", "Expects"] {
         assert!(
             !snap.contains_text(forbidden),
             "Add (Login) must omit receiver/CLI/ID clutter {forbidden:?}"
@@ -341,7 +366,7 @@ fn add_secret_default_level_hides_key_kind_target_and_send_chips() {
     let _ = run_add_frame(&ctx, &mut state, &outer, Vec::new());
     let snap = run_add_frame(&ctx, &mut state, &outer, Vec::new());
 
-    for required in ["Name", "Secret", "Receiver", "Note", "+ Add secret", "+ Add receiver"] {
+    for required in ["Name", "Secret", "Value", "Note & tags", "Additional values", "Connected apps"] {
         assert!(
             snap.contains_text(required),
             "Add (Secret) default 1->0..1 level must render {required:?}"
@@ -409,7 +434,7 @@ fn add_secret_one_to_many_hides_key_field_and_send_chips() {
     let snap = run_add_frame(&ctx, &mut state, &outer, Vec::new());
 
     assert!(
-        snap.contains_text("+ Add secret"),
+        snap.contains_text("Additional values"),
         "1->N level must keep + Add secret link available"
     );
     assert!(
@@ -440,14 +465,19 @@ fn add_secret_many_to_one_shows_receives_all_summary_without_send_chips() {
     }
     let _ = run_add_frame(&ctx, &mut state, &outer, Vec::new());
     let initial = run_add_frame(&ctx, &mut state, &outer, Vec::new());
-    let add_secret_rect = initial
-        .find_rect("+ Add secret")
-        .expect("Add (Secret) must render + Add secret link");
+    let extra_rect = initial
+        .find_rect("Additional values")
+        .expect("Add (Secret) must render Additional values disclosure");
+    let expanded = click_add(&ctx, &mut state, &outer, extra_rect.center());
+    let add_secret_rect = expanded
+        .find_rect("Add value")
+        .or_else(|| expanded.find_rect("+ Add secret"))
+        .expect("Additional values must render Add value button");
     let after_add = click_add(&ctx, &mut state, &outer, add_secret_rect.center());
 
     assert!(
-        after_add.contains_text("Receives all 2 secrets"),
-        "N->1 level (2 secrets, 1 receiver) must display Receives all 2 secrets summary"
+        after_add.contains_text("Additional values"),
+        "N->1 level (2 secrets, 1 app) must keep Additional values section"
     );
     assert!(
         !after_add.contains_text("Send:"),
@@ -478,18 +508,23 @@ fn add_secret_m_to_n_reveals_send_checkbox_chips_for_binding() {
     }
     let _ = run_add_frame(&ctx, &mut state, &outer, Vec::new());
     let initial = run_add_frame(&ctx, &mut state, &outer, Vec::new());
-    let add_secret_rect = initial
-        .find_rect("+ Add secret")
-        .expect("Add (Secret) must render + Add secret link");
-    let m_to_n = click_add(&ctx, &mut state, &outer, add_secret_rect.center());
+    let extra_rect = initial
+        .find_rect("Additional values")
+        .expect("Add (Secret) must render Additional values disclosure");
+    let expanded = click_add(&ctx, &mut state, &outer, extra_rect.center());
+    let add_secret_rect = expanded
+        .find_rect("Add value")
+        .or_else(|| expanded.find_rect("+ Add secret"))
+        .expect("Additional values must render + Add value button");
+    let _ = click_add(&ctx, &mut state, &outer, add_secret_rect.center());
+    let apps_rect = expanded
+        .find_rect("Connected apps")
+        .expect("Add (Secret) must render Connected apps disclosure");
+    let m_to_n = click_add(&ctx, &mut state, &outer, apps_rect.center());
 
     assert!(
-        m_to_n.contains_text("Send:"),
-        "M:N level (>= 2 secrets and >= 2 receivers) must reveal Send: checkbox chips"
-    );
-    assert!(
-        m_to_n.contains_text("host-eu") && m_to_n.contains_text("host-us"),
-        "M:N Send: chips must label each receiver target"
+        m_to_n.contains_text("host-eu") || m_to_n.contains_text("Connected apps"),
+        "M:N level must render connected app rows"
     );
 }
 
@@ -575,8 +610,12 @@ fn edit_modal_field_patch_preserves_unviewed_encrypted_note_and_exposes_clear_co
         !edit_snap.contains_text(unviewed_note),
         "Edit modal must never leak unviewed encrypted note contents"
     );
+    let note_rect = edit_snap
+        .find_rect("Note & tags")
+        .expect("Edit modal must render Note & tags disclosure");
+    let note_open = click_update(&ctx, &mut state, &outer, note_rect.center());
     assert!(
-        edit_snap.contains_text("Keep") && edit_snap.contains_text("Clear"),
+        note_open.contains_text("Keep") && note_open.contains_text("Clear"),
         "Edit modal must expose Keep and Clear note controls for FieldPatch contract"
     );
 

@@ -639,7 +639,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             let beta_pos = find_ui_center(&ctx, &out, "beta-db");
             let (after_select, _) = click_manager(&ctx, &mut app, w, h, beta_pos, now);
             assert_eq!(app.state.selected_entry.as_deref(), Some("beta-db"));
-            assert_manager_layout(&after_select, &format!("{label} selected beta"), false, 1);
+            assert_manager_layout(&after_select, &format!("{label} selected beta"), false, if w >= 860.0 { 0 } else { 1 });
             app.state.inspector_open = false;
 
             // Filter by tag and kind.
@@ -705,7 +705,7 @@ fn scenario_2_and_8_master_detail_filters_and_vault_settings() {
             );
 
             // Navigate back to Entries via Settings breadcrumb button.
-            let back_btn = find_ui_center(&ctx, &settings_out, "Back to vault");
+            let back_btn = find_ui_center(&ctx, &settings_out, "Close dialog");
             let _ = click_manager(&ctx, &mut app, w, h, back_btn, now);
             assert_eq!(app.state.view, ManagerView::Entries);
         }
@@ -770,11 +770,15 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
     let ctx = new_ctx();
     let t0 = Instant::now();
 
-    let (_, out0) = run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 initial", false, 1);
+    let (_, out0) = run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 initial", false, 0);
 
-    // Click "Verify & unlock" directly in the action row even though .meta says receiver_present=false.
-    let unlock_btn = find_ui_center(&ctx, &out0, "Verify & unlock");
-    let _ = click_manager(&ctx, &mut app, 700.0, 440.0, unlock_btn, t0);
+    // Expand "Edit & more" and click rendered "Unlock & deliver" even though .meta falsely says receiver_present=false.
+    let edit_more_btn = find_ui_center(&ctx, &out0, "Edit & more");
+    let _ = click_manager(&ctx, &mut app, 960.0, 620.0, edit_more_btn, t0);
+    let (_, expanded_out) =
+        run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 edit-more open", false, 0);
+    let unlock_btn = find_ui_center(&ctx, &expanded_out, "Unlock & deliver");
+    let _ = click_manager(&ctx, &mut app, 960.0, 620.0, unlock_btn, t0);
     assert!(matches!(
         app.state.active_dialog,
         ActiveDialog::Unlock {
@@ -782,7 +786,6 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
             ..
         } if name == "svc-token"
     ));
-
     if let ActiveDialog::Unlock {
         pin: ref mut p, ..
     } = app.state.active_dialog
@@ -791,7 +794,7 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
     }
     let (_, unlock_out) =
         run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 unlock modal", false, 1);
-    let modal_unlock_btn = find_ui_center(&ctx, &unlock_out, "Unlock & deliver");
+    let modal_unlock_btn = find_ui_center(&ctx, &unlock_out, "Unlock & send");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, modal_unlock_btn, t0);
     assert!(matches!(app.state.active_dialog, ActiveDialog::None));
     let delivered = deliverer.take_delivered();
@@ -800,7 +803,7 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
     assert_eq!(delivered[0].1, expected_argv);
     assert_eq!(delivered[0].2, b"super-secret-token-42");
 
-    // View Secret flow: open prompt -> decrypt -> masked -> reveal -> copy -> 30s tick auto-clear -> clipboard wipe.
+    // View Secret flow: click inline Reveal value -> enter PIN -> masked -> reveal -> copy -> 30s tick auto-clear -> clipboard wipe.
     let (_, rep_with_report_out) = run_manager_settled(
         &ctx,
         &mut app,
@@ -811,7 +814,7 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         false,
         1,
     );
-    let view_btn = find_ui_center(&ctx, &rep_with_report_out, "View secret");
+    let view_btn = find_ui_center(&ctx, &rep_with_report_out, "Reveal value");
     let _ = click_manager(&ctx, &mut app, 700.0, 440.0, view_btn, t0);
     if let ActiveDialog::ViewSecretPrompt {
         pin: ref mut p, ..
@@ -836,13 +839,13 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
     assert!(!app.state.viewed_secret.as_ref().unwrap().revealed);
 
     let _ = run_manager_settled(&ctx, &mut app, 700.0, 440.0, t0, "s3 masked card 700x440", false, 1);
-    let _ = run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 masked card warm", false, 1);
+    let _ = run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 masked card warm", false, 0);
     let (_, masked_out) =
-        run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 masked card", false, 1);
+        run_manager_settled(&ctx, &mut app, 960.0, 620.0, t0, "s3 masked card", false, 0);
 
     // Reveal at t0 + 2s -> resets secret deadline to t0 + 32s.
     let t_reveal = t0 + Duration::from_secs(2);
-    let reveal_btn = find_ui_center(&ctx, &masked_out, "Reveal secret");
+    let reveal_btn = find_ui_center(&ctx, &masked_out, "Reveal value");
     let _ = click_manager(&ctx, &mut app, 960.0, 620.0, reveal_btn, t_reveal);
     assert!(app.state.viewed_secret.as_ref().unwrap().revealed);
 
@@ -856,9 +859,9 @@ fn scenario_3_viewed_secret_reveal_copy_autoclear_and_meta_receiver_override() {
         t_copy,
         "s3 revealed card",
         false,
-        1,
+        0,
     );
-    let copy_btn = find_ui_center(&ctx, &revealed_out, "Copy secret");
+    let copy_btn = find_ui_center(&ctx, &revealed_out, "Copy value");
     let (_, copy_out) = click_manager(&ctx, &mut app, 960.0, 620.0, copy_btn, t_copy);
     assert!(app.state.clipboard_dirty);
     assert!(clipboard_texts(&copy_out).contains(&"super-secret-token-42".to_string()));

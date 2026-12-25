@@ -7,14 +7,14 @@ use pin_vault_core::{DefaultOuterLayer, ExitCode, OuterLayer};
 
 use crate::errors::probe_outer_layer_status;
 pub use crate::kit::primitives::clear_sensitive_memory as clear_egui_sensitive_memory;
-use crate::kit::tokens::{apply_kit_theme, ensure_fonts_installed};
-use crate::screens::home::{render_home_screen, render_status_snackbar, HomeListState};
+use crate::kit::tokens::{apply_kit_theme, ensure_fonts_installed, MASTER_LIST_WIDTH};
+pub use crate::layout_report::FrameLayoutReport;
+use crate::screens::home::{render_manager_workspace, render_status_snackbar, HomeListState};
 use crate::screens::inspector::render_entry_inspector;
 use crate::screens::modals_entry::render_entry_modals;
 use crate::screens::modals_unlock::render_unlock_or_view_modal;
 use crate::screens::prompts::{render_logon_unlock_ui, render_prompt_pin_ui};
 use crate::screens::settings::render_vault_settings_panel;
-pub use crate::layout_report::FrameLayoutReport;
 use crate::state::{
     ActiveDialog, CoreSecretDeliverer, LogonState, ManagerView, PinPromptState, SecretDeliverer,
     StatusBanner, ThemePreference, VaultUiState,
@@ -145,6 +145,7 @@ impl ManagerApp {
         }
 
         let screen = ctx.screen_rect();
+        let mut wide_master_detail = false;
         match self.state.view {
             ManagerView::VaultSettings => {
                 render_vault_settings_panel(
@@ -160,27 +161,49 @@ impl ManagerApp {
                 report.record_panel("settings_central", screen);
             }
             ManagerView::Entries => {
-                render_home_screen(
+                let (wide_mode, inline_rect) = render_manager_workspace(
                     ctx,
                     &mut self.state,
                     &mut self.home_state,
                     &palette,
                     &outer_status,
+                    now,
                     &mut self.dialog_focus_armed,
                 );
-                let header_h = 56.0_f32.min(screen.height());
-                let header_rect = egui::Rect::from_min_size(
-                    screen.min,
-                    egui::vec2(screen.width(), header_h),
-                );
-                let central_rect = egui::Rect::from_min_max(
-                    egui::pos2(screen.min.x, (screen.min.y + header_h).min(screen.max.y)),
-                    screen.max,
-                );
-                report.header_rect = Some(header_rect);
-                report.central_rect = Some(central_rect);
-                report.record_panel("manager_header", header_rect);
-                report.record_panel("manager_central", central_rect);
+                wide_master_detail = wide_mode;
+
+                if wide_mode {
+                    let left_w = MASTER_LIST_WIDTH.min(screen.width() * 0.42);
+                    let sidebar_rect = egui::Rect::from_min_size(
+                        screen.min,
+                        egui::vec2(left_w, screen.height()),
+                    );
+                    let detail_area = egui::Rect::from_min_max(
+                        egui::pos2(screen.min.x + left_w, screen.min.y),
+                        screen.max,
+                    );
+                    report.header_rect = Some(sidebar_rect);
+                    report.central_rect = Some(detail_area);
+                    report.record_panel("master_list", sidebar_rect);
+                    report.record_panel("detail_area", detail_area);
+                    if let Some(rect) = inline_rect {
+                        report.record_panel("detail_focus_card", rect);
+                    }
+                } else {
+                    let header_h = 56.0_f32.min(screen.height());
+                    let header_rect = egui::Rect::from_min_size(
+                        screen.min,
+                        egui::vec2(screen.width(), header_h),
+                    );
+                    let central_rect = egui::Rect::from_min_max(
+                        egui::pos2(screen.min.x, (screen.min.y + header_h).min(screen.max.y)),
+                        screen.max,
+                    );
+                    report.header_rect = Some(header_rect);
+                    report.central_rect = Some(central_rect);
+                    report.record_panel("manager_header", header_rect);
+                    report.record_panel("manager_central", central_rect);
+                }
             }
         }
 
@@ -206,7 +229,7 @@ impl ManagerApp {
                 );
             }
             report.record_modal("active_dialog", screen);
-        } else if self.state.view == ManagerView::Entries {
+        } else if self.state.view == ManagerView::Entries && !wide_master_detail {
             let inspector = render_entry_inspector(
                 ctx,
                 &mut self.state,

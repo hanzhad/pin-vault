@@ -97,11 +97,11 @@ fn m3_theme_tokens_wcag_aa_and_egui_visuals() {
 
     assert_eq!(
         [SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, SPACE_XL, SPACE_SECTION],
-        [4.0, 8.0, 12.0, 16.0, 24.0, 32.0]
+        [4.0, 8.0, 16.0, 24.0, 32.0, 40.0]
     );
     assert_eq!(
         [RADIUS_SM, RADIUS_DEFAULT, RADIUS_MD, RADIUS_LG, RADIUS_FULL],
-        [6, 10, 12, 16, 255]
+        [6, 8, 12, 16, 255]
     );
 
     for (name, p) in [("light", light), ("dark", dark)] {

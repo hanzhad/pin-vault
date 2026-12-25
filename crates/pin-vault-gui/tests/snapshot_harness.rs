@@ -270,8 +270,6 @@ fn kit_primitives_render_across_themes_and_viewports_under_5ms() {
                                 let _ = tonal_button(ui, p, "Add", true);
                                 let _ = secondary_button(ui, p, "Reload", true);
                                 let _ = ghost_button(ui, p, "Settings", true);
-                                let _ = danger_tonal_button(ui, p, "Delete", true);
-                                let _ = danger_button(ui, p, "Confirm delete", true);
                                 let _ = icon_button(ui, p, Icon::MoreVert, "More actions", true);
                             });
                         });
@@ -349,6 +347,10 @@ fn kit_primitives_render_across_themes_and_viewports_under_5ms() {
                                     &mut log_filter,
                                     &mut log_open,
                                 );
+                                ui.horizontal(|ui| {
+                                    let _ = danger_tonal_button(ui, p, "Delete", true);
+                                    let _ = danger_button(ui, p, "Confirm delete", true);
+                                });
                             });
                         });
                     });
@@ -531,4 +533,83 @@ fn sensitive_fields_wipe_undoer_and_clear_memory() {
             .is_some()
     });
     assert!(!still_present, "clear_sensitive_memory must purge TextEditState");
+}
+
+#[test]
+fn master_list_row_wrapping_title_stays_above_subtitle_within_row() {
+    use pin_vault_gui::kit::primitives::{master_list_row, master_list_surface};
+    use pin_vault_gui::kit::tokens::MASTER_LIST_WIDTH;
+
+    let ctx = Context::default();
+    let long_title =
+        "production-kubernetes-cluster-admin-service-account-token-with-very-long-wrapping-name";
+    let subtitle = "2 connected apps";
+
+    for pref in [ThemePreference::Light, ThemePreference::Dark] {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+        let palette = apply_kit_theme(&ctx, pref);
+        let mut row_rect = Rect::NOTHING;
+
+        for _ in 0..2 {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        master_list_surface(ui, &palette, MASTER_LIST_WIDTH, |ui| {
+                            row_rect =
+                                master_list_row(ui, &palette, Icon::Key, long_title, subtitle, true)
+                                    .rect;
+                        });
+                    });
+                },
+            );
+        }
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    master_list_surface(ui, &palette, MASTER_LIST_WIDTH, |ui| {
+                        row_rect =
+                            master_list_row(ui, &palette, Icon::Key, long_title, subtitle, true)
+                                .rect;
+                    });
+                });
+            },
+        );
+
+        let mut title_bounds: Option<(f32, f32)> = None;
+        let mut sub_bounds: Option<(f32, f32)> = None;
+        walk_shapes(&output.shapes, &mut |_clip, shape| {
+            if let Shape::Text(t) = shape {
+                let text = t.galley.text().trim();
+                let top = t.pos.y;
+                let bottom = t.pos.y + t.galley.size().y;
+                if text == long_title {
+                    title_bounds = Some((top, bottom));
+                } else if text == subtitle {
+                    sub_bounds = Some((top, bottom));
+                }
+            }
+        });
+
+        let (title_top, title_bottom) = title_bounds.expect("wrapped title galley must be painted");
+        let (sub_top, sub_bottom) = sub_bounds.expect("subtitle galley must be painted");
+
+        assert!(
+            sub_top >= title_bottom + 2.0 - 0.01,
+            "{pref:?}: subtitle top {sub_top} must be >= title bottom {title_bottom} + 2.0"
+        );
+        assert!(
+            title_top >= row_rect.min.y - 0.5 && sub_bottom <= row_rect.max.y + 0.5,
+            "{pref:?}: text [{title_top}, {sub_bottom}] must fit within row rect [{}, {}]",
+            row_rect.min.y,
+            row_rect.max.y
+        );
+    }
 }

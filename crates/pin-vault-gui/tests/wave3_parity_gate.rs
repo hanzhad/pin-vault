@@ -15,7 +15,7 @@ use pin_vault_gui::errors::OuterLayerStatus;
 use pin_vault_gui::kit::primitives::recorded_a11y_controls;
 use pin_vault_gui::kit::tokens::{
     apply_kit_theme, contrast_ratio, font_family_medium, Palette, ThemePreference, CHIP_HEIGHT,
-    CONTROL_HEIGHT,
+    CONTROL_HEIGHT, MASTER_LIST_WIDTH,
 };
 use pin_vault_gui::screens::home::{render_home_screen, HomeListState};
 use pin_vault_gui::screens::inspector::render_entry_inspector;
@@ -214,9 +214,14 @@ fn run_gate_frame(
             {
                 primary_ctas.push(r.rect);
             }
+            let in_filter_region = if size.x >= 860.0 {
+                r.rect.max.x <= MASTER_LIST_WIDTH + 2.0 && r.rect.min.y >= 100.0 && r.rect.min.y < 180.0
+            } else {
+                r.rect.min.y >= 90.0 && r.rect.min.y < 180.0
+            };
             if (r.rect.height() - CHIP_HEIGHT).abs() <= 2.0
                 && r.rect.width() >= 28.0
-                && r.rect.min.y < 160.0
+                && in_filter_region
             {
                 chip_rects.push(r.rect);
             }
@@ -533,7 +538,7 @@ fn wave3_parity_gate_all_8_checks_under_1s() {
                     },
                 );
                 assert!(frame.primary_ctas.len() <= 1);
-                assert!(frame.texts.iter().any(|t| t == "Settings"));
+                assert!(frame.texts.iter().any(|t| t == "Settings & security"));
             }
 
             // 6) Modals: Add, Update, Remove, Repin, Unlock (input/busy/summary), ViewSecret

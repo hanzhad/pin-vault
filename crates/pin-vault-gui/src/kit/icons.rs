@@ -1,10 +1,10 @@
-//! Zone A1: 100% vector `egui::Painter` icons (zero Unicode dingbats, zero letter-box avatars).
+//! Zone A1: 100% vector `egui::Painter` icons for Option C (zero Unicode dingbats).
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Shape, Stroke, Vec2};
 
-use crate::kit::tokens::Palette;
+use crate::kit::tokens::{Palette, RADIUS_DEFAULT};
 
-/// Canonical vector icon set for PinVault screens and modals.
+/// Canonical vector icon set for PinVault Option C screens and floating sheets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Key,
@@ -19,9 +19,11 @@ pub enum Icon {
     EyeOff,
     Copy,
     Check,
+    CheckCircle,
     Plus,
     Settings,
     Shield,
+    ShieldLock,
     Lock,
     Unlock,
     Trash,
@@ -32,6 +34,14 @@ pub enum Icon {
     Info,
     Terminal,
     Tag,
+    Person,
+    Database,
+    Cloud,
+    Package,
+    Send,
+    App,
+    Timer,
+    Note,
 }
 
 fn pt(rect: Rect, x: f32, y: f32) -> Pos2 {
@@ -140,12 +150,18 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 st,
             ));
         }
+        Icon::CheckCircle => {
+            painter.circle_stroke(pt(rect, 0.50, 0.50), r * 0.38, st);
+            painter.add(Shape::line(
+                vec![pt(rect, 0.32, 0.52), pt(rect, 0.45, 0.65), pt(rect, 0.70, 0.38)],
+                st,
+            ));
+        }
         Icon::Plus => {
             painter.line_segment([pt(rect, 0.50, 0.20), pt(rect, 0.50, 0.80)], st);
             painter.line_segment([pt(rect, 0.20, 0.50), pt(rect, 0.80, 0.50)], st);
         }
         Icon::Settings => {
-            // Crisp 3-slider vector glyph (legible at 14-20px).
             for (y, knob_x) in [(0.26, 0.36), (0.50, 0.66), (0.74, 0.42)] {
                 painter.line_segment([pt(rect, 0.16, y), pt(rect, 0.84, y)], st);
                 painter.circle_filled(pt(rect, knob_x, y), r * 0.10, color);
@@ -163,6 +179,27 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                     pt(rect, 0.50, 0.14),
                 ],
                 st,
+            ));
+        }
+        Icon::ShieldLock => {
+            paint_icon(painter, rect, Icon::Shield, color);
+            let inner_st = Stroke::new((sw * 0.85).max(1.1), color);
+            let lock_body = Rect::from_min_max(pt(rect, 0.37, 0.48), pt(rect, 0.63, 0.68));
+            painter.rect_stroke(
+                lock_body,
+                CornerRadius::same(2),
+                inner_st,
+                egui::StrokeKind::Inside,
+            );
+            painter.add(Shape::line(
+                vec![
+                    pt(rect, 0.43, 0.48),
+                    pt(rect, 0.43, 0.38),
+                    pt(rect, 0.50, 0.33),
+                    pt(rect, 0.57, 0.38),
+                    pt(rect, 0.57, 0.48),
+                ],
+                inner_st,
             ));
         }
         Icon::Lock => {
@@ -286,24 +323,115 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             ));
             painter.circle_filled(pt(rect, 0.34, 0.34), (r * 0.06).max(1.1), color);
         }
+        Icon::Person => {
+            painter.circle_stroke(pt(rect, 0.50, 0.33), r * 0.16, st);
+            painter.add(Shape::line(
+                vec![
+                    pt(rect, 0.20, 0.82),
+                    pt(rect, 0.24, 0.68),
+                    pt(rect, 0.36, 0.60),
+                    pt(rect, 0.64, 0.60),
+                    pt(rect, 0.76, 0.68),
+                    pt(rect, 0.80, 0.82),
+                ],
+                st,
+            ));
+        }
+        Icon::Database => {
+            let body = Rect::from_min_max(pt(rect, 0.20, 0.22), pt(rect, 0.80, 0.80));
+            painter.rect_stroke(
+                body,
+                CornerRadius::same((r * 0.16).round() as u8),
+                st,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment([pt(rect, 0.20, 0.42), pt(rect, 0.80, 0.42)], st);
+            painter.line_segment([pt(rect, 0.20, 0.61), pt(rect, 0.80, 0.61)], st);
+        }
+        Icon::Cloud => {
+            painter.add(Shape::line(
+                vec![
+                    pt(rect, 0.26, 0.74),
+                    pt(rect, 0.16, 0.66),
+                    pt(rect, 0.18, 0.50),
+                    pt(rect, 0.32, 0.44),
+                    pt(rect, 0.42, 0.28),
+                    pt(rect, 0.62, 0.28),
+                    pt(rect, 0.74, 0.44),
+                    pt(rect, 0.84, 0.52),
+                    pt(rect, 0.82, 0.68),
+                    pt(rect, 0.72, 0.74),
+                    pt(rect, 0.26, 0.74),
+                ],
+                st,
+            ));
+        }
+        Icon::Package => {
+            painter.add(Shape::line(
+                vec![
+                    pt(rect, 0.50, 0.14),
+                    pt(rect, 0.84, 0.32),
+                    pt(rect, 0.84, 0.68),
+                    pt(rect, 0.50, 0.86),
+                    pt(rect, 0.16, 0.68),
+                    pt(rect, 0.16, 0.32),
+                    pt(rect, 0.50, 0.14),
+                ],
+                st,
+            ));
+            painter.add(Shape::line(
+                vec![pt(rect, 0.16, 0.32), pt(rect, 0.50, 0.50), pt(rect, 0.84, 0.32)],
+                st,
+            ));
+            painter.line_segment([pt(rect, 0.50, 0.50), pt(rect, 0.50, 0.86)], st);
+        }
+        Icon::Send => {
+            painter.add(Shape::line(
+                vec![
+                    pt(rect, 0.16, 0.22),
+                    pt(rect, 0.86, 0.50),
+                    pt(rect, 0.16, 0.78),
+                    pt(rect, 0.30, 0.50),
+                    pt(rect, 0.16, 0.22),
+                ],
+                st,
+            ));
+            painter.line_segment([pt(rect, 0.30, 0.50), pt(rect, 0.82, 0.50)], st);
+        }
+        Icon::App => {
+            let outer = Rect::from_min_max(pt(rect, 0.18, 0.18), pt(rect, 0.82, 0.82));
+            painter.rect_stroke(
+                outer,
+                CornerRadius::same((r * 0.16).round() as u8),
+                st,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment([pt(rect, 0.18, 0.38), pt(rect, 0.82, 0.38)], st);
+            painter.circle_filled(pt(rect, 0.34, 0.58), (r * 0.06).max(1.2), color);
+            painter.line_segment([pt(rect, 0.48, 0.58), pt(rect, 0.68, 0.58)], st);
+        }
+        Icon::Timer => {
+            painter.circle_stroke(pt(rect, 0.50, 0.56), r * 0.30, st);
+            painter.line_segment([pt(rect, 0.40, 0.18), pt(rect, 0.60, 0.18)], st);
+            painter.line_segment([pt(rect, 0.50, 0.56), pt(rect, 0.50, 0.38)], st);
+            painter.line_segment([pt(rect, 0.50, 0.56), pt(rect, 0.64, 0.56)], st);
+        }
+        Icon::Note => {
+            painter.line_segment([pt(rect, 0.18, 0.28), pt(rect, 0.82, 0.28)], st);
+            painter.line_segment([pt(rect, 0.18, 0.50), pt(rect, 0.82, 0.50)], st);
+            painter.line_segment([pt(rect, 0.18, 0.72), pt(rect, 0.60, 0.72)], st);
+        }
     }
 }
 
-/// Paint the PinVault 2x2 PIN Grid squircle brand emblem using Tactile Vault tokens.
+/// Paint the Option C Calm Local Vault brand emblem (`primary-container` badge + `ShieldLock`).
 pub fn paint_brand_emblem(painter: &egui::Painter, rect: Rect, p: &Palette) {
     let side = rect.width().min(rect.height());
-    let cr = CornerRadius::same((side * 0.25).round().clamp(4.0, 16.0) as u8);
-    painter.rect_filled(rect, cr, p.primary);
-    let dot_r = side * 0.105;
-    let dots = [
-        (0.35, 0.35, p.on_primary),
-        (0.65, 0.35, p.on_primary),
-        (0.35, 0.65, p.on_primary),
-        (0.65, 0.65, p.inverse_primary),
-    ];
-    for (x, y, fill) in dots {
-        painter.circle_filled(pt(rect, x, y), dot_r, fill);
-    }
+    let cr = CornerRadius::same((side * 0.25).round().clamp(f32::from(RADIUS_DEFAULT), 16.0) as u8);
+    painter.rect_filled(rect, cr, p.primary_container);
+    let icon_size = (side * 0.58).max(12.0);
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
+    paint_icon(painter, icon_rect, Icon::ShieldLock, p.on_primary_container);
 }
 
 /// Allocate `size x size` and paint a vector `Icon`.
@@ -315,7 +443,7 @@ pub fn draw_icon(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) -> eg
     response
 }
 
-/// Allocate `size x size` and paint the PinVault 2x2 brand emblem.
+/// Allocate `size x size` and paint the Option C brand emblem.
 pub fn draw_brand_emblem(ui: &mut egui::Ui, size: f32, p: &Palette) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     if ui.is_rect_visible(rect) {

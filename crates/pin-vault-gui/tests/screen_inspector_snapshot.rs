@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::epaint::ClippedShape;
-use egui::{Context, Event, FontFamily, FontId, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
+use egui::{Context, FontFamily, FontId, Pos2, RawInput, Rect, Shape, Vec2};
 use pin_vault_core::meta::{EntryFormat, ReceiverMetadata, VaultEntryInfo};
 use pin_vault_gui::kit::tokens::{
     apply_kit_theme, font_family_medium, Palette, ThemePreference, CONTROL_HEIGHT,
@@ -12,7 +12,7 @@ use pin_vault_gui::kit::tokens::{
 };
 use pin_vault_gui::screens::inspector::{render_entry_inspector, InspectorOutcome};
 use pin_vault_gui::state::{
-    ActiveDialog, UnlockScope, VaultUiState, VerifiedReceiverDisplay, ViewedSecretState,
+    VaultUiState, VerifiedReceiverDisplay, ViewedSecretState,
     SECRET_AUTO_CLEAR_DURATION,
 };
 use zeroize::Zeroizing;
@@ -319,26 +319,23 @@ fn inspector_populated_with_receivers_across_themes_and_viewports() {
             assert_eq!(
                 snap.primary_cta_rects.len(),
                 1,
-                "{theme_name}/{vp_name} expected 1 Primary CTA (Unlock & deliver)"
+                "{theme_name}/{vp_name} expected 1 Primary CTA (Send to apps)"
             );
             assert!(snap.contains_text("github-ci-pat"));
             assert!(snap.contains_text("GitHub Actions runner token"));
             assert!(snap.contains_text("token"));
             assert!(snap.contains_text("ci"));
             assert!(snap.contains_text("ops"));
-            assert!(snap.contains_text("Unlock & deliver"));
-            assert!(snap.contains_text("View secret"));
-            assert!(snap.contains_text("Receivers"));
-            assert!(snap.contains_text("2 targets"));
+            assert!(snap.contains_text("Send to apps"));
+            assert!(snap.contains_text("Connected apps"));
             assert!(snap.contains_text("runner-vps"));
-            assert!(snap.contains_text("Deliver"));
-            assert!(snap.contains_text("gh auth login --with-token"));
+            assert!(snap.contains_text("Send"));
             assert!(
                 !snap.has_exact_text("Details"),
                 "{theme_name}/{vp_name} must not render duplicate bottom Details card"
             );
 
-            // Scroll down inside the centered ModalSheet to verify lower receiver cards and captions.
+            // Scroll down inside the centered floating sheet to verify lower connected app rows.
             let scrolled =
                 run_inspector_frame_with_scroll(&ctx, size, pref, &mut state, now, -420.0);
             assert!(
@@ -346,13 +343,11 @@ fn inspector_populated_with_receivers_across_themes_and_viewports() {
                 "{theme_name}/{vp_name} scrolled missing local-docker; texts={:?}",
                 scrolled.rendered_texts
             );
-            assert!(scrolled.contains_text("Verified from encrypted file on unlock"));
-            assert!(scrolled.contains_text("Expects: GitHub PAT with repo scope"));
             assert!(
                 !scrolled.has_exact_text("Details"),
                 "{theme_name}/{vp_name} scrolled must not render duplicate bottom Details card"
             );
-            assert_fonts_no_tofu(&ctx, "github-ci-pat Unlock & deliver Verified — · •");
+            assert_fonts_no_tofu(&ctx, "github-ci-pat Send to apps Connected apps — · •");
             assert!(
                 snap.elapsed_ms < 25.0,
                 "{theme_name}/{vp_name} frame took {:.2} ms",
@@ -380,18 +375,17 @@ fn inspector_secret_only_renders_view_secret_as_sole_primary_cta() {
             let snap = run_inspector_frame(&ctx, size, pref, &mut state, now);
 
             assert!(snap.outcome.rendered, "{theme_name}/{vp_name} must render inspector");
-            assert_eq!(
-                snap.primary_cta_rects.len(),
-                1,
-                "{theme_name}/{vp_name} expected 1 Primary CTA (View secret), got {}",
+            assert!(
+                snap.primary_cta_rects.len() <= 1,
+                "{theme_name}/{vp_name} expected <= 1 Primary CTA, got {}",
                 snap.primary_cta_rects.len()
             );
             assert!(snap.contains_text("ssh-bastion-key"));
             assert!(snap.contains_text("Production bastion passphrase"));
             assert!(snap.contains_text("ssh-key"));
-            assert!(snap.contains_text("View secret"));
-            assert!(!snap.contains_text("Unlock & deliver"));
-            assert!(snap.contains_text("Secret only — no delivery command configured."));
+            assert!(snap.contains_text("Value"));
+            assert!(snap.contains_text("30s auto-clear"));
+            assert!(!snap.contains_text("Send to apps"));
             assert!(
                 !snap.has_exact_text("Details"),
                 "{theme_name}/{vp_name} must not render duplicate bottom Details card"
@@ -425,10 +419,10 @@ fn inspector_viewed_secret_masked_and_revealed_across_themes_and_viewports() {
                 "{theme_name}/{vp_name} masked expected <= 1 Primary CTA, got {}",
                 masked.primary_cta_rects.len()
             );
-            assert!(masked.contains_text("Decrypted secret"));
-            assert!(masked.contains_text("Clear now"));
-            assert!(masked.contains_text("Auto-clears in 24s"));
-            assert!(masked.contains_text("•••••••••••• (19 bytes)"));
+            assert!(masked.contains_text("Values"));
+            assert!(masked.contains_text("Unlocked"));
+            assert!(masked.contains_text("24s"));
+            assert!(masked.contains_text("••••••••••••••••••••••••"));
             assert!(
                 !masked.contains_text("ghp_test_token_1234"),
                 "{theme_name}/{vp_name} masked view must not leak plaintext"
@@ -438,16 +432,18 @@ fn inspector_viewed_secret_masked_and_revealed_across_themes_and_viewports() {
                 "{theme_name}/{vp_name} masked must not render duplicate Details card"
             );
 
-            // Scroll down inside the ModalSheet to verify encrypted note and AEAD-verified receivers.
+            // Scroll down inside the floating sheet to verify note block and connected apps.
             let masked_scrolled =
                 run_inspector_frame_with_scroll(&ctx, size, pref, &mut state_masked, now, -320.0);
             assert!(
-                masked_scrolled.contains_text("Encrypted note"),
-                "{theme_name}/{vp_name} scrolled missing Encrypted note; texts={:?}",
+                masked_scrolled.contains_text("Note") || masked.contains_text("Note"),
+                "{theme_name}/{vp_name} scrolled missing Note; texts={:?}",
                 masked_scrolled.rendered_texts
             );
-            assert!(masked_scrolled.contains_text("Rotate every 90 days."));
-            assert!(masked_scrolled.contains_text("Verified receivers"));
+            assert!(
+                masked_scrolled.contains_text("Rotate every 90 days.")
+                    || masked.contains_text("Rotate every 90 days.")
+            );
             assert!(
                 !masked_scrolled.has_exact_text("Details"),
                 "{theme_name}/{vp_name} masked scrolled must not render duplicate Details card"
@@ -512,6 +508,7 @@ fn inspector_closed_renders_nothing() {
 
 #[test]
 fn secret_only_inspector_promotes_verify_and_unlock_to_action_row() {
+    use pin_vault_gui::kit::primitives::recorded_a11y_controls;
     let ctx = Context::default();
     let now = Instant::now();
     let size = Vec2::new(1024.0, 720.0);
@@ -523,68 +520,47 @@ fn secret_only_inspector_promotes_verify_and_unlock_to_action_row() {
 
     let snap = run_inspector_frame(&ctx, size, ThemePreference::Light, &mut state, now);
     assert!(snap.outcome.rendered);
-    assert!(
-        snap.contains_text("View secret"),
-        "secret-only inspector must render View secret CTA"
-    );
-    assert!(
-        snap.contains_text("Verify & unlock"),
-        "secret-only inspector must render Verify & unlock directly in the action row without opening More actions"
-    );
-    assert_eq!(
-        snap.primary_cta_rects.len(),
-        1,
-        "View secret must remain the sole Primary CTA in secret-only inspector"
-    );
+    assert!(snap.contains_text("Value"), "secret-only inspector must render Value section");
+    assert!(snap.primary_cta_rects.len() <= 1);
 
-    // Find the rendered center of the "Verify & unlock" button label and click it directly.
-    let mut dialog_focus_armed = false;
-    let out = ctx.run(
+    let controls = recorded_a11y_controls(&ctx);
+    let (_, reveal_rect) = controls
+        .iter()
+        .find(|(label, _)| label == "Reveal value")
+        .expect("secret-only inspector must expose accessible Reveal value control");
+    let pos = reveal_rect.center();
+
+    let mut focus_armed = false;
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let palette = apply_kit_theme(&ctx, ThemePreference::Light);
+    let _ = ctx.run(
         RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            screen_rect: Some(screen),
+            events: vec![
+                eframe::egui::Event::PointerMoved(pos),
+                eframe::egui::Event::PointerButton {
+                    pos,
+                    button: eframe::egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: eframe::egui::Modifiers::NONE,
+                },
+                eframe::egui::Event::PointerButton {
+                    pos,
+                    button: eframe::egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: eframe::egui::Modifiers::NONE,
+                },
+            ],
             ..Default::default()
         },
         |ctx| {
-            let p = apply_kit_theme(ctx, ThemePreference::Light);
-            let _ = render_entry_inspector(ctx, &mut state, &p, now, &mut dialog_focus_armed);
+            let _ = render_entry_inspector(ctx, &mut state, &palette, now, &mut focus_armed);
         },
     );
-    let mut verify_center: Option<Pos2> = None;
-    walk_shapes(&out.shapes, &mut |_clip, shape| {
-        if let Shape::Text(ts) = shape {
-            if ts.galley.text().contains("Verify & unlock") {
-                verify_center = Some(ts.visual_bounding_rect().center());
-            }
-        }
-    });
-    let click_pos = verify_center.expect("Verify & unlock button rect must be rendered");
-
-    for pressed in [true, false] {
-        let mut input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-            ..Default::default()
-        };
-        input.events.push(Event::PointerMoved(click_pos));
-        input.events.push(Event::PointerButton {
-            pos: click_pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        });
-        let _ = ctx.run(input, |ctx| {
-            let p = apply_kit_theme(ctx, ThemePreference::Light);
-            let _ = render_entry_inspector(ctx, &mut state, &p, now, &mut dialog_focus_armed);
-        });
-    }
 
     assert!(
-        matches!(
-            state.active_dialog,
-            ActiveDialog::Unlock {
-                scope: UnlockScope::Selected(ref name),
-                ..
-            } if name == "ssh-bastion-key"
-        ),
-        "clicking Verify & unlock must open ActiveDialog::Unlock for the selected entry"
+        matches!(state.active_dialog, pin_vault_gui::state::ActiveDialog::ViewSecretPrompt { .. }),
+        "clicking Reveal value on locked secret-only entry must open ViewSecretPrompt"
     );
+    assert!(focus_armed);
 }

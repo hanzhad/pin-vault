@@ -302,7 +302,7 @@ fn s4_unlock_wrong_pin_preserves_submit_and_renders_clean_across_themes() {
                     _ => false,
                 }
             }
-            assert!(out.shapes.iter().any(|cs| has_text(&cs.shape, "Unlock & deliver") || has_text(&cs.shape, "Unlock")));
+            assert!(out.shapes.iter().any(|cs| has_text(&cs.shape, "Unlock & send") || has_text(&cs.shape, "Unlock")));
             assert!(
                 rep.clipped_or_empty_controls.is_empty(),
                 "S4 Unlock clipped at {theme:?} {w}x{h}: {:?}",
