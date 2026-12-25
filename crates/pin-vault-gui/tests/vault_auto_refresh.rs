@@ -368,6 +368,7 @@ fn render_manager_frame_syncs_on_focus_regain_without_watcher() {
     let mut app =
         ManagerApp::new_headless(state, Box::new(NoopOuter), Box::new(NoopDeliverer));
     let ctx = egui::Context::default();
+    pin_vault_gui::kit::tokens::ensure_fonts_installed(&ctx);
     let now = Instant::now();
 
     // Initial unfocused frame (no background watcher started).
