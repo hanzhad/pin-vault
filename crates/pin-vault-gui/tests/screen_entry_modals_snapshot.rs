@@ -1087,3 +1087,51 @@ fn update_entry_form_renders_wider_editor_sheet_and_two_column_fields() {
         );
     }
 }
+
+#[test]
+fn add_entry_note_tags_renders_description_and_tags_side_by_side_on_wide() {
+    let ctx = Context::default();
+    let size = Vec2::new(1280.0, 800.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let mut state = make_test_state(false);
+    let mut form = AddEntryForm::new();
+    form.org_section_open = true;
+    state.active_dialog = ActiveDialog::AddEntry(form);
+    let mut focus_armed = false;
+
+    let mut out = egui::FullOutput::default();
+    for _ in 0..3 {
+        out = run_raw_modal_frame(
+            &ctx,
+            size,
+            ThemePreference::Light,
+            &mut state,
+            &mut focus_armed,
+            vec![],
+        );
+    }
+
+    assert_no_clipped_shapes(&out.shapes, screen, 2.0);
+
+    let mut desc_rect = None;
+    let mut tags_rect = None;
+    walk_shapes(&out.shapes, &mut |_clip, shape| {
+        if let Shape::Text(t) = shape {
+            match t.galley.text().trim() {
+                "Description (optional)" => desc_rect = Some(t.visual_bounding_rect()),
+                "Tags (optional)" => tags_rect = Some(t.visual_bounding_rect()),
+                _ => {}
+            }
+        }
+    });
+    let desc = desc_rect.expect("Description (optional) label must be rendered");
+    let tags = tags_rect.expect("Tags (optional) label must be rendered");
+    assert!(
+        (desc.min.y - tags.min.y).abs() <= 2.0,
+        "AddEntry Description ({desc:?}) and Tags ({tags:?}) must sit on the same top Y row at 1280x800"
+    );
+    assert!(
+        tags.min.x > desc.max.x,
+        "AddEntry Tags ({tags:?}) must sit to the right of Description ({desc:?}) at 1280x800"
+    );
+}

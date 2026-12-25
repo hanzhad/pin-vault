@@ -65,6 +65,67 @@ fn field_label(ui: &mut egui::Ui, p: &Palette, text: &str) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_description_and_tags(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    desc_id: Id,
+    description: &mut String,
+    desc_placeholder: &str,
+    desc_err: Option<&str>,
+    tags_id: Id,
+    tags_csv: &mut String,
+    tags_placeholder: &str,
+    tags_err: Option<&str>,
+    focus_description: Option<&mut bool>,
+    spacing_after: f32,
+) {
+    let avail = ui.available_width();
+    if avail >= 560.0 {
+        let gap = SPACE_MD;
+        let col_w = ((avail - gap) * 0.5).max(160.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_min_width(col_w);
+                ui.set_max_width(col_w);
+                field_label(ui, p, "Description (optional)");
+                let resp = text_field(ui, p, desc_id, description, desc_placeholder, false, desc_err.is_some());
+                if let Some(armed) = focus_description {
+                    if *armed {
+                        resp.request_focus();
+                        *armed = false;
+                    }
+                }
+                field_error(ui, p, desc_err);
+            });
+            ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_min_width(col_w);
+                ui.set_max_width(col_w);
+                field_label(ui, p, "Tags (optional)");
+                let _ = text_field(ui, p, tags_id, tags_csv, tags_placeholder, false, tags_err.is_some());
+                field_error(ui, p, tags_err);
+            });
+        });
+        ui.add_space(spacing_after);
+    } else {
+        field_label(ui, p, "Description (optional)");
+        let resp = text_field(ui, p, desc_id, description, desc_placeholder, false, desc_err.is_some());
+        if let Some(armed) = focus_description {
+            if *armed {
+                resp.request_focus();
+                *armed = false;
+            }
+        }
+        field_error(ui, p, desc_err);
+        ui.add_space(spacing_after);
+        field_label(ui, p, "Tags (optional)");
+        let _ = text_field(ui, p, tags_id, tags_csv, tags_placeholder, false, tags_err.is_some());
+        field_error(ui, p, tags_err);
+        ui.add_space(spacing_after);
+    }
+}
+
 fn render_busy_progress(ui: &mut egui::Ui, p: &Palette, message: &str) {
     ui.add_space(SPACE_SM);
     indeterminate_bar(ui, p, true);
@@ -598,31 +659,20 @@ pub fn render_add_entry_modal(
                             field_error(ui, p, form.field_errors.note.as_deref());
                             ui.add_space(SPACE_SM);
 
-                            field_label(ui, p, "Tags (optional)");
-                            let _ = text_field(
-                                ui,
-                                p,
-                                Id::new("add_entry_tags"),
-                                &mut form.tags_csv,
-                                "Comma-separated (e.g. work, ci)",
-                                false,
-                                form.field_errors.tags.is_some(),
-                            );
-                            field_error(ui, p, form.field_errors.tags.as_deref());
-                            ui.add_space(SPACE_SM);
-
-                            field_label(ui, p, "Description (optional)");
-                            let _ = text_field(
+                            render_description_and_tags(
                                 ui,
                                 p,
                                 Id::new("add_entry_description"),
                                 &mut form.description,
                                 "Short summary",
-                                false,
-                                form.field_errors.description.is_some(),
+                                form.field_errors.description.as_deref(),
+                                Id::new("add_entry_tags"),
+                                &mut form.tags_csv,
+                                "Comma-separated (e.g. work, ci)",
+                                form.field_errors.tags.as_deref(),
+                                None,
+                                SPACE_SM,
                             );
-                            field_error(ui, p, form.field_errors.description.as_deref());
-                            ui.add_space(SPACE_SM);
 
                             render_kind_selector(
                                 ui,
@@ -1099,87 +1149,20 @@ pub fn render_update_entry_modal(
                         }
                     }
 
-                    let form_avail = ui.available_width();
-                    if form_avail >= 560.0 {
-                        let gap = SPACE_MD;
-                        let col_w = ((form_avail - gap) * 0.5).max(160.0);
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(col_w, 0.0),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_min_width(col_w);
-                                    ui.set_max_width(col_w);
-                                    field_label(ui, p, "Description (optional)");
-                                    let desc_resp = text_field(
-                                        ui,
-                                        p,
-                                        Id::new("update_entry_description"),
-                                        &mut form.description,
-                                        "Short purpose summary",
-                                        false,
-                                        form.field_errors.description.is_some(),
-                                    );
-                                    if *dialog_focus_armed {
-                                        desc_resp.request_focus();
-                                        *dialog_focus_armed = false;
-                                    }
-                                    field_error(ui, p, form.field_errors.description.as_deref());
-                                },
-                            );
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(col_w, 0.0),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_min_width(col_w);
-                                    ui.set_max_width(col_w);
-                                    field_label(ui, p, "Tags (optional)");
-                                    let _ = text_field(
-                                        ui,
-                                        p,
-                                        Id::new("update_entry_tags"),
-                                        &mut form.tags_csv,
-                                        "Comma-separated tags (e.g. prod, ci)",
-                                        false,
-                                        form.field_errors.tags.is_some(),
-                                    );
-                                    field_error(ui, p, form.field_errors.tags.as_deref());
-                                },
-                            );
-                        });
-                        ui.add_space(SPACE_COMPACT);
-                    } else {
-                        field_label(ui, p, "Description (optional)");
-                        let desc_resp = text_field(
-                            ui,
-                            p,
-                            Id::new("update_entry_description"),
-                            &mut form.description,
-                            "Short purpose summary",
-                            false,
-                            form.field_errors.description.is_some(),
-                        );
-                        if *dialog_focus_armed {
-                            desc_resp.request_focus();
-                            *dialog_focus_armed = false;
-                        }
-                        field_error(ui, p, form.field_errors.description.as_deref());
-                        ui.add_space(SPACE_COMPACT);
-
-                        field_label(ui, p, "Tags (optional)");
-                        let _ = text_field(
-                            ui,
-                            p,
-                            Id::new("update_entry_tags"),
-                            &mut form.tags_csv,
-                            "Comma-separated tags (e.g. prod, ci)",
-                            false,
-                            form.field_errors.tags.is_some(),
-                        );
-                        field_error(ui, p, form.field_errors.tags.as_deref());
-                        ui.add_space(SPACE_COMPACT);
-                    }
+                    render_description_and_tags(
+                        ui,
+                        p,
+                        Id::new("update_entry_description"),
+                        &mut form.description,
+                        "Short purpose summary",
+                        form.field_errors.description.as_deref(),
+                        Id::new("update_entry_tags"),
+                        &mut form.tags_csv,
+                        "Comma-separated tags (e.g. prod, ci)",
+                        form.field_errors.tags.as_deref(),
+                        Some(dialog_focus_armed),
+                        SPACE_COMPACT,
+                    );
 
                     render_kind_selector(
                         ui,

@@ -200,10 +200,7 @@ pub fn render_header(
                     }
                     if !state.entries.is_empty() {
                         ui.add_space(SPACE_XS);
-                        if icon_button(ui, p, Icon::Plus, "Add", true)
-                            .on_hover_text("Add entry")
-                            .clicked()
-                        {
+                        if icon_button(ui, p, Icon::Plus, "Add", true).clicked() {
                             state.open_add_dialog();
                             *dialog_focus_armed = true;
                         }
@@ -373,10 +370,7 @@ fn render_master_sidebar(
                 }
                 if !state.entries.is_empty() {
                     ui.add_space(SPACE_XS);
-                    if icon_button(ui, p, Icon::Plus, "Add", true)
-                        .on_hover_text("Add entry")
-                        .clicked()
-                    {
+                    if icon_button(ui, p, Icon::Plus, "Add", true).clicked() {
                         state.open_add_dialog();
                         *dialog_focus_armed = true;
                     }
