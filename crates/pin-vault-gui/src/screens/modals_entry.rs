@@ -929,6 +929,7 @@ pub fn render_update_entry_modal(
     };
 
     let note_pin_focus_id = Id::new("update_entry_note_pin_focus");
+    let mut note_pin_has_focus = false;
     let mut note_unlock_submit = false;
     let mut note_unlock_cancel = false;
     let mut action = ModalAction::None;
@@ -994,7 +995,8 @@ pub fn render_update_entry_modal(
                     let note_action = locked_secret_note_area(ui, p, Id::new("update_entry_secret_note"), props, &mut form.note, |ui| {
                         field_label(ui, p, "Vault PIN to unlock note");
                         let focus_pin = read_temp_bool(ctx, note_pin_focus_id, false);
-                        let _ = tactile_pin_field(ui, p, Id::new("update_entry_note_unlock_pin"), &mut form.note_unlock_pin, &mut form.note_unlock_pin_revealed, "Enter vault PIN", focus_pin, form.note_unlock_error.is_some());
+                        let pin_resp = tactile_pin_field(ui, p, Id::new("update_entry_note_unlock_pin"), &mut form.note_unlock_pin, &mut form.note_unlock_pin_revealed, "Enter vault PIN", focus_pin, form.note_unlock_error.is_some());
+                        note_pin_has_focus = pin_resp.has_focus() || pin_resp.lost_focus();
                         if focus_pin { store_temp_bool(ctx, note_pin_focus_id, false); }
                         field_error(ui, p, form.note_unlock_error.as_deref());
                         if busy { render_busy_progress(ui, p, &busy_msg); }
@@ -1124,7 +1126,12 @@ pub fn render_update_entry_modal(
     if !busy {
         if in_note_unlocking && esc_pressed {
             note_unlock_cancel = true;
-        } else if in_note_unlocking && enter_pressed && !note_unlock_cancel {
+        } else if in_note_unlocking
+            && enter_pressed
+            && note_pin_has_focus
+            && action == ModalAction::None
+            && !note_unlock_cancel
+        {
             note_unlock_submit = true;
         } else if outcome.closed {
             action = ModalAction::Close;

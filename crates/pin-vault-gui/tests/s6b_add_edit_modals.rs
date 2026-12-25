@@ -684,3 +684,45 @@ fn add_and_edit_modals_keep_zone_a1_b_copy_clean() {
     let edit_form = run_update_frame(&ctx, &mut state, &outer, Vec::new());
     assert_no_dingbats_or_slop(&edit_form, "edit-form");
 }
+
+#[test]
+fn edit_modal_enter_in_description_does_not_submit_inline_note_unlock() {
+    use pin_vault_gui::state::NoteEditState;
+
+    let vault = TempVault::new("enter-scope");
+    seed_entry_with_note(vault.path(), "svc-key", "12345678", "val", "secret-note");
+    let outer = NoopOuterLayer;
+    let ctx = Context::default();
+
+    let mut state = VaultUiState::load(vault.path().to_path_buf()).expect("load vault");
+    state.select_entry(Some("svc-key".to_owned()));
+    state.open_update_dialog();
+    if let ActiveDialog::UpdateEntry(ref mut form) = state.active_dialog {
+        form.begin_note_unlock();
+    }
+
+    let _ = run_update_frame(&ctx, &mut state, &outer, Vec::new());
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new("update_entry_description")));
+    let _ = run_update_frame(&ctx, &mut state, &outer, Vec::new());
+
+    let enter_event = vec![Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }];
+    let _ = run_update_frame(&ctx, &mut state, &outer, enter_event);
+
+    match &state.active_dialog {
+        ActiveDialog::UpdateEntry(form) => {
+            assert_eq!(form.note_state, NoteEditState::Unlocking);
+            assert!(
+                form.note_unlock_error.is_none(),
+                "pressing Enter in description must not submit empty inline note unlock; err={:?}",
+                form.note_unlock_error
+            );
+        }
+        _ => panic!("expected UpdateEntry modal to remain open"),
+    }
+}
