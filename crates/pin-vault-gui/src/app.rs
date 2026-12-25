@@ -47,6 +47,7 @@ pub struct ManagerApp {
     closing_after_wipe: bool,
     echo_clipboard_wipe: bool,
     dialog_focus_armed: bool,
+    last_window_focused: bool,
     home_state: HomeListState,
 }
 
@@ -59,6 +60,7 @@ impl ManagerApp {
     ) -> Self {
         ensure_fonts_installed(&cc.egui_ctx);
         state.start_background_update_check();
+        state.start_vault_watcher(Some(cc.egui_ctx.clone()));
         state.set_async_outer(Arc::new(DefaultOuterLayer));
         Self {
             state,
@@ -69,6 +71,7 @@ impl ManagerApp {
             closing_after_wipe: false,
             echo_clipboard_wipe: false,
             dialog_focus_armed: false,
+            last_window_focused: true,
             home_state: HomeListState::new(),
         }
     }
@@ -88,6 +91,7 @@ impl ManagerApp {
             closing_after_wipe: false,
             echo_clipboard_wipe: false,
             dialog_focus_armed: false,
+            last_window_focused: true,
             home_state: HomeListState::new(),
         }
     }
@@ -100,6 +104,11 @@ impl ManagerApp {
     /// Render one manager frame and return collected geometry telemetry.
     pub fn render_manager_frame(&mut self, ctx: &egui::Context, now: Instant) -> FrameLayoutReport {
         let mut report = FrameLayoutReport::new(ctx.screen_rect());
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if focused && !self.last_window_focused {
+            self.state.sync_vault_if_changed();
+        }
+        self.last_window_focused = focused;
         self.state.tick(now);
         self.state.poll_dialog_worker_at(now);
 

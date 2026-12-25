@@ -26,6 +26,9 @@ use crate::update_check::{
     available_update, current_app_version, load_update_cache, spawn_background_check_if_stale,
     spawn_manual_update_check, UpdateCheckResult,
 };
+use crate::vault_watch::{
+    capture_vault_snapshot, VaultSnapshot, VaultWatcher, DEFAULT_WATCH_INTERVAL,
+};
 
 #[path = "state/actions.rs"]
 mod actions;
@@ -658,6 +661,8 @@ pub struct VaultUiState {
     dialog_worker: Option<crate::worker::WorkerHandle>,
     dialog_worker_kind: Option<DialogWorkerKind>,
     dialog_busy_message: Option<String>,
+    vault_snapshot: VaultSnapshot,
+    vault_watcher: Option<VaultWatcher>,
 }
 
 impl VaultUiState {
@@ -701,6 +706,8 @@ impl VaultUiState {
             dialog_worker: None,
             dialog_worker_kind: None,
             dialog_busy_message: None,
+            vault_snapshot: VaultSnapshot::default(),
+            vault_watcher: None,
         };
         state.refresh()?;
         Ok(state)
@@ -812,7 +819,73 @@ impl VaultUiState {
         if self.selected_entry.is_none() {
             self.selected_entry = self.entries.first().map(|e| e.name.clone());
         }
+        self.vault_snapshot = capture_vault_snapshot(&self.vault_dir);
         Ok(())
+    }
+
+    /// Start the background filesystem watcher using the default polling interval.
+    pub fn start_vault_watcher(&mut self, ctx: Option<egui::Context>) {
+        self.start_vault_watcher_with_interval(DEFAULT_WATCH_INTERVAL, ctx);
+    }
+
+    /// Start or replace the background filesystem watcher with a custom polling interval.
+    pub fn start_vault_watcher_with_interval(
+        &mut self,
+        interval: Duration,
+        ctx: Option<egui::Context>,
+    ) {
+        self.stop_vault_watcher();
+        let initial = self.vault_snapshot.clone();
+        self.vault_watcher = Some(VaultWatcher::spawn(
+            self.vault_dir.clone(),
+            initial,
+            interval,
+            ctx,
+        ));
+    }
+
+    /// Stop the background filesystem watcher if it is running.
+    pub fn stop_vault_watcher(&mut self) {
+        self.vault_watcher = None;
+    }
+
+    /// Reload vault metadata when an external snapshot differs from the cached snapshot.
+    pub fn apply_external_vault_snapshot(&mut self, snapshot: VaultSnapshot) -> bool {
+        if snapshot == self.vault_snapshot {
+            return false;
+        }
+        let clear_viewed = self.viewed_secret.as_ref().is_some_and(|v| {
+            let bin_name = format!("{}.bin", v.entry_name);
+            self.vault_snapshot.files.get(&bin_name) != snapshot.files.get(&bin_name)
+        });
+        if clear_viewed {
+            self.clear_viewed_secret();
+        }
+        match self.refresh() {
+            Ok(()) => true,
+            Err(err) => {
+                self.status_banner = Some(StatusBanner::error(friendly_error_message(&err)));
+                false
+            }
+        }
+    }
+
+    /// Poll the background watcher channel and reload metadata when a change is queued.
+    pub fn poll_vault_watcher(&mut self) -> bool {
+        let latest = self
+            .vault_watcher
+            .as_ref()
+            .and_then(VaultWatcher::poll_latest);
+        match latest {
+            Some(snapshot) => self.apply_external_vault_snapshot(snapshot),
+            None => false,
+        }
+    }
+
+    /// Immediately capture a snapshot and reload metadata if the vault changed on disk.
+    pub fn sync_vault_if_changed(&mut self) -> bool {
+        let snapshot = capture_vault_snapshot(&self.vault_dir);
+        self.apply_external_vault_snapshot(snapshot)
     }
 
     /// Return distinct ASCII-sorted tags across all loaded entries and receivers.
@@ -1106,6 +1179,7 @@ impl VaultUiState {
 
     /// Advance time-based auto-clear deadlines for viewed secrets and clipboard contents.
     pub fn tick(&mut self, now: Instant) {
+        self.poll_vault_watcher();
         self.poll_update_check();
 
         let secret_expired = self
@@ -1161,6 +1235,7 @@ impl VaultUiState {
 
     /// Zeroize all secrets/PINs and request clipboard wipe if any secret was copied.
     pub fn on_exit(&mut self) {
+        self.stop_vault_watcher();
         self.clear_viewed_secret();
         self.close_dialog();
         if self.clipboard_dirty {
