@@ -1474,6 +1474,23 @@ pub fn locked_secret_note_area(
     ui: &mut egui::Ui, p: &Palette, id: Id, props: SecretNoteAreaProps<'_>, buf: &mut String,
     inline_pin_slot: impl FnOnce(&mut egui::Ui),
 ) -> SecretNoteAreaAction {
+    locked_secret_note_area_inner(ui, p, id, props, buf, false, 3, inline_pin_slot)
+}
+
+/// Multiline secret note field for standalone Note entries (`allow_newlines: true`, `min_rows: 5`).
+pub fn locked_secret_note_area_multiline(
+    ui: &mut egui::Ui, p: &Palette, id: Id, props: SecretNoteAreaProps<'_>, buf: &mut String,
+    inline_pin_slot: impl FnOnce(&mut egui::Ui),
+) -> SecretNoteAreaAction {
+    locked_secret_note_area_inner(ui, p, id, props, buf, true, 5, inline_pin_slot)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn locked_secret_note_area_inner(
+    ui: &mut egui::Ui, p: &Palette, id: Id, props: SecretNoteAreaProps<'_>, buf: &mut String,
+    allow_newlines: bool, min_rows: usize,
+    inline_pin_slot: impl FnOnce(&mut egui::Ui),
+) -> SecretNoteAreaAction {
     let mut action = SecretNoteAreaAction::default();
     ui.push_id(id, |ui| {
         ui.spacing_mut().item_spacing.y = SPACE_XS;
@@ -1500,7 +1517,7 @@ pub fn locked_secret_note_area(
                 ui.painter().rect_stroke(panel.response.rect, CornerRadius::same(RADIUS_DEFAULT), p.subtle_border_stroke(), egui::StrokeKind::Inside);
             }
             SecretNoteAreaState::Unlocked => {
-                let opts = TextAreaOptions { hint: props.hint, monospace: false, sensitive: true, allow_newlines: false, min_rows: 3, max_height: 160.0, has_error: props.has_error, enabled: props.enabled };
+                let opts = TextAreaOptions { hint: props.hint, monospace: false, sensitive: true, allow_newlines, min_rows, max_height: 200.0, has_error: props.has_error, enabled: props.enabled };
                 if text_area(ui, p, id.with("editor"), buf, opts).changed() { action.changed = true; }
             }
             SecretNoteAreaState::MarkedForClear => {

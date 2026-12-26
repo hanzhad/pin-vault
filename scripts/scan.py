@@ -29,6 +29,7 @@ ALLOWED_EMAIL_DOMAINS = {
     "example.com",
     "example.org",
     "example.net",
+    "example.test",
 }
 
 NAME = r"[A-Za-z0-9_.-]+"

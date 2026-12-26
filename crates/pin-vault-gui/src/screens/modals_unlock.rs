@@ -589,10 +589,15 @@ pub fn render_view_secret_modal(
         _ => return,
     };
 
+    let is_note = state.is_note_entry(&entry_name);
     let busy = state.is_dialog_busy();
     let busy_msg = state.dialog_busy_message().map(str::to_owned);
     let title = format!("View \"{entry_name}\"");
-    let subtitle = "Enter your vault PIN to reveal this value.";
+    let subtitle = if is_note {
+        "Enter your vault PIN to unlock this note."
+    } else {
+        "Enter your vault PIN to reveal this value."
+    };
 
     let mut submit = false;
     let mut close = false;
@@ -659,7 +664,13 @@ pub fn render_view_secret_modal(
             ui.add_space(SPACE_MD);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let cta_label = if busy { "Decrypting..." } else { "Decrypt" };
+                    let cta_label = if busy {
+                        "Decrypting..."
+                    } else if is_note {
+                        "Unlock"
+                    } else {
+                        "Decrypt"
+                    };
                     if primary_button(ui, p, cta_label, !busy).clicked() && !busy {
                         submit = true;
                     }

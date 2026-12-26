@@ -394,7 +394,10 @@ impl VaultUiState {
             (Some(DialogWorkerKind::UnlockEditNote { name }), Some(WorkerResult::Reveal(Ok(rec)))) => {
                 if let ActiveDialog::UpdateEntry(ref mut form) = self.active_dialog {
                     if form.entry_name == name {
-                        form.complete_note_unlock(rec.note);
+                        match super::extract_edit_note_from_record(rec, form.is_note_entry) {
+                            Ok(note) => form.complete_note_unlock(note),
+                            Err(err) => form.fail_note_unlock(friendly_error_message(&err)),
+                        }
                     }
                 }
             }

@@ -52,6 +52,9 @@ pub use self::unlock::{
 };
 pub use self::viewed::{VerifiedReceiverDisplay, ViewedSecretState};
 
+/// Metadata `kind` value for standalone encrypted secret notes.
+pub const KIND_NOTE: &str = "note";
+
 /// Duration before a viewed secret or copied clipboard entry is cleared.
 pub const SECRET_AUTO_CLEAR_DURATION: Duration = Duration::from_secs(30);
 
@@ -444,6 +447,26 @@ fn validate_add_entry_form(
         )));
     }
 
+    if form.mode == AddEntryMode::Note {
+        if form.note.trim().is_empty() {
+            return Err(CoreError::InvalidInput("secret note must not be empty".into()));
+        }
+        let secret = SecretBytes::from_zeroizing(Zeroizing::new(form.note.as_bytes().to_vec()))?;
+        let kind = Some(KIND_NOTE.to_owned());
+        let description = optional_trimmed(&form.description);
+        let tags = parse_tags_csv(&form.tags_csv)?;
+        validate_metadata_inputs(&kind, &description, &tags, &None, &None)?;
+        let meta = EntryMetadata::new_v2(false, kind, description, tags, None, None)?;
+        return Ok(ValidatedAddEntry {
+            name,
+            secret,
+            receivers: Vec::new(),
+            note: Zeroizing::new(String::new()),
+            meta,
+            v3_record: None,
+        });
+    }
+
     let secret_bytes = Zeroizing::new(form.secret.as_bytes().to_vec());
     let secret = SecretBytes::from_zeroizing(secret_bytes)?;
     let receivers = parse_receiver_drafts(&form.receivers, &form.receiver, &form.receiver_target)?;
@@ -540,14 +563,39 @@ struct ValidatedUpdateEntry {
 }
 
 fn validate_update_entry_form(form: &UpdateEntryForm) -> Result<ValidatedUpdateEntry, CoreError> {
-    let new_secret = if form.replace_secret {
-        let secret_bytes = Zeroizing::new(form.secret.as_bytes().to_vec());
-        Some(SecretBytes::from_zeroizing(secret_bytes)?)
+    let (new_secret, replace_note, note_val) = if form.is_note_entry {
+        match form.resolved_note_patch() {
+            FieldPatch::Keep => (None, false, Zeroizing::new(String::new())),
+            FieldPatch::Clear => {
+                return Err(CoreError::InvalidInput("secret note must not be empty".into()));
+            }
+            FieldPatch::Set(val) => {
+                if val.trim().is_empty() {
+                    return Err(CoreError::InvalidInput("secret note must not be empty".into()));
+                }
+                let secret = SecretBytes::from_zeroizing(Zeroizing::new(val.as_bytes().to_vec()))?;
+                (Some(secret), false, Zeroizing::new(String::new()))
+            }
+        }
     } else {
-        None
+        let new_secret = if form.replace_secret {
+            let secret_bytes = Zeroizing::new(form.secret.as_bytes().to_vec());
+            Some(SecretBytes::from_zeroizing(secret_bytes)?)
+        } else {
+            None
+        };
+        let (replace_note, note_val) = match form.resolved_note_patch() {
+            FieldPatch::Keep => (false, Zeroizing::new(String::new())),
+            FieldPatch::Clear => (true, Zeroizing::new(String::new())),
+            FieldPatch::Set(val) => {
+                validate_note(val.as_str())?;
+                (true, val)
+            }
+        };
+        (new_secret, replace_note, note_val)
     };
 
-    let new_receivers = if form.replace_receiver {
+    let new_receivers = if !form.is_note_entry && form.replace_receiver {
         Some(parse_receiver_drafts(
             &form.receivers,
             &form.receiver,
@@ -557,16 +605,11 @@ fn validate_update_entry_form(form: &UpdateEntryForm) -> Result<ValidatedUpdateE
         None
     };
 
-    let (replace_note, note_val) = match form.resolved_note_patch() {
-        FieldPatch::Keep => (false, Zeroizing::new(String::new())),
-        FieldPatch::Clear => (true, Zeroizing::new(String::new())),
-        FieldPatch::Set(val) => {
-            validate_note(val.as_str())?;
-            (true, val)
-        }
+    let kind = if form.is_note_entry {
+        Some(KIND_NOTE.to_owned())
+    } else {
+        optional_trimmed(&form.kind)
     };
-
-    let kind = optional_trimmed(&form.kind);
     let description = optional_trimmed(&form.description);
     let tags = parse_tags_csv(&form.tags_csv)?;
     let expects = optional_trimmed(&form.expects);
@@ -621,12 +664,32 @@ enum DialogWorkerKind {
     Repin,
 }
 
+pub(super) fn extract_edit_note_from_record(
+    rec: pin_vault_core::model::DecryptedRecord,
+    is_note_entry: bool,
+) -> Result<Zeroizing<String>, CoreError> {
+    if is_note_entry {
+        let bytes = rec
+            .secrets
+            .first()
+            .ok_or_else(|| CoreError::InvalidInput("note entry has no secret value".into()))?
+            .value
+            .as_bytes();
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| CoreError::InvalidInput("note value is not valid UTF-8".into()))?;
+        Ok(Zeroizing::new(text.to_owned()))
+    } else {
+        Ok(rec.note)
+    }
+}
+
 /// Active top-level context tab on the Home screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HomeTab {
     #[default]
     Secrets,
     Logins,
+    Notes,
 }
 
 pub struct VaultUiState {
@@ -1000,6 +1063,17 @@ impl VaultUiState {
         })
     }
 
+    /// Return true when an entry is a standalone encrypted note.
+    pub fn is_note_entry(&self, name: &str) -> bool {
+        self.entry_meta.get(name).is_some_and(|meta| {
+            meta.kind.as_deref() == Some(KIND_NOTE)
+                && !self.is_login_entry(name)
+                && meta.receivers.is_empty()
+                && meta.receiver_command.is_none()
+                && meta.receiver_present != Some(true)
+        })
+    }
+
     /// Return a public metadata attribute value for an entry.
     pub fn entry_attribute(&self, name: &str, key: &str) -> Option<&str> {
         self.entry_meta
@@ -1039,6 +1113,7 @@ impl VaultUiState {
                 match self.active_tab {
                     HomeTab::Secrets => !is_login,
                     HomeTab::Logins => is_login,
+                    HomeTab::Notes => self.is_note_entry(&entry.name),
                 }
             })
             .collect()
@@ -1090,9 +1165,13 @@ impl VaultUiState {
             self.status_banner = Some(StatusBanner::error("Select an entry first."));
             return;
         };
-        let prefilled = self.viewed_secret.as_ref().filter(|v| v.entry_name == info.name).map(|v| v.note.clone());
+        let is_note = self.is_note_entry(&info.name);
+        let prefilled = self.viewed_secret.as_ref().filter(|v| v.entry_name == info.name).and_then(|v| {
+            if is_note { v.secret_utf8.clone() } else { Some(v.note.clone()) }
+        });
         self.close_dialog();
         let mut form = UpdateEntryForm::from_entry(&info);
+        form.is_note_entry = is_note;
         if let Some(note) = prefilled { form.complete_note_unlock(note); }
         self.active_dialog = ActiveDialog::UpdateEntry(form);
     }
@@ -1120,7 +1199,15 @@ impl VaultUiState {
         match rec_res {
             Ok(rec) => {
                 if let ActiveDialog::UpdateEntry(ref mut f) = self.active_dialog {
-                    if f.entry_name == entry_name { f.complete_note_unlock(rec.note); }
+                    if f.entry_name == entry_name {
+                        match extract_edit_note_from_record(rec, f.is_note_entry) {
+                            Ok(note) => f.complete_note_unlock(note),
+                            Err(err) => {
+                                f.fail_note_unlock(friendly_error_message(&err));
+                                return Err(err);
+                            }
+                        }
+                    }
                 }
                 Ok(())
             }
