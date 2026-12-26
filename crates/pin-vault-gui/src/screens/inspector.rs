@@ -8,15 +8,16 @@ use pin_vault_core::meta::{SecretMetadata, VaultEntryInfo, ATTR_LOGIN, ATTR_SERV
 use crate::kit::icons::{paint_icon, Icon};
 use crate::kit::primitives::{
     auto_clear_pill, detail_focus_card, disclosure_card, elevated_button, floating_sheet,
-    icon_button, inline_copy_field, note_block, primary_button_with_icon, secret_value_box,
-    status_badge, surface_panel, tag_pill, tonal_button, BadgeTone,
+    icon_button, inline_copy_field, locked_note_overlay, note_block, primary_button_with_icon,
+    secret_value_box, status_badge, surface_panel, tag_pill, tonal_button,
+    tonal_button_with_icon, BadgeTone,
 };
 use crate::kit::tokens::{
     font_body_sm, font_headline_lg, font_label_md, font_label_sm, font_mono_sm, font_title_md,
     Palette, CONTROL_HEIGHT, DETAIL_CARD_MAX_WIDTH, RADIUS_MD, RADIUS_SM, SHEET_MAX_WIDTH,
     SPACE_COMPACT, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
 };
-use crate::state::{ActiveDialog, StatusBanner, UnlockScope, VaultUiState};
+use crate::state::{ActiveDialog, StatusBanner, UnlockScope, VaultUiState, KIND_NOTE};
 
 /// Outcome returned by `render_entry_inspector` and `render_inline_entry_inspector`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -50,6 +51,9 @@ pub(crate) fn entry_icon(info: &VaultEntryInfo, is_login: bool) -> Icon {
         return Icon::Person;
     }
     let kind = info.kind.as_deref().unwrap_or("");
+    if kind == KIND_NOTE && !entry_has_receivers(info) {
+        return Icon::Note;
+    }
     let name_lc = info.name.to_ascii_lowercase();
     if kind == "database" || name_lc.contains("postgres") || name_lc.contains("db") {
         return Icon::Database;
@@ -67,12 +71,15 @@ pub(crate) fn entry_icon(info: &VaultEntryInfo, is_login: bool) -> Icon {
 }
 
 /// Build a concise human subtitle with zero technical jargon.
-fn entry_subtitle(info: &VaultEntryInfo, is_login: bool) -> String {
+fn entry_subtitle(info: &VaultEntryInfo, is_login: bool, is_note: bool) -> String {
     if let Some(ref desc) = info.description {
         let trimmed = desc.trim();
         if !trimmed.is_empty() {
             return trimmed.to_owned();
         }
+    }
+    if is_note {
+        return "Secret note".to_owned();
     }
     let count = entry_receiver_count(info);
     if count == 1 {
@@ -142,7 +149,8 @@ pub fn render_entry_inspector(
     };
 
     let is_login = state.is_login_entry(&info.name);
-    let subtitle = entry_subtitle(&info, is_login);
+    let is_note = state.is_note_entry(&info.name);
+    let subtitle = entry_subtitle(&info, is_login, is_note);
     let can_close = matches!(state.active_dialog, ActiveDialog::None);
     let sheet_id = Id::new("pin_vault_entry_inspector");
 
@@ -181,6 +189,7 @@ fn render_entry_detail_contents(
     dialog_focus_armed: &mut bool,
 ) {
     let is_login = state.is_login_entry(&info.name);
+    let is_note = state.is_note_entry(&info.name);
     let is_unlocked = state
         .viewed_secret
         .as_ref()
@@ -191,7 +200,28 @@ fn render_entry_detail_contents(
     ui.spacing_mut().item_spacing.y = SPACE_LG;
 
     // 1. Focus card header: vector badge + title + compact pills + top-right actions.
-    render_focus_header(ui, p, state, info, icon, is_login, is_unlocked, dialog_focus_armed);
+    render_focus_header(
+        ui,
+        p,
+        state,
+        info,
+        icon,
+        is_login,
+        is_note,
+        is_unlocked,
+        dialog_focus_armed,
+    );
+
+    if is_note {
+        if let Some(desc) = info.description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            ui.add(
+                egui::Label::new(RichText::new(desc).font(font_body_sm()).color(p.on_surface_variant))
+                    .wrap(),
+            );
+        }
+        render_standalone_note_section(ctx, ui, p, state, info, is_unlocked, now, dialog_focus_armed);
+        return;
+    }
 
     // 2. Copyable Service / Login fields.
     let service = state
@@ -277,6 +307,7 @@ fn render_focus_identity(
     info: &VaultEntryInfo,
     icon: Icon,
     is_login: bool,
+    is_note: bool,
     is_unlocked: bool,
     title_w: f32,
 ) {
@@ -307,6 +338,8 @@ fn render_focus_identity(
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                 if is_login {
                     tag_pill(ui, p, "Login");
+                } else if is_note {
+                    tag_pill(ui, p, "Note");
                 } else if let Some(ref kind) = info.kind {
                     tag_pill(ui, p, kind);
                 }
@@ -329,6 +362,7 @@ fn render_focus_header(
     info: &VaultEntryInfo,
     icon: Icon,
     is_login: bool,
+    is_note: bool,
     is_unlocked: bool,
     dialog_focus_armed: &mut bool,
 ) {
@@ -346,7 +380,7 @@ fn render_focus_header(
         };
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_MD;
-            render_focus_identity(ui, p, info, icon, is_login, is_unlocked, title_w);
+            render_focus_identity(ui, p, info, icon, is_login, is_note, is_unlocked, title_w);
             actions = render_focus_header_actions(ui, p, is_unlocked, ui.available_width());
         });
         actions
@@ -354,7 +388,7 @@ fn render_focus_header(
         let title_w = (avail_w - 48.0 - SPACE_MD).max(120.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_MD;
-            render_focus_identity(ui, p, info, icon, is_login, is_unlocked, title_w);
+            render_focus_identity(ui, p, info, icon, is_login, is_note, is_unlocked, title_w);
         });
         ui.add_space(SPACE_SM);
         render_focus_header_actions(ui, p, is_unlocked, avail_w)
@@ -369,8 +403,96 @@ fn render_focus_header(
     } else if actions.lock {
         state.clear_viewed_secret();
     } else if actions.unlock {
-        state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
+        if is_note {
+            state.open_view_secret_prompt();
+        } else {
+            state.open_unlock_dialog(UnlockScope::Selected(info.name.clone()));
+        }
         *dialog_focus_armed = true;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_standalone_note_section(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    state: &mut VaultUiState,
+    info: &VaultEntryInfo,
+    is_unlocked: bool,
+    now: Instant,
+    dialog_focus_armed: &mut bool,
+) {
+    let mut open_unlock_prompt = false;
+    let mut copy_note = false;
+
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = SPACE_SM;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Secret note")
+                    .font(font_label_md())
+                    .color(p.on_surface_variant),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if is_unlocked {
+                    if let Some(ref view) = state.viewed_secret {
+                        auto_clear_pill(ui, p, view.remaining_secs(now));
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("30s auto-clear")
+                            .font(font_label_sm())
+                            .color(p.on_surface_variant),
+                    );
+                }
+            });
+        });
+
+        if is_unlocked {
+            if let Some(ref view) = state.viewed_secret {
+                let can_copy = view.secret_utf8.is_some();
+                let body = view
+                    .secret_utf8
+                    .as_ref()
+                    .map(|s| s.as_str().to_owned())
+                    .unwrap_or_else(|| format!("<binary note: {} bytes>", view.secret_len));
+                note_block(ui, p, "Note", &body);
+                ui.horizontal(|ui| {
+                    if tonal_button_with_icon(ui, p, Icon::Copy, "Copy note", can_copy).clicked() {
+                        copy_note = true;
+                    }
+                    if let Some(secs) = state.clipboard_remaining_secs(now) {
+                        ui.add_space(SPACE_SM);
+                        status_badge(
+                            ui,
+                            p,
+                            &format!("Copied · clipboard clears in {secs}s"),
+                            BadgeTone::Success,
+                        );
+                    }
+                });
+            }
+        } else {
+            let overlay = locked_note_overlay(
+                ui,
+                p,
+                Id::new(("inspector_standalone_note_overlay", &info.name)),
+                88.0,
+            );
+            if overlay.clicked() {
+                open_unlock_prompt = true;
+            }
+        }
+    });
+
+    if open_unlock_prompt {
+        state.open_view_secret_prompt();
+        *dialog_focus_armed = true;
+    } else if copy_note {
+        if let Some(text) = state.copy_viewed_note(now) {
+            ctx.copy_text(text);
+        }
     }
 }
 

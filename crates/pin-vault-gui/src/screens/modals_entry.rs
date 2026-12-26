@@ -7,7 +7,8 @@ use crate::kit::icons::Icon;
 use crate::kit::primitives::{
     alert_banner, clear_sensitive_memory, danger_button, disclosure_card, field_error,
     filter_chip, floating_sheet, ghost_button, icon_button, indeterminate_bar,
-    locked_secret_note_area, nested_item_card, primary_button, secondary_button,
+    locked_secret_note_area, locked_secret_note_area_multiline, nested_item_card, primary_button,
+    secondary_button,
     secondary_button_with_icon, segmented_control, sensitive_text_field, status_badge,
     surface_panel, tactile_pin_field, text_area, text_field, tonal_button,
     tonal_button_with_icon, AlertTone, BadgeTone, SecretNoteAreaProps, SecretNoteAreaState,
@@ -405,30 +406,35 @@ pub fn render_add_entry_modal(
                         }
                     }
 
-                    let mode_idx = usize::from(form.mode == AddEntryMode::Login);
+                    let mode_idx = match form.mode {
+                        AddEntryMode::Secret => 0,
+                        AddEntryMode::Login => 1,
+                        AddEntryMode::Note => 2,
+                    };
                     if let Some(next_idx) =
-                        segmented_control(ui, p, &["Secret", "Login"], mode_idx)
+                        segmented_control(ui, p, &["Secret", "Login", "Note"], mode_idx)
                     {
-                        form.mode = if next_idx == 1 {
-                            AddEntryMode::Login
-                        } else {
-                            AddEntryMode::Secret
+                        form.mode = match next_idx {
+                            1 => AddEntryMode::Login,
+                            2 => AddEntryMode::Note,
+                            _ => AddEntryMode::Secret,
                         };
                     }
                     ui.add_space(SPACE_MD);
 
-                    // Level 0 fields: Name + masked Value (plus Login fields when Login mode is active)
+                    // Level 0 fields: Name + mode-specific primary fields
                     field_label(ui, p, "Name");
+                    let name_hint = match form.mode {
+                        AddEntryMode::Login => "e.g. github-work",
+                        AddEntryMode::Note => "e.g. recovery-codes",
+                        AddEntryMode::Secret => "e.g. aws-deploy",
+                    };
                     let name_resp = text_field(
                         ui,
                         p,
                         Id::new("add_entry_name"),
                         &mut form.name,
-                        if form.mode == AddEntryMode::Login {
-                            "e.g. github-work"
-                        } else {
-                            "e.g. aws-deploy"
-                        },
+                        name_hint,
                         false,
                         form.field_errors.name.is_some(),
                     );
@@ -438,6 +444,37 @@ pub fn render_add_entry_modal(
                     }
                     field_error(ui, p, form.field_errors.name.as_deref());
                     ui.add_space(SPACE_COMPACT);
+
+                    if form.mode == AddEntryMode::Note {
+                        field_label(ui, p, "Secret note");
+                        let note_opts = TextAreaOptions {
+                            hint: "Enter your encrypted note...",
+                            monospace: false,
+                            sensitive: true,
+                            allow_newlines: true,
+                            min_rows: 5,
+                            max_height: 200.0,
+                            has_error: form.field_errors.note.is_some(),
+                            enabled: !busy,
+                        };
+                        let _ = text_area(ui, p, Id::new("add_entry_standalone_note"), &mut form.note, note_opts);
+                        field_error(ui, p, form.field_errors.note.as_deref());
+                        ui.add_space(SPACE_MD);
+                        render_description_and_tags(
+                            ui, p, Id::new("add_entry_description"), &mut form.description, "Short summary",
+                            form.field_errors.description.as_deref(), Id::new("add_entry_tags"), &mut form.tags_csv,
+                            "Comma-separated (e.g. recovery, personal)", form.field_errors.tags.as_deref(), None, 0.0,
+                        );
+                        ui.add_space(SPACE_MD);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if primary_button(ui, p, "Save entry", !busy).clicked() { action = ModalAction::Continue; }
+                                ui.add_space(SPACE_XS);
+                                if ghost_button(ui, p, "Cancel", !busy).clicked() { action = ModalAction::Close; }
+                            });
+                        });
+                        return;
+                    }
 
                     if form.mode == AddEntryMode::Login {
                         field_label(ui, p, "Site / Service");
@@ -917,7 +954,11 @@ pub fn render_update_entry_modal(
             DialogStep::Form => (
                 DialogStep::Form,
                 format!("Edit {}", form.entry_name),
-                "Update details, note, or connected apps.".to_owned(),
+                if form.is_note_entry {
+                    "Update note text, description, or tags.".to_owned()
+                } else {
+                    "Update details, note, or connected apps.".to_owned()
+                },
             ),
             DialogStep::Pin => (
                 DialogStep::Pin,
@@ -977,13 +1018,15 @@ pub fn render_update_entry_modal(
                         0.0,
                     );
 
-                    render_kind_selector(
-                        ui,
-                        p,
-                        "update_entry",
-                        &mut form.kind,
-                        form.field_errors.kind.as_deref(),
-                    );
+                    if !form.is_note_entry {
+                        render_kind_selector(
+                            ui,
+                            p,
+                            "update_entry",
+                            &mut form.kind,
+                            form.field_errors.kind.as_deref(),
+                        );
+                    }
 
                     let area_state = match form.note_state {
                         NoteEditState::Locked => SecretNoteAreaState::Locked,
@@ -991,8 +1034,18 @@ pub fn render_update_entry_modal(
                         NoteEditState::Unlocked => SecretNoteAreaState::Unlocked,
                         NoteEditState::MarkedClear => SecretNoteAreaState::MarkedForClear,
                     };
-                    let props = SecretNoteAreaProps { state: area_state, can_clear: true, hint: "Encrypted note (stored inside .bin)", has_error: form.field_errors.note.is_some(), enabled: !busy };
-                    let note_action = locked_secret_note_area(ui, p, Id::new("update_entry_secret_note"), props, &mut form.note, |ui| {
+                    let props = SecretNoteAreaProps {
+                        state: area_state,
+                        can_clear: !form.is_note_entry,
+                        hint: if form.is_note_entry {
+                            "Enter your encrypted note..."
+                        } else {
+                            "Encrypted note (stored inside .bin)"
+                        },
+                        has_error: form.field_errors.note.is_some(),
+                        enabled: !busy,
+                    };
+                    let inline_pin = |ui: &mut egui::Ui| {
                         field_label(ui, p, "Vault PIN to unlock note");
                         let focus_pin = read_temp_bool(ctx, note_pin_focus_id, false);
                         let pin_resp = tactile_pin_field(ui, p, Id::new("update_entry_note_unlock_pin"), &mut form.note_unlock_pin, &mut form.note_unlock_pin_revealed, "Enter vault PIN", focus_pin, form.note_unlock_error.is_some());
@@ -1006,13 +1059,29 @@ pub fn render_update_entry_modal(
                             ui.add_space(SPACE_XS);
                             if ghost_button(ui, p, "Cancel", !busy).clicked() { note_unlock_cancel = true; }
                         });
-                    });
+                    };
+                    let note_action = if form.is_note_entry {
+                        locked_secret_note_area_multiline(ui, p, Id::new("update_entry_secret_note"), props, &mut form.note, inline_pin)
+                    } else {
+                        locked_secret_note_area(ui, p, Id::new("update_entry_secret_note"), props, &mut form.note, inline_pin)
+                    };
                     if note_action.request_unlock { form.begin_note_unlock(); store_temp_bool(ctx, note_pin_focus_id, true); }
                     if note_action.request_cancel_unlock { note_unlock_cancel = true; }
                     if note_action.request_lock { form.lock_note(); clear_sensitive_memory(ctx); }
                     if note_action.request_clear { form.mark_note_clear(); clear_sensitive_memory(ctx); }
                     if note_action.request_undo_clear { form.undo_note_clear(); }
                     field_error(ui, p, form.field_errors.note.as_deref());
+                    if form.is_note_entry {
+                        ui.add_space(SPACE_MD);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if primary_button(ui, p, "Save entry", !busy).clicked() { action = ModalAction::Continue; }
+                                ui.add_space(SPACE_XS);
+                                if ghost_button(ui, p, "Cancel", !busy).clicked() { action = ModalAction::Close; }
+                            });
+                        });
+                        return;
+                    }
                     let replace_summary = if form.replace_secret { "Will replace" } else { "Keep current" };
                     let mut replace_secret_open = form.replace_secret_section_open;
                     disclosure_card(ui, p, Id::new("update_entry_replace_secret_card"), Icon::Key, "Replace secret value", replace_summary, &mut replace_secret_open, |ui| {

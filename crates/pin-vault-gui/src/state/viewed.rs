@@ -172,6 +172,36 @@ impl VaultUiState {
         Some((**text).clone())
     }
 
+    /// Copy the viewed note body to clipboard and schedule a 30-second clipboard clear.
+    pub fn copy_viewed_note(&mut self, now: Instant) -> Option<String> {
+        let entry_name = self.viewed_secret.as_ref()?.entry_name.clone();
+        let is_note = self.is_note_entry(&entry_name);
+        let text = {
+            let view = self.viewed_secret.as_ref()?;
+            if is_note {
+                match view.secret_utf8.as_ref() {
+                    Some(t) => (**t).clone(),
+                    None => {
+                        self.status_banner = Some(StatusBanner::error(
+                            "Binary note cannot be copied as UTF-8 text.",
+                        ));
+                        return None;
+                    }
+                }
+            } else if !view.note.is_empty() {
+                (*view.note).clone()
+            } else {
+                return None;
+            }
+        };
+        self.clipboard_dirty = true;
+        self.clipboard_clear_at = Some(now + SECRET_AUTO_CLEAR_DURATION);
+        self.status_banner = Some(StatusBanner::info(
+            "Note copied to clipboard. Clipboard clears in 30 seconds.",
+        ));
+        Some(text)
+    }
+
     /// Copy one viewed UTF-8 secret item by `key` and schedule a 30-second clipboard clear.
     pub fn copy_viewed_secret_key(&mut self, key: &str, now: Instant) -> Option<String> {
         let view = self.viewed_secret.as_ref()?;

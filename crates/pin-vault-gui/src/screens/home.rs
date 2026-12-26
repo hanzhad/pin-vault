@@ -33,16 +33,18 @@ pub enum MasterFilter {
     All,
     Apps,
     Logins,
+    Notes,
 }
 
 impl MasterFilter {
-    const LABELS: [&'static str; 3] = ["All", "Apps", "Logins"];
+    const LABELS: [&'static str; 4] = ["All", "Apps", "Logins", "Notes"];
 
     fn index(self) -> usize {
         match self {
             Self::All => 0,
             Self::Apps => 1,
             Self::Logins => 2,
+            Self::Notes => 3,
         }
     }
 
@@ -50,6 +52,7 @@ impl MasterFilter {
         match idx {
             1 => Self::Apps,
             2 => Self::Logins,
+            3 => Self::Notes,
             _ => Self::All,
         }
     }
@@ -86,6 +89,7 @@ impl HomeListState {
                 MasterFilter::All => true,
                 MasterFilter::Apps => entry_has_receivers(entry),
                 MasterFilter::Logins => state.is_login_entry(&entry.name),
+                MasterFilter::Notes => state.is_note_entry(&entry.name),
             })
             .collect()
     }
@@ -144,6 +148,15 @@ fn search_pill_id() -> Id {
 }
 
 fn entry_row_subtitle(state: &VaultUiState, entry: &VaultEntryInfo) -> String {
+    if state.is_note_entry(&entry.name) {
+        if let Some(ref desc) = entry.description {
+            let trimmed = desc.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+        return "Secret note".to_owned();
+    }
     if state.is_login_entry(&entry.name) {
         if let Some(login) = state.entry_attribute(&entry.name, ATTR_LOGIN) {
             if !login.trim().is_empty() {
@@ -419,7 +432,7 @@ fn render_master_sidebar(
             home_state.sync_filter_and_clamp(state);
         }
 
-        // Single-row filter chip strip: All | Apps | Logins.
+        // Single-row filter chip strip: All | Apps | Logins | Notes.
         if let Some(idx) = filter_chip_strip(
             ui,
             p,
@@ -431,6 +444,7 @@ fn render_master_sidebar(
                 home_state.master_filter = next;
                 state.active_tab = match next {
                     MasterFilter::Logins => HomeTab::Logins,
+                    MasterFilter::Notes => HomeTab::Notes,
                     MasterFilter::All | MasterFilter::Apps => HomeTab::Secrets,
                 };
                 home_state.sync_filter_and_clamp(state);
@@ -572,6 +586,7 @@ pub fn render_home_list(
                     home_state.master_filter = next;
                     state.active_tab = match next {
                         MasterFilter::Logins => HomeTab::Logins,
+                        MasterFilter::Notes => HomeTab::Notes,
                         MasterFilter::All | MasterFilter::Apps => HomeTab::Secrets,
                     };
                     home_state.sync_filter_and_clamp(state);

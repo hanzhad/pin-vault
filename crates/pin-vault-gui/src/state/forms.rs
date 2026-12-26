@@ -53,9 +53,9 @@ pub struct ReceiverDraft {
     pub tags_csv: String,
 }
 
-/// Entry mode selected in the Add modal `[ Secret | Login ]` switch.
+/// Entry mode selected in the Add modal `[ Secret | Login | Note ]` switch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum AddEntryMode { #[default] Secret, Login }
+pub enum AddEntryMode { #[default] Secret, Login, Note }
 
 /// Explicit tri-state patch for optional encrypted fields in Edit forms.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -109,7 +109,7 @@ impl AddEntryForm {
     pub fn new() -> Self { Self::for_tab(HomeTab::Secrets) }
 
     pub fn for_tab(tab: HomeTab) -> Self {
-        let mode = if tab == HomeTab::Logins { AddEntryMode::Login } else { AddEntryMode::Secret };
+        let mode = match tab { HomeTab::Logins => AddEntryMode::Login, HomeTab::Notes => AddEntryMode::Note, HomeTab::Secrets => AddEntryMode::Secret };
         Self {
             step: DialogStep::Form,
             mode,
@@ -223,6 +223,7 @@ impl Drop for AddEntryForm { fn drop(&mut self) { self.zeroize_sensitive(); } }
 pub struct UpdateEntryForm {
     pub step: DialogStep,
     pub entry_name: String,
+    pub is_note_entry: bool,
     pub replace_secret: bool,
     pub secret: Zeroizing<String>,
     pub secret_revealed: bool,
@@ -259,7 +260,7 @@ impl UpdateEntryForm {
         }).collect();
         let original_receivers = receivers.clone();
         Self {
-            step: DialogStep::Form, entry_name: info.name.clone(), replace_secret: false,
+            step: DialogStep::Form, entry_name: info.name.clone(), is_note_entry: false, replace_secret: false,
             secret: Zeroizing::new(String::new()), secret_revealed: false, replace_receiver: false,
             receiver_mode: ReceiverMode::None, receiver: String::new(), receivers, original_receivers,
             replace_note: false, note_patch: FieldPatch::Keep, note_state: NoteEditState::Locked,
@@ -340,22 +341,11 @@ impl Drop for UpdateEntryForm {
 }
 
 pub(super) fn optional_trimmed(s: &str) -> Option<String> {
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
+    let t = s.trim(); if t.is_empty() { None } else { Some(t.to_string()) }
 }
 
 pub(super) fn parse_tags_csv(csv: &str) -> Result<Vec<String>, CoreError> {
-    let raw: Vec<String> = csv
-        .split(',')
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(str::to_string)
-        .collect();
-    normalize_tags(raw)
+    normalize_tags(csv.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect())
 }
 
 fn validate_receiver_drafts_inline(
@@ -465,19 +455,17 @@ pub fn validate_add_fields_inline(
         ));
     }
 
-    if form.secret.is_empty() {
-        errors.secret = Some("Secret value must not be empty.".to_string());
-    } else if form.secret.len() > MAX_SECRET_BYTES {
-        errors.secret = Some(format!("Secret value exceeds the {MAX_SECRET_BYTES}-byte limit."));
-    } else if form.extra_secrets.iter().any(|d| d.value.is_empty() || d.value.len() > MAX_SECRET_BYTES) {
-        errors.secret = Some("Each secret value must be non-empty and within size limits.".to_string());
-    }
-
-    errors.receiver =
-        validate_receiver_drafts_inline(&form.receivers, &form.receiver, probe_cache);
-
-    if let Err(err) = validate_note(form.note.as_str()) {
-        errors.note = Some(friendly_error_message(&err));
+    if form.mode == AddEntryMode::Note {
+        if form.note.trim().is_empty() { errors.note = Some("Secret note must not be empty.".to_string()); }
+        else if form.note.len() > MAX_SECRET_BYTES { errors.note = Some(format!("Secret note exceeds the {MAX_SECRET_BYTES}-byte limit.")); }
+    } else {
+        if form.secret.is_empty() { errors.secret = Some("Secret value must not be empty.".to_string()); }
+        else if form.secret.len() > MAX_SECRET_BYTES { errors.secret = Some(format!("Secret value exceeds the {MAX_SECRET_BYTES}-byte limit.")); }
+        else if form.extra_secrets.iter().any(|d| d.value.is_empty() || d.value.len() > MAX_SECRET_BYTES) {
+            errors.secret = Some("Each secret value must be non-empty and within size limits.".to_string());
+        }
+        errors.receiver = validate_receiver_drafts_inline(&form.receivers, &form.receiver, probe_cache);
+        if let Err(err) = validate_note(form.note.as_str()) { errors.note = Some(friendly_error_message(&err)); }
     }
 
     validate_metadata_inline(
@@ -526,7 +514,10 @@ pub fn validate_update_fields_inline(
     }
 
     if let FieldPatch::Set(ref note) = form.resolved_note_patch() {
-        if let Err(err) = validate_note(note.as_str()) { errors.note = Some(friendly_error_message(&err)); }
+        if form.is_note_entry {
+            if note.trim().is_empty() { errors.note = Some("Secret note must not be empty.".to_string()); }
+            else if note.len() > MAX_SECRET_BYTES { errors.note = Some(format!("Secret note exceeds the {MAX_SECRET_BYTES}-byte limit.")); }
+        } else if let Err(err) = validate_note(note.as_str()) { errors.note = Some(friendly_error_message(&err)); }
     }
 
     validate_metadata_inline(

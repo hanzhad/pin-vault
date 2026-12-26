@@ -58,6 +58,7 @@ impl UpdateEntryForm {
     }
 
     pub fn mark_note_clear(&mut self) {
+        if self.is_note_entry { return; }
         self.reset_note_unlock_fields();
         self.note_state = NoteEditState::MarkedClear;
         self.note_patch = FieldPatch::Clear;
@@ -75,6 +76,9 @@ impl UpdateEntryForm {
         match self.note_state {
             NoteEditState::MarkedClear => FieldPatch::Clear,
             NoteEditState::Unlocked => {
+                if self.is_note_entry && self.note.trim().is_empty() {
+                    return FieldPatch::Set(self.note.clone());
+                }
                 let unchanged = self.note_original.as_ref().is_some_and(|o| o.as_str() == self.note.as_str());
                 if unchanged && !self.replace_note && matches!(self.note_patch, FieldPatch::Keep) {
                     FieldPatch::Keep
