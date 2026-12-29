@@ -44,7 +44,8 @@ mod viewed;
 use self::forms::{optional_trimmed, parse_tags_csv};
 pub use self::forms::{
     validate_add_fields_inline, validate_update_fields_inline, AddEntryForm, AddEntryMode,
-    DialogStep, FieldErrors, FieldPatch, ReceiverDraft, SecretDraft, UpdateEntryForm,
+    DialogStep, FieldErrors, FieldPatch, LoginCredDraft, ReceiverDraft, SecretDraft,
+    UpdateEntryForm,
 };
 pub use self::note_edit::NoteEditState;
 pub use self::unlock::{
@@ -486,7 +487,7 @@ fn validate_add_entry_form(
         expects,
         receiver_target,
     )?;
-    if form.mode == AddEntryMode::Login {
+    if form.mode == AddEntryMode::Login && form.extra_secrets.is_empty() {
         if let Some(svc) = optional_trimmed(&form.service) {
             meta.attributes.insert(ATTR_SERVICE.to_owned(), svc);
         }
@@ -495,7 +496,38 @@ fn validate_add_entry_form(
         }
     }
 
-    let v3_record = if form.mode == AddEntryMode::Secret
+    let v3_record = if form.mode == AddEntryMode::Login && !form.extra_secrets.is_empty() {
+        use pin_vault_core::meta::{validate_attribute_value, validate_secret_key, DeliveryPayloadMode, EntryFormat, SecretBinding};
+        use pin_vault_core::model::{DecryptedRecord, ReceiverSpec as ModelRx, SecretItem};
+        let mut keys = Vec::with_capacity(form.total_secrets());
+        let first_key = optional_trimmed(&form.secret_key).unwrap_or_else(|| "login-1".to_owned());
+        validate_secret_key(&first_key)?;
+        let mut first_attrs = BTreeMap::new();
+        if let Some(svc) = optional_trimmed(&form.service) { validate_attribute_value(&svc)?; first_attrs.insert(ATTR_SERVICE.to_owned(), svc); }
+        if let Some(lgn) = optional_trimmed(&form.login) { validate_attribute_value(&lgn)?; first_attrs.insert(ATTR_LOGIN.to_owned(), lgn); }
+        let mut secrets = vec![SecretItem { key: first_key.clone(), value: secret.clone(), note: Zeroizing::new(String::new()) }];
+        let mut secret_metas = vec![SecretMetadata { key: first_key.clone(), kind: None, description: None, tags: Vec::new(), expects: None, attributes: first_attrs }];
+        keys.push(first_key);
+        for (i, d) in form.extra_secrets.iter().enumerate() {
+            let k = optional_trimmed(&d.key).unwrap_or_else(|| format!("login-{}", i + 2));
+            validate_secret_key(&k)?;
+            if keys.contains(&k) { return Err(CoreError::InvalidInput(format!("duplicate login key '{k}'"))); }
+            let val = SecretBytes::from_zeroizing(Zeroizing::new(d.value.as_bytes().to_vec()))?;
+            let mut item_attrs = BTreeMap::new();
+            if let Some(svc) = optional_trimmed(&d.service) { validate_attribute_value(&svc)?; item_attrs.insert(ATTR_SERVICE.to_owned(), svc); }
+            if let Some(lgn) = optional_trimmed(&d.login) { validate_attribute_value(&lgn)?; item_attrs.insert(ATTR_LOGIN.to_owned(), lgn); }
+            keys.push(k.clone());
+            secrets.push(SecretItem { key: k.clone(), value: val, note: Zeroizing::new(String::new()) });
+            secret_metas.push(SecretMetadata { key: k, kind: None, description: None, tags: Vec::new(), expects: None, attributes: item_attrs });
+        }
+        meta.schema = 3;
+        meta.secrets = secret_metas;
+        let model_rxs = receivers.iter().map(|r| ModelRx {
+            target: r.target.clone(), argv: r.argv.clone(), tags: r.tags.clone(),
+            binding: SecretBinding::All, payload_mode: DeliveryPayloadMode::Auto,
+        }).collect();
+        Some(DecryptedRecord { format: EntryFormat::PinVault4, secrets, receivers: model_rxs, note: form.note.clone() })
+    } else if form.mode == AddEntryMode::Secret
         && (form.total_secrets() > 1 || !form.secret_key.trim().is_empty() || !form.receiver_bindings.is_empty())
     {
         use pin_vault_core::meta::{validate_secret_key, DeliveryPayloadMode, EntryFormat, SecretBinding, DEFAULT_SECRET_KEY};
@@ -552,6 +584,7 @@ fn validate_add_entry_form(
 struct ValidatedUpdateEntry {
     entry_name: String,
     new_secret: Option<SecretBytes>,
+    login_creds: Option<Vec<crate::worker::LoginCredPatch>>,
     new_receivers: Option<Vec<ReceiverSpec>>,
     replace_note: bool,
     note: Zeroizing<String>,
@@ -616,9 +649,40 @@ fn validate_update_entry_form(form: &UpdateEntryForm) -> Result<ValidatedUpdateE
     let receiver_target = optional_trimmed(&form.receiver_target);
     validate_metadata_inputs(&kind, &description, &tags, &expects, &receiver_target)?;
 
+    let login_creds = if form.is_login_entry {
+        use pin_vault_core::meta::{validate_attribute_value, validate_secret_key};
+        if form.login_creds.is_empty() {
+            return Err(CoreError::InvalidInput("at least one login credential is required".into()));
+        }
+        let mut seen = Vec::with_capacity(form.login_creds.len());
+        let mut patches = Vec::with_capacity(form.login_creds.len());
+        for (i, c) in form.login_creds.iter().enumerate() {
+            let k = optional_trimmed(&c.key).unwrap_or_else(|| format!("login-{}", i + 1));
+            validate_secret_key(&k)?;
+            if seen.contains(&k) { return Err(CoreError::InvalidInput(format!("duplicate login key '{k}'"))); }
+            seen.push(k.clone());
+            let service = optional_trimmed(&c.service);
+            if let Some(ref s) = service { validate_attribute_value(s)?; }
+            let login = optional_trimmed(&c.login);
+            if let Some(ref l) = login { validate_attribute_value(l)?; }
+            let new_password = if !c.new_password.is_empty() {
+                Some(SecretBytes::from_zeroizing(Zeroizing::new(c.new_password.as_bytes().to_vec()))?)
+            } else if c.original_key.is_none() {
+                return Err(CoreError::InvalidInput(format!("password required for new login '{k}'")));
+            } else {
+                None
+            };
+            patches.push(crate::worker::LoginCredPatch { original_key: c.original_key.clone(), key: k, service, login, new_password });
+        }
+        Some(patches)
+    } else {
+        None
+    };
+
     Ok(ValidatedUpdateEntry {
         entry_name: form.entry_name.clone(),
         new_secret,
+        login_creds,
         new_receivers,
         replace_note,
         note: note_val,
@@ -1039,9 +1103,12 @@ impl VaultUiState {
                     m.attributes
                         .values()
                         .any(|v| v.to_ascii_lowercase().contains(&query))
-                        || m.secrets
-                            .iter()
-                            .any(|s| s.key.to_ascii_lowercase().contains(&query))
+                        || m.secrets.iter().any(|s| {
+                            s.key.to_ascii_lowercase().contains(&query)
+                                || s.attributes
+                                    .values()
+                                    .any(|v| v.to_ascii_lowercase().contains(&query))
+                        })
                 });
                 in_name
                     || in_desc
@@ -1060,6 +1127,10 @@ impl VaultUiState {
         self.entry_meta.get(name).is_some_and(|meta| {
             meta.attributes.contains_key(ATTR_SERVICE)
                 || meta.attributes.contains_key(ATTR_LOGIN)
+                || meta.secrets.iter().any(|s| {
+                    s.attributes.contains_key(ATTR_SERVICE)
+                        || s.attributes.contains_key(ATTR_LOGIN)
+                })
         })
     }
 
@@ -1078,7 +1149,11 @@ impl VaultUiState {
     pub fn entry_attribute(&self, name: &str, key: &str) -> Option<&str> {
         self.entry_meta
             .get(name)
-            .and_then(|meta| meta.attributes.get(key))
+            .and_then(|meta| {
+                meta.attributes
+                    .get(key)
+                    .or_else(|| meta.secrets.first().and_then(|s| s.attributes.get(key)))
+            })
             .map(String::as_str)
     }
 
@@ -1166,12 +1241,41 @@ impl VaultUiState {
             return;
         };
         let is_note = self.is_note_entry(&info.name);
+        let is_login = self.is_login_entry(&info.name);
         let prefilled = self.viewed_secret.as_ref().filter(|v| v.entry_name == info.name).and_then(|v| {
             if is_note { v.secret_utf8.clone() } else { Some(v.note.clone()) }
         });
         self.close_dialog();
         let mut form = UpdateEntryForm::from_entry(&info);
         form.is_note_entry = is_note;
+        form.is_login_entry = is_login;
+        if is_login {
+            if let Some(meta) = self.entry_meta.get(&info.name) {
+                let per_secret = meta.secrets.len() > 1
+                    || meta.secrets.iter().any(|s| s.attributes.contains_key(ATTR_SERVICE) || s.attributes.contains_key(ATTR_LOGIN));
+                if per_secret {
+                    form.login_creds = meta.secrets.iter().map(|s| LoginCredDraft {
+                        original_key: Some(s.key.clone()),
+                        key: s.key.clone(),
+                        service: s.attributes.get(ATTR_SERVICE).cloned().unwrap_or_default(),
+                        login: s.attributes.get(ATTR_LOGIN).cloned().unwrap_or_default(),
+                        new_password: Zeroizing::new(String::new()),
+                        revealed: false,
+                    }).collect();
+                } else {
+                    let key = meta.secrets.first().map(|s| s.key.clone())
+                        .unwrap_or_else(|| pin_vault_core::meta::DEFAULT_SECRET_KEY.to_owned());
+                    form.login_creds = vec![LoginCredDraft {
+                        original_key: Some(key.clone()),
+                        key,
+                        service: meta.attributes.get(ATTR_SERVICE).cloned().unwrap_or_default(),
+                        login: meta.attributes.get(ATTR_LOGIN).cloned().unwrap_or_default(),
+                        new_password: Zeroizing::new(String::new()),
+                        revealed: false,
+                    }];
+                }
+            }
+        }
         if let Some(note) = prefilled { form.complete_note_unlock(note); }
         self.active_dialog = ActiveDialog::UpdateEntry(form);
     }
@@ -1600,7 +1704,8 @@ impl VaultUiState {
 
         let req = crate::worker::UpdateEntryRequest {
             vault_dir: self.vault_dir.clone(), entry_name: validated.entry_name.clone(), pin,
-            new_secret: validated.new_secret, new_receivers: validated.new_receivers,
+            new_secret: validated.new_secret, login_creds: validated.login_creds,
+            new_receivers: validated.new_receivers,
             replace_note: validated.replace_note, note: validated.note, kind: validated.kind,
             description: validated.description, tags: validated.tags, expects: validated.expects,
             receiver_target: validated.receiver_target,

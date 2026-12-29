@@ -589,6 +589,8 @@ fn add_entry_additional_values_stays_collapsed_after_user_toggle() {
     form.secret = Zeroizing::new("primary-val".to_owned());
     form.extra_secrets.push(SecretDraft {
         key: "secondary-key".to_owned(),
+        service: String::new(),
+        login: String::new(),
         value: Zeroizing::new("secondary-val".to_owned()),
         revealed: false,
     });

@@ -223,15 +223,18 @@ fn render_entry_detail_contents(
         return;
     }
 
-    // 2. Copyable Service / Login fields.
-    let service = state
-        .entry_attribute(&info.name, ATTR_SERVICE)
-        .map(str::to_owned);
-    let login = state
-        .entry_attribute(&info.name, ATTR_LOGIN)
-        .map(str::to_owned);
-    if service.is_some() || login.is_some() {
-        render_copyable_fields(ctx, ui, p, state, service.as_deref(), login.as_deref());
+    // 2. Copyable Service / Login fields (single-login entries only).
+    let is_login_group = is_login && state.entry_secret_items(&info.name).len() > 1;
+    if !is_login_group {
+        let service = state
+            .entry_attribute(&info.name, ATTR_SERVICE)
+            .map(str::to_owned);
+        let login = state
+            .entry_attribute(&info.name, ATTR_LOGIN)
+            .map(str::to_owned);
+        if service.is_some() || login.is_some() {
+            render_copyable_fields(ctx, ui, p, state, service.as_deref(), login.as_deref());
+        }
     }
 
     // 3. Values section (masked or decrypted with auto-clear pill + note block).
@@ -583,7 +586,10 @@ fn render_values_section(
     dialog_focus_armed: &mut bool,
 ) {
     let secret_meta: Vec<SecretMetadata> = state.entry_secret_items(&info.name).to_vec();
-    let heading = if secret_meta.len() > 1 || (!is_login && entry_has_receivers(info)) {
+    let is_login_group = is_login && secret_meta.len() > 1;
+    let heading = if is_login_group {
+        "Logins"
+    } else if secret_meta.len() > 1 || (!is_login && entry_has_receivers(info)) {
         "Values"
     } else {
         "Value"
@@ -618,7 +624,84 @@ fn render_values_section(
             });
         });
 
-        if is_unlocked {
+        if is_login_group {
+            let revealed = state.viewed_secret.as_ref().is_some_and(|v| v.revealed);
+            let clipboard_secs = state.clipboard_remaining_secs(now);
+            let note_text = state
+                .viewed_secret
+                .as_ref()
+                .map(|v| v.note.as_str().to_owned())
+                .unwrap_or_default();
+            for meta_item in &secret_meta {
+                surface_panel(
+                    ui,
+                    p.elevated_surface_fill(),
+                    RADIUS_MD,
+                    Margin::same(SPACE_COMPACT as i8),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = SPACE_SM;
+                        ui.label(
+                            RichText::new(&meta_item.key)
+                                .font(font_title_md())
+                                .color(p.on_surface),
+                        );
+                        let svc = meta_item.attributes.get(ATTR_SERVICE).map(String::as_str);
+                        let lgn = meta_item.attributes.get(ATTR_LOGIN).map(String::as_str);
+                        if svc.is_some() || lgn.is_some() {
+                            render_copyable_fields(ctx, ui, p, state, svc, lgn);
+                        }
+                        if is_unlocked {
+                            let view_item = state
+                                .viewed_secret
+                                .as_ref()
+                                .and_then(|v| v.secrets.iter().find(|s| s.key == meta_item.key));
+                            if let Some(item) = view_item {
+                                let can_copy = item.secret_utf8.is_some();
+                                let val_str = item
+                                    .secret_utf8
+                                    .as_ref()
+                                    .map(|s| s.as_str().to_owned())
+                                    .unwrap_or_else(|| {
+                                        format!("<binary value: {} bytes>", item.secret_len)
+                                    });
+                                let act = secret_value_box(
+                                    ui, p, "Password", &val_str, revealed, true, can_copy,
+                                );
+                                if act.toggle_reveal {
+                                    toggle_reveal = true;
+                                }
+                                if act.copy {
+                                    copy_key = Some(item.key.clone());
+                                }
+                            } else {
+                                let act = secret_value_box(ui, p, "Password", "", false, true, false);
+                                if act.toggle_reveal {
+                                    open_unlock_prompt = true;
+                                }
+                            }
+                        } else {
+                            let act = secret_value_box(ui, p, "Password", "", false, true, false);
+                            if act.toggle_reveal {
+                                open_unlock_prompt = true;
+                            }
+                        }
+                    },
+                );
+            }
+            if is_unlocked {
+                if let Some(secs) = clipboard_secs {
+                    status_badge(
+                        ui,
+                        p,
+                        &format!("Copied · clipboard clears in {secs}s"),
+                        BadgeTone::Success,
+                    );
+                }
+                if !note_text.is_empty() {
+                    note_block(ui, p, "Note", &note_text);
+                }
+            }
+        } else if is_unlocked {
             if let Some(ref view) = state.viewed_secret {
                 let revealed = view.revealed;
                 let note_text = view.note.as_str().to_owned();

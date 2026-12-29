@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use eframe::egui::{self, Align, Id, Layout, Margin, Rect, RichText, Sense, Vec2};
-use pin_vault_core::meta::{VaultEntryInfo, ATTR_LOGIN};
+use pin_vault_core::meta::{VaultEntryInfo, ATTR_LOGIN, ATTR_SERVICE};
 
 use crate::errors::OuterLayerStatus;
 use crate::kit::icons::{draw_brand_emblem, paint_icon, Icon};
@@ -158,9 +158,18 @@ fn entry_row_subtitle(state: &VaultUiState, entry: &VaultEntryInfo) -> String {
         return "Secret note".to_owned();
     }
     if state.is_login_entry(&entry.name) {
+        let count = state.entry_secret_items(&entry.name).len();
+        if count > 1 {
+            return format!("{count} logins");
+        }
         if let Some(login) = state.entry_attribute(&entry.name, ATTR_LOGIN) {
             if !login.trim().is_empty() {
                 return login.to_owned();
+            }
+        }
+        if let Some(svc) = state.entry_attribute(&entry.name, ATTR_SERVICE) {
+            if !svc.trim().is_empty() {
+                return svc.to_owned();
             }
         }
         return "Login".to_owned();
