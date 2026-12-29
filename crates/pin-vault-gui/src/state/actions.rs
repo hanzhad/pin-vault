@@ -137,6 +137,7 @@ impl VaultUiState {
                 entry_name: validated.entry_name,
                 pin,
                 new_secret: validated.new_secret,
+                login_creds: validated.login_creds,
                 new_receivers: validated.new_receivers,
                 replace_note: validated.replace_note,
                 note: validated.note,

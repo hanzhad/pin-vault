@@ -477,6 +477,19 @@ pub fn render_add_entry_modal(
                     }
 
                     if form.mode == AddEntryMode::Login {
+                        if !form.extra_secrets.is_empty() {
+                            field_label(ui, p, "Label (optional)");
+                            let _ = text_field(
+                                ui,
+                                p,
+                                Id::new("add_login_key_0"),
+                                &mut form.secret_key,
+                                "login-1",
+                                false,
+                                false,
+                            );
+                            ui.add_space(SPACE_COMPACT);
+                        }
                         field_label(ui, p, "Site / Service");
                         let _ = text_field(
                             ui,
@@ -513,6 +526,47 @@ pub fn render_add_entry_modal(
                             form.field_errors.secret.is_some(),
                         );
                         field_error(ui, p, form.field_errors.secret.as_deref());
+
+                        let mut remove_login_idx = None;
+                        for idx in 0..form.extra_secrets.len() {
+                            ui.add_space(SPACE_SM);
+                            surface_panel(
+                                ui,
+                                p.elevated_surface_fill(),
+                                RADIUS_DEFAULT,
+                                Margin::same(SPACE_COMPACT as i8),
+                                |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("Login {}", idx + 2))
+                                                .font(font_title_sm())
+                                                .color(p.on_surface),
+                                        );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if icon_button(ui, p, Icon::Trash, "Remove login", !busy).clicked() {
+                                                remove_login_idx = Some(idx);
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(SPACE_XS);
+                                    let _ = text_field(ui, p, Id::new(("add_login_key", idx + 1)), &mut form.extra_secrets[idx].key, &format!("login-{}", idx + 2), false, false);
+                                    ui.add_space(SPACE_XS);
+                                    let _ = text_field(ui, p, Id::new(("add_login_service", idx + 1)), &mut form.extra_secrets[idx].service, "Site / Service", false, false);
+                                    ui.add_space(SPACE_XS);
+                                    let _ = text_field(ui, p, Id::new(("add_login_email", idx + 1)), &mut form.extra_secrets[idx].login, "Username / Email", false, false);
+                                    ui.add_space(SPACE_XS);
+                                    let draft = &mut form.extra_secrets[idx];
+                                    let _ = sensitive_text_field(ui, p, Id::new(("add_login_pass", idx + 1)), &mut draft.value, &mut draft.revealed, "Enter password", false, false);
+                                },
+                            );
+                        }
+                        if let Some(rm) = remove_login_idx {
+                            form.remove_extra_secret(rm);
+                        }
+                        ui.add_space(SPACE_SM);
+                        if tonal_button_with_icon(ui, p, Icon::Plus, "Add login", !busy).clicked() {
+                            form.extra_secrets.push(SecretDraft::default());
+                        }
                     } else {
                         field_label(ui, p, "Value");
                         let _ = sensitive_text_field(
@@ -1082,18 +1136,68 @@ pub fn render_update_entry_modal(
                         });
                         return;
                     }
-                    let replace_summary = if form.replace_secret { "Will replace" } else { "Keep current" };
-                    let mut replace_secret_open = form.replace_secret_section_open;
-                    disclosure_card(ui, p, Id::new("update_entry_replace_secret_card"), Icon::Key, "Replace secret value", replace_summary, &mut replace_secret_open, |ui| {
-                        let mut enabled = form.replace_secret;
-                        if ui.checkbox(&mut enabled, RichText::new("Set a new secret value on save").font(font_body_md()).color(p.on_surface)).changed() { form.set_replace_secret(enabled); }
-                        if form.replace_secret {
-                            ui.add_space(SPACE_XS);
-                            let _ = sensitive_text_field(ui, p, Id::new("update_entry_secret"), &mut form.secret, &mut form.secret_revealed, "Enter replacement secret value", false, form.field_errors.secret.is_some());
-                            field_error(ui, p, form.field_errors.secret.as_deref());
+                    if form.is_login_entry {
+                        let can_remove = form.login_creds.len() > 1;
+                        let mut remove_idx = None;
+                        for idx in 0..form.login_creds.len() {
+                            ui.add_space(SPACE_SM);
+                            surface_panel(
+                                ui,
+                                p.elevated_surface_fill(),
+                                RADIUS_DEFAULT,
+                                Margin::same(SPACE_COMPACT as i8),
+                                |ui| {
+                                    let is_new = form.login_creds[idx].original_key.is_none();
+                                    let header = if is_new {
+                                        "New login".to_owned()
+                                    } else {
+                                        form.login_creds[idx].key.clone()
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(header).font(font_title_sm()).color(p.on_surface));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if icon_button(ui, p, Icon::Trash, "Remove login", !busy && can_remove).clicked() {
+                                                remove_idx = Some(idx);
+                                            }
+                                        });
+                                    });
+                                    if is_new {
+                                        ui.add_space(SPACE_XS);
+                                        let _ = text_field(ui, p, Id::new(("upd_login_key", idx)), &mut form.login_creds[idx].key, &format!("login-{}", idx + 1), false, false);
+                                    }
+                                    ui.add_space(SPACE_XS);
+                                    let _ = text_field(ui, p, Id::new(("upd_login_service", idx)), &mut form.login_creds[idx].service, "Site / Service", false, false);
+                                    ui.add_space(SPACE_XS);
+                                    let _ = text_field(ui, p, Id::new(("upd_login_email", idx)), &mut form.login_creds[idx].login, "Username / Email", false, false);
+                                    ui.add_space(SPACE_XS);
+                                    let hint = if is_new { "Password" } else { "New password (optional)" };
+                                    let cred = &mut form.login_creds[idx];
+                                    let _ = sensitive_text_field(ui, p, Id::new(("upd_login_pass", idx)), &mut cred.new_password, &mut cred.revealed, hint, false, false);
+                                },
+                            );
                         }
-                    });
-                    form.replace_secret_section_open = replace_secret_open;
+                        if let Some(rm) = remove_idx {
+                            form.login_creds.remove(rm);
+                        }
+                        field_error(ui, p, form.field_errors.secret.as_deref());
+                        ui.add_space(SPACE_SM);
+                        if tonal_button_with_icon(ui, p, Icon::Plus, "Add login", !busy).clicked() {
+                            form.login_creds.push(crate::state::LoginCredDraft::default());
+                        }
+                    } else {
+                        let replace_summary = if form.replace_secret { "Will replace" } else { "Keep current" };
+                        let mut replace_secret_open = form.replace_secret_section_open;
+                        disclosure_card(ui, p, Id::new("update_entry_replace_secret_card"), Icon::Key, "Replace secret value", replace_summary, &mut replace_secret_open, |ui| {
+                            let mut enabled = form.replace_secret;
+                            if ui.checkbox(&mut enabled, RichText::new("Set a new secret value on save").font(font_body_md()).color(p.on_surface)).changed() { form.set_replace_secret(enabled); }
+                            if form.replace_secret {
+                                ui.add_space(SPACE_XS);
+                                let _ = sensitive_text_field(ui, p, Id::new("update_entry_secret"), &mut form.secret, &mut form.secret_revealed, "Enter replacement secret value", false, form.field_errors.secret.is_some());
+                                field_error(ui, p, form.field_errors.secret.as_deref());
+                            }
+                        });
+                        form.replace_secret_section_open = replace_secret_open;
+                    }
                     let summary = format_update_receivers_summary(form.receivers.len());
                     let mut receivers_changed = false;
                     disclosure_card(

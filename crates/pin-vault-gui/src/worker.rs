@@ -204,11 +204,21 @@ pub struct AddEntryRequest {
     pub v3_record: Option<pin_vault_core::model::DecryptedRecord>,
 }
 
+/// Per-credential edit patch applied when updating a login entry.
+pub struct LoginCredPatch {
+    pub original_key: Option<String>,
+    pub key: String,
+    pub service: Option<String>,
+    pub login: Option<String>,
+    pub new_password: Option<SecretBytes>,
+}
+
 pub struct UpdateEntryRequest {
     pub vault_dir: PathBuf,
     pub entry_name: String,
     pub pin: PinBuffer,
     pub new_secret: Option<SecretBytes>,
+    pub login_creds: Option<Vec<LoginCredPatch>>,
     pub new_receivers: Option<Vec<ReceiverSpec>>,
     pub replace_note: bool,
     pub note: Zeroizing<String>,
@@ -381,7 +391,42 @@ pub fn update_entry_single_decrypt(
     outer: &dyn OuterLayer,
 ) -> Result<(), CoreError> {
     let mut record = decrypt_entry_record(&req.vault_dir, &req.entry_name, &req.pin, outer)?;
-    if let Some(ref s) = req.new_secret {
+    let mut updated_login_meta: Option<Vec<pin_vault_core::meta::SecretMetadata>> = None;
+    if let Some(ref patches) = req.login_creds {
+        use pin_vault_core::meta::{SecretMetadata, ATTR_LOGIN, ATTR_SERVICE};
+        use pin_vault_core::model::SecretItem;
+        if patches.is_empty() {
+            return Err(CoreError::InvalidInput("at least one login credential is required".into()));
+        }
+        let mut new_secrets = Vec::with_capacity(patches.len());
+        let mut new_metas = Vec::with_capacity(patches.len());
+        let old_metas = req.existing_meta.as_ref().map(|m| m.secrets.as_slice()).unwrap_or(&[]);
+        for patch in patches {
+            let (value, note, mut sec_meta) = if let Some(ref orig_key) = patch.original_key {
+                let old_item = record.secrets.iter().find(|s| s.key == *orig_key)
+                    .ok_or_else(|| CoreError::NotFound(format!("login key '{orig_key}' not found")))?;
+                let val = patch.new_password.clone().unwrap_or_else(|| old_item.value.clone());
+                let meta = old_metas.iter().find(|m| m.key == *orig_key).cloned().unwrap_or_else(|| SecretMetadata {
+                    key: patch.key.clone(), kind: None, description: None, tags: Vec::new(), expects: None, attributes: Default::default(),
+                });
+                (val, old_item.note.clone(), meta)
+            } else {
+                let val = patch.new_password.clone()
+                    .ok_or_else(|| CoreError::InvalidInput(format!("password required for new login '{}'", patch.key)))?;
+                let meta = SecretMetadata {
+                    key: patch.key.clone(), kind: None, description: None, tags: Vec::new(), expects: None, attributes: Default::default(),
+                };
+                (val, Zeroizing::new(String::new()), meta)
+            };
+            sec_meta.key = patch.key.clone();
+            match patch.service { Some(ref s) => { sec_meta.attributes.insert(ATTR_SERVICE.to_owned(), s.clone()); } None => { sec_meta.attributes.remove(ATTR_SERVICE); } }
+            match patch.login { Some(ref l) => { sec_meta.attributes.insert(ATTR_LOGIN.to_owned(), l.clone()); } None => { sec_meta.attributes.remove(ATTR_LOGIN); } }
+            new_secrets.push(SecretItem { key: patch.key.clone(), value, note });
+            new_metas.push(sec_meta);
+        }
+        record.secrets = new_secrets;
+        updated_login_meta = Some(new_metas);
+    } else if let Some(ref s) = req.new_secret {
         if let Some(first) = record.secrets.first_mut() { first.value = s.clone(); }
     }
     if let Some(ref rxs) = req.new_receivers {
@@ -399,7 +444,8 @@ pub fn update_entry_single_decrypt(
         !record.receivers.is_empty(), req.kind.clone(), req.description.clone(),
         req.tags.clone(), req.expects.clone(), req.receiver_target.clone(),
     )?;
-    let needs_v3 = record.secrets.len() > 1
+    let needs_v3 = updated_login_meta.is_some()
+        || record.secrets.len() > 1
         || record.receivers.iter().any(|r| {
             r.payload_mode != pin_vault_core::meta::DeliveryPayloadMode::Auto
                 || r.binding != pin_vault_core::meta::SecretBinding::Keys(vec![pin_vault_core::meta::DEFAULT_SECRET_KEY.to_owned()])
@@ -408,6 +454,13 @@ pub fn update_entry_single_decrypt(
     if let Some(em) = req.existing_meta.as_ref().filter(|_| needs_v3) {
         meta.schema = em.schema.max(3); meta.format = em.format.clone();
         meta.attributes = em.attributes.clone(); meta.secrets = em.secrets.clone(); meta.receivers = em.receivers.clone();
+    }
+    if let Some(new_metas) = updated_login_meta {
+        use pin_vault_core::meta::{ATTR_LOGIN, ATTR_SERVICE};
+        meta.schema = 3;
+        meta.attributes.remove(ATTR_SERVICE);
+        meta.attributes.remove(ATTR_LOGIN);
+        meta.secrets = new_metas;
     }
     if needs_v3 {
         return encrypt_and_store_record(&req.vault_dir, &req.entry_name, &req.pin, &record, &meta, outer);

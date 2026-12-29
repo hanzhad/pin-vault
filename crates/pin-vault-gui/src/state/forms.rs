@@ -4,8 +4,8 @@ use pin_vault_core::crypto::validate_note;
 use pin_vault_core::delivery::tokenize_receiver;
 use pin_vault_core::memory::MAX_SECRET_BYTES;
 use pin_vault_core::meta::{
-    normalize_tags, validate_description, validate_kind, validate_non_empty_label,
-    VaultEntryInfo,
+    normalize_tags, validate_attribute_value, validate_description, validate_kind,
+    validate_non_empty_label, validate_secret_key, VaultEntryInfo,
 };
 use pin_vault_core::{validate_entry_name, validate_receivers, CoreError, ReceiverSpec};
 use zeroize::{Zeroize, Zeroizing};
@@ -62,9 +62,50 @@ pub enum AddEntryMode { #[default] Secret, Login, Note }
 pub enum FieldPatch<T> { #[default] Keep, Set(T), Clear }
 
 /// Additional named secret draft row for composite entries.
-pub struct SecretDraft { pub key: String, pub value: Zeroizing<String>, pub revealed: bool }
+pub struct SecretDraft {
+    pub key: String,
+    pub service: String,
+    pub login: String,
+    pub value: Zeroizing<String>,
+    pub revealed: bool,
+}
 impl Default for SecretDraft {
-    fn default() -> Self { Self { key: String::new(), value: Zeroizing::new(String::new()), revealed: false } }
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            service: String::new(),
+            login: String::new(),
+            value: Zeroizing::new(String::new()),
+            revealed: false,
+        }
+    }
+}
+
+/// Editable credential draft row inside `UpdateEntryForm` for login entries.
+pub struct LoginCredDraft {
+    pub original_key: Option<String>,
+    pub key: String,
+    pub service: String,
+    pub login: String,
+    pub new_password: Zeroizing<String>,
+    pub revealed: bool,
+}
+impl Default for LoginCredDraft {
+    fn default() -> Self {
+        Self {
+            original_key: None,
+            key: String::new(),
+            service: String::new(),
+            login: String::new(),
+            new_password: Zeroizing::new(String::new()),
+            revealed: false,
+        }
+    }
+}
+impl Drop for LoginCredDraft {
+    fn drop(&mut self) {
+        self.new_password.zeroize();
+    }
 }
 
 /// Step in a two-step modal dialog that separates entry fields from the vault PIN prompt.
@@ -224,6 +265,8 @@ pub struct UpdateEntryForm {
     pub step: DialogStep,
     pub entry_name: String,
     pub is_note_entry: bool,
+    pub is_login_entry: bool,
+    pub login_creds: Vec<LoginCredDraft>,
     pub replace_secret: bool,
     pub secret: Zeroizing<String>,
     pub secret_revealed: bool,
@@ -260,7 +303,7 @@ impl UpdateEntryForm {
         }).collect();
         let original_receivers = receivers.clone();
         Self {
-            step: DialogStep::Form, entry_name: info.name.clone(), is_note_entry: false, replace_secret: false,
+            step: DialogStep::Form, entry_name: info.name.clone(), is_note_entry: false, is_login_entry: false, login_creds: Vec::new(), replace_secret: false,
             secret: Zeroizing::new(String::new()), secret_revealed: false, replace_receiver: false,
             receiver_mode: ReceiverMode::None, receiver: String::new(), receivers, original_receivers,
             replace_note: false, note_patch: FieldPatch::Keep, note_state: NoteEditState::Locked,
@@ -322,6 +365,10 @@ impl UpdateEntryForm {
 
     pub fn zeroize_sensitive(&mut self) {
         self.secret.zeroize();
+        for c in &mut self.login_creds {
+            c.new_password.zeroize();
+            c.revealed = false;
+        }
         self.note.zeroize();
         if let Some(ref mut orig) = self.note_original {
             orig.zeroize();
@@ -464,6 +511,24 @@ pub fn validate_add_fields_inline(
         else if form.extra_secrets.iter().any(|d| d.value.is_empty() || d.value.len() > MAX_SECRET_BYTES) {
             errors.secret = Some("Each secret value must be non-empty and within size limits.".to_string());
         }
+        if form.mode == AddEntryMode::Login && !form.extra_secrets.is_empty() {
+            let mut seen = Vec::with_capacity(form.total_secrets());
+            let first_key = optional_trimmed(&form.secret_key).unwrap_or_else(|| "login-1".to_owned());
+            if let Err(err) = validate_secret_key(&first_key) { errors.secret = Some(friendly_error_message(&err)); }
+            seen.push(first_key);
+            for (i, d) in form.extra_secrets.iter().enumerate() {
+                let k = optional_trimmed(&d.key).unwrap_or_else(|| format!("login-{}", i + 2));
+                if let Err(err) = validate_secret_key(&k) { errors.secret = Some(friendly_error_message(&err)); break; }
+                if seen.contains(&k) { errors.secret = Some(format!("Duplicate login key '{k}'.")); break; }
+                seen.push(k);
+                for attr in [optional_trimmed(&d.service), optional_trimmed(&d.login)].into_iter().flatten() {
+                    if let Err(err) = validate_attribute_value(&attr) { errors.secret = Some(friendly_error_message(&err)); break; }
+                }
+            }
+            for attr in [optional_trimmed(&form.service), optional_trimmed(&form.login)].into_iter().flatten() {
+                if let Err(err) = validate_attribute_value(&attr) { errors.secret = Some(friendly_error_message(&err)); }
+            }
+        }
         errors.receiver = validate_receiver_drafts_inline(&form.receivers, &form.receiver, probe_cache);
         if let Err(err) = validate_note(form.note.as_str()) { errors.note = Some(friendly_error_message(&err)); }
     }
@@ -500,7 +565,30 @@ pub fn validate_update_fields_inline(
 ) -> FieldErrors {
     let mut errors = FieldErrors::default();
 
-    if form.replace_secret {
+    if form.is_login_entry {
+        if form.login_creds.is_empty() {
+            errors.secret = Some("At least one login credential is required.".to_string());
+        } else {
+            let mut seen = Vec::with_capacity(form.login_creds.len());
+            for (i, c) in form.login_creds.iter().enumerate() {
+                let k = optional_trimmed(&c.key).unwrap_or_else(|| format!("login-{}", i + 1));
+                if let Err(err) = validate_secret_key(&k) { errors.secret = Some(friendly_error_message(&err)); break; }
+                if seen.contains(&k) { errors.secret = Some(format!("Duplicate login key '{k}'.")); break; }
+                seen.push(k);
+                if c.original_key.is_none() && c.new_password.is_empty() {
+                    errors.secret = Some("New login credential requires a password.".to_string());
+                    break;
+                }
+                if !c.new_password.is_empty() && c.new_password.len() > MAX_SECRET_BYTES {
+                    errors.secret = Some(format!("Password exceeds the {MAX_SECRET_BYTES}-byte limit."));
+                    break;
+                }
+                for attr in [optional_trimmed(&c.service), optional_trimmed(&c.login)].into_iter().flatten() {
+                    if let Err(err) = validate_attribute_value(&attr) { errors.secret = Some(friendly_error_message(&err)); break; }
+                }
+            }
+        }
+    } else if form.replace_secret {
         if form.secret.is_empty() {
             errors.secret = Some("Replacement secret value must not be empty.".to_string());
         } else if form.secret.len() > MAX_SECRET_BYTES {
