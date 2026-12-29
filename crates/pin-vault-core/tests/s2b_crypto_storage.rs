@@ -173,6 +173,7 @@ fn sample_schema3_meta() -> EntryMetadata {
                 description: Some("Primary token".into()),
                 tags: vec!["prod".into()],
                 expects: Some("raw".into()),
+                attributes: BTreeMap::new(),
             },
             SecretMetadata {
                 key: "backup".into(),
@@ -180,6 +181,7 @@ fn sample_schema3_meta() -> EntryMetadata {
                 description: Some("Backup key".into()),
                 tags: vec!["dr".into()],
                 expects: Some("raw".into()),
+                attributes: BTreeMap::new(),
             },
         ],
         attributes,
@@ -486,6 +488,7 @@ fn delete_secret_policy_enforces_last_secret_guard_and_integrity_modes() {
                 description: None,
                 tags: vec![],
                 expects: None,
+                attributes: BTreeMap::new(),
             }],
             attributes: BTreeMap::new(),
             receivers: vec![],

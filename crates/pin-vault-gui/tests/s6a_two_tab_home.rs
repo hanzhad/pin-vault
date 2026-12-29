@@ -75,6 +75,7 @@ fn secret_meta(key: &str) -> SecretMetadata {
         description: None,
         tags: Vec::new(),
         expects: None,
+        attributes: BTreeMap::new(),
     }
 }
 

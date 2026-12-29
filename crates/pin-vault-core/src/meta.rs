@@ -253,6 +253,20 @@ pub fn validate_non_empty_label(label: &str, field: &str) -> Result<(), CoreErro
     Ok(())
 }
 
+/// Validate a map of open metadata attributes (`<= MAX_ATTRIBUTES`, valid keys and values).
+pub fn validate_attributes(attrs: &BTreeMap<String, String>) -> Result<(), CoreError> {
+    if attrs.len() > MAX_ATTRIBUTES {
+        return Err(CoreError::InvalidInput(format!(
+            "attributes must contain at most {MAX_ATTRIBUTES} entries"
+        )));
+    }
+    for (k, v) in attrs {
+        validate_attribute_key(k)?;
+        validate_attribute_value(v)?;
+    }
+    Ok(())
+}
+
 /// Non-secret display metadata for one secret stored in `<name>.meta`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretMetadata {
@@ -265,6 +279,8 @@ pub struct SecretMetadata {
     pub tags: Vec<String>,
     #[serde(default)]
     pub expects: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, String>,
 }
 
 /// Non-secret display metadata for one receiver stored in `<name>.meta`.
@@ -373,13 +389,7 @@ impl EntryMetadata {
         if let Some(ref rt) = parsed.receiver_target {
             validate_non_empty_label(rt, "receiver_target").ok()?;
         }
-        if parsed.attributes.len() > MAX_ATTRIBUTES {
-            return None;
-        }
-        for (k, v) in &parsed.attributes {
-            validate_attribute_key(k).ok()?;
-            validate_attribute_value(v).ok()?;
-        }
+        validate_attributes(&parsed.attributes).ok()?;
         if parsed.secrets.len() > MAX_SECRETS_PER_ENTRY {
             return None;
         }
@@ -395,6 +405,7 @@ impl EntryMetadata {
                 validate_non_empty_label(e, "expects").ok()?;
             }
             secret.tags = normalize_tags(std::mem::take(&mut secret.tags)).ok()?;
+            validate_attributes(&secret.attributes).ok()?;
         }
         for recv in &mut parsed.receivers {
             recv.tags = normalize_tags(std::mem::take(&mut recv.tags)).ok()?;
@@ -424,6 +435,7 @@ impl EntryMetadata {
                     description: parsed.description.clone(),
                     tags: parsed.tags.clone(),
                     expects: parsed.expects.clone(),
+                    attributes: parsed.attributes.clone(),
                 });
             }
         }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,8 +14,9 @@ use crate::crypto::{
 use crate::error::CoreError;
 use crate::memory::{validate_receivers, DecryptedRecord, PinBuffer, ReceiverSpec, SecretBytes};
 use crate::meta::{
-    validate_entry_name, validate_secret_key, DeliveryPayloadMode, EntryFormat, EntryMetadata,
-    MetaStore, ReceiverMetadata, SecretBinding, SecretMetadata, DEFAULT_SECRET_KEY,
+    validate_attributes, validate_entry_name, validate_secret_key, DeliveryPayloadMode,
+    EntryFormat, EntryMetadata, MetaStore, ReceiverMetadata, SecretBinding, SecretMetadata,
+    DEFAULT_SECRET_KEY,
 };
 use crate::model::{
     DecryptedRecord as ModelDecryptedRecord, DeleteSecretPolicy,
@@ -329,7 +331,14 @@ fn model_receivers_to_metadata(receivers: &[ModelReceiverSpec]) -> Vec<ReceiverM
 fn build_schema3_meta(record: &ModelDecryptedRecord, source: Option<&EntryMetadata>) -> EntryMetadata {
     let secrets = record.secrets.iter().map(|item| {
         source.and_then(|m| m.secrets.iter().find(|s| s.key == item.key)).cloned().unwrap_or_else(|| {
-            SecretMetadata { key: item.key.clone(), kind: None, description: None, tags: Vec::new(), expects: None }
+            SecretMetadata {
+                key: item.key.clone(),
+                kind: None,
+                description: None,
+                tags: Vec::new(),
+                expects: None,
+                attributes: BTreeMap::new(),
+            }
         })
     }).collect();
     let first = record.receivers.first();
@@ -358,9 +367,13 @@ pub fn encrypt_and_store_record(
     meta: &EntryMetadata,
     outer: &dyn OuterLayer,
 ) -> Result<(), CoreError> {
+    let stored_meta = build_schema3_meta(record, Some(meta));
+    validate_attributes(&stored_meta.attributes)?;
+    for secret in &stored_meta.secrets {
+        validate_attributes(&secret.attributes)?;
+    }
     let envelope = encrypt_v4_record(name, pin, record)?;
     let wrapped = outer.wrap(&envelope)?;
-    let stored_meta = build_schema3_meta(record, Some(meta));
     store_entry(vault_dir, name, &wrapped, &stored_meta)
 }
 
