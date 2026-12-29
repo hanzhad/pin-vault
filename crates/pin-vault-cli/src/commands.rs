@@ -8,7 +8,8 @@ use pin_vault_core::delivery::{
     DeliveryFilter, DeliveryOptions, SkipReason,
 };
 use pin_vault_core::meta::{
-    DeliveryPayloadMode, EntryFormat, SecretBinding, VaultEntryInfo, DEFAULT_SECRET_KEY,
+    DeliveryPayloadMode, EntryFormat, SecretBinding, SecretMetadata, VaultEntryInfo,
+    DEFAULT_SECRET_KEY,
 };
 use pin_vault_core::model::{
     DecryptedRecord as ModelDecryptedRecord, DeleteSecretPolicy,
@@ -210,6 +211,18 @@ fn cmd_list(args: ListArgs) -> Result<(), CliError> {
             "{:<24} {:<12} {:<18} {:<8} {:<16} {}",
             entry.name, kind, tags, recv, target, desc
         );
+        if let Some(meta) = MetaStore::read_entry_meta(&vault_dir, &entry.name) {
+            for secret in &meta.secrets {
+                if !secret.attributes.is_empty() {
+                    let pairs: Vec<String> = secret
+                        .attributes
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect();
+                    println!("  secret [{}]: {}", secret.key, pairs.join(" "));
+                }
+            }
+        }
         if entry.receivers.len() > 1 {
             for r in &entry.receivers {
                 if r.tags.is_empty() {
@@ -423,6 +436,7 @@ fn cmd_add(args: AddArgs) -> Result<(), CliError> {
         io.ask_hidden_token("token (hidden): ")?
     };
 
+    let has_explicit_key = args.secret_key.is_some();
     let secret_key = args
         .secret_key
         .unwrap_or_else(|| DEFAULT_SECRET_KEY.to_string());
@@ -455,7 +469,18 @@ fn cmd_add(args: AddArgs) -> Result<(), CliError> {
         args.expects,
         args.receiver_target,
     )?;
-    meta.attributes = args.attributes;
+    if has_explicit_key {
+        meta.secrets.push(SecretMetadata {
+            key: record.secrets[0].key.clone(),
+            kind: None,
+            description: None,
+            tags: Vec::new(),
+            expects: None,
+            attributes: args.attributes,
+        });
+    } else {
+        meta.attributes = args.attributes;
+    }
 
     encrypt_and_store_record(&vault_dir, &args.name, &pin, &record, &meta, &outer)?;
     println!("✓ stored {}", args.name);
@@ -578,7 +603,7 @@ fn cmd_update(args: UpdateArgs) -> Result<(), CliError> {
         need_pin(&mut io, &vault_dir, std::slice::from_ref(&name), &outer)?;
 
     let existing_meta = MetaStore::read_entry_meta(&vault_dir, &name);
-    let (cur_kind, cur_desc, cur_tags, cur_expects, cur_target, mut cur_attrs, cur_secrets) =
+    let (cur_kind, cur_desc, cur_tags, cur_expects, cur_target, mut cur_attrs, mut cur_secrets) =
         match existing_meta {
             Some(m) => (
                 m.kind,
@@ -599,9 +624,6 @@ fn cmd_update(args: UpdateArgs) -> Result<(), CliError> {
                 Vec::new(),
             ),
         };
-    for (k, v) in args.attributes {
-        cur_attrs.insert(k, v);
-    }
 
     let mut final_receivers = rec.receivers;
     if final_receivers.len() == 1 && final_receivers[0].target.is_empty() {
@@ -709,6 +731,34 @@ fn cmd_update(args: UpdateArgs) -> Result<(), CliError> {
             FieldPatch::Clear => final_receivers[0].target.clear(),
             FieldPatch::Set(t) => final_receivers[0].target = t.clone(),
             FieldPatch::Keep => {}
+        }
+    }
+
+    if !args.attributes.is_empty() {
+        if let Some(ref target_key) = args.secret_key {
+            if !final_secrets.iter().any(|s| s.key == *target_key) {
+                return Err(CliError::from_core(CoreError::NotFound(format!(
+                    "no secret key {target_key} in {name}"
+                ))));
+            }
+            if let Some(sec) = cur_secrets.iter_mut().find(|s| s.key == *target_key) {
+                for (k, v) in args.attributes {
+                    sec.attributes.insert(k, v);
+                }
+            } else {
+                cur_secrets.push(SecretMetadata {
+                    key: target_key.clone(),
+                    kind: None,
+                    description: None,
+                    tags: Vec::new(),
+                    expects: None,
+                    attributes: args.attributes,
+                });
+            }
+        } else {
+            for (k, v) in args.attributes {
+                cur_attrs.insert(k, v);
+            }
         }
     }
 

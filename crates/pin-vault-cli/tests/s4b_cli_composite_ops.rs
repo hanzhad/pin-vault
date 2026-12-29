@@ -218,18 +218,20 @@ mod unix_e2e {
         );
 
         let entry = list_detailed_entry(&vault, "ci-runners");
+        assert_eq!(entry["attributes"], json!({}));
+        let secrets = entry["secrets"].as_array().unwrap();
+        let alpha_meta = secrets.iter().find(|s| s["key"] == "alpha").unwrap();
+        let beta_meta = secrets.iter().find(|s| s["key"] == "beta").unwrap();
         assert_eq!(
-            entry["attributes"],
+            alpha_meta["attributes"],
             json!({
                 "env": "prod",
                 "login": "alice-work",
                 "service": "github.com",
-                "team": "core",
             })
         );
-        let secret_keys: Vec<&str> = entry["secrets"]
-            .as_array()
-            .unwrap()
+        assert_eq!(beta_meta["attributes"], json!({ "team": "core" }));
+        let secret_keys: Vec<&str> = secrets
             .iter()
             .map(|s| s["key"].as_str().unwrap())
             .collect();
