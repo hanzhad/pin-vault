@@ -139,6 +139,7 @@ fn store_v3_login_entry(dir: &Path, name: &str, pin: &str, password: &str) {
             description: None,
             tags: Vec::new(),
             expects: None,
+            attributes: BTreeMap::new(),
         }],
         attributes,
         receivers: Vec::new(),
@@ -198,6 +199,7 @@ fn store_v3_composite_entry(
                 description: Some("Primary secret".to_owned()),
                 tags: Vec::new(),
                 expects: None,
+                attributes: BTreeMap::new(),
             },
             SecretMetadata {
                 key: "api_token".to_owned(),
@@ -205,6 +207,7 @@ fn store_v3_composite_entry(
                 description: Some("API token".to_owned()),
                 tags: Vec::new(),
                 expects: None,
+                attributes: BTreeMap::new(),
             },
         ],
         attributes: BTreeMap::new(),

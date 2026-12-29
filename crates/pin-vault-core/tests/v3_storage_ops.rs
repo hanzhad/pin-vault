@@ -106,6 +106,7 @@ fn store_v3_login_entry(dir: &Path, name: &str, pin: &str, password: &[u8]) {
             description: None,
             tags: Vec::new(),
             expects: None,
+            attributes: BTreeMap::new(),
         }],
         attributes,
         receivers: Vec::new(),

@@ -114,6 +114,7 @@ fn secret_and_receiver_metadata_omit_secrets_and_apply_defaults() {
         description: Some("Account password".into()),
         tags: vec!["work".into()],
         expects: Some("utf8".into()),
+        attributes: BTreeMap::new(),
     };
     let secret_json: serde_json::Value = serde_json::to_value(&secret_meta).unwrap();
     assert_eq!(secret_json["key"], "password");
@@ -152,6 +153,7 @@ fn schema3_entry_metadata_round_trips_secrets_attributes_and_receivers() {
             description: Some("Main password".into()),
             tags: vec!["auth".into()],
             expects: None,
+            attributes: BTreeMap::new(),
         }],
         attributes,
         receivers: vec![ReceiverMetadata {
